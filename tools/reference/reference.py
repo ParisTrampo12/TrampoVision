@@ -35,6 +35,7 @@ from analyse import (
     centre_hanches,
     choisir_sauteur,
     corriger_camera,
+    lisser_camera,
     ecart_points,
     suivre,
     trouver_vols,
@@ -176,7 +177,8 @@ def deduire(ref: dict) -> dict:
         for im in ref["images"]
     ]
     # Suivi et vols dans les coordonnées du gymnase (mouvement de la caméra retiré) ; les index restent ceux de l'image.
-    images = corriger_camera(images, [tuple(im["camera"]) for im in ref["images"]])
+    camera = lisser_camera([tuple(im["camera"]) for im in ref["images"]], 0.15 * float(ref["hauteur"] or 1000))
+    images = corriger_camera(images, camera)
     sauteur = choisir_sauteur(suivre(images), None, float(ref["hauteur"] or 1000))
     vols = []
     choix: list[int | None] = [None] * len(images)

@@ -95,7 +95,7 @@ def score_sauteur(piste: Piste, camera_y: list[float] | None = None, hauteur_ima
 
 
 def choisir_sauteur(
-    pistes: list[Piste], camera_y: list[float] | None = None, hauteur_image: float = 1000.0, candidates: int = 5
+    pistes: list[Piste], camera_y: list[float] | None = None, hauteur_image: float = 1000.0, candidates: int = 15
 ) -> Piste | None:
     """La piste du sauteur, avec les morceaux qui la prolongent (sauteur perdu un moment), ou None.
 
@@ -115,6 +115,18 @@ def choisir_sauteur(
     return meilleure
 
 
+def lisser_camera(camera: list[tuple[float, float]], pas_max: float) -> list[tuple[float, float]]:
+    """Le mouvement cumulé de la caméra sans ses pas aberrants : un pas de plus de `pas_max` pixels entre deux images (fond
+    flou, ou la toile prise pour le fond) est une erreur d'estimation, compté nul."""
+    sortie = [camera[0]] if camera else []
+    for (x0, y0), (x1, y1) in zip(camera, camera[1:]):
+        dx, dy = x1 - x0, y1 - y0
+        if math.hypot(dx, dy) > pas_max:
+            dx = dy = 0.0
+        sortie.append((sortie[-1][0] + dx, sortie[-1][1] + dy))
+    return sortie
+
+
 def corriger_camera(images: list[list[Personne]], camera: list[tuple[float, float]]) -> list[list[Personne]]:
     """Les personnes de chaque image déplacées du mouvement de la caméra : des coordonnées liées au gymnase, où le suivi d'une
     image à l'autre ne confond pas le basculement de la caméra avec le déplacement des gens."""
@@ -125,8 +137,10 @@ def corriger_camera(images: list[list[Personne]], camera: list[tuple[float, floa
 
 
 def distance_relative(a: Personne, b: Personne) -> float:
-    """Distance des centres en tailles de la plus petite des deux : rapportée à la plus grande, un entraîneur au premier plan
-    serait « près » de n'importe qui."""
+    """Distance des centres rapportée à la plus petite des deux tailles : rapportée à la plus grande, un entraîneur au premier
+    plan serait « près » de n'importe qui. La moyenne géométrique, essayée, relie le sauteur à d'autres et fait perdre des
+    vols (v361, v024 de la base) ; le prix du minimum est une piste coupée quand le sauteur se groupe vite, que `joindre`
+    recolle."""
     return float(np.linalg.norm(a.centre() - b.centre()) / min(a.hauteur(), b.hauteur()))
 
 
@@ -232,15 +246,18 @@ def trouver_vols(
     # s'arrête à son début suivant, sinon le temps passé debout sur la toile s'ajoute au vol.
     plat = 0.1 * taille
     for a0, b0 in zip(bas, bas[1:]):
-        a, b = a0, b0
-        while a + 1 < b and ys[a + 1] >= ys[a0] - plat:
-            a += 1
-        while b - 1 > a and ys[b - 1] >= ys[b0] - plat:
-            b -= 1
+        sommet = a0 + int(np.argmin(ys[a0 : b0 + 1]))
+        # Le dernier échantillon encore au niveau de la toile avant la montée, le premier après la descente : un point
+        # bruité au milieu du temps posé ne coupe pas le plateau.
+        a = a0 + int(np.nonzero(ys[a0 : sommet + 1] >= ys[a0] - plat)[0][-1])
+        b = sommet + int(np.nonzero(ys[sommet : b0 + 1] >= ys[b0] - plat)[0][0])
+        if b <= a:
+            continue
         duree = t[b] - t[a]
         if not duree_min <= duree <= duree_max:
             continue
-        montee = (max(ys[a], ys[b]) - ys[a : b + 1].min()) / taille
+        # La montée se mesure depuis les vrais points bas, pas depuis les bords rognés du plateau.
+        montee = (max(ys[a0], ys[b0]) - ys[sommet]) / taille
         if montee < montee_min:
             continue
         couverture = min(1.0, (b - a + 1) * pas / duree)

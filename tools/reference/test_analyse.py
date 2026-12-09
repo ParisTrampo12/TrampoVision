@@ -59,6 +59,26 @@ class TrouverVols(unittest.TestCase):
         self.assertEqual(len(vols), 2)
         self.assertAlmostEqual(vols[-1].duree_s, 1.2, delta=0.15)
 
+    def test_bruit_pendant_le_temps_pose(self):
+        t, y, angle = sauts(2)
+        pose = np.arange(t[-1] + 0.1, t[-1] + 2.05, 0.1)
+        t = np.concatenate([t, pose])
+        # Hanches qui tremblent de ± 12 pixels (sauteur de 100) pendant 2 s posé : un pic ne coupe pas le plateau.
+        y = np.concatenate([y, 500 + np.resize([0.0, -12.0, 3.0, 12.0, -2.0], len(pose))])
+        angle = np.concatenate([angle, np.zeros(len(pose))])
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 2)
+        self.assertAlmostEqual(vols[-1].duree_s, 1.2, delta=0.25)
+
+    def test_montee_depuis_le_vrai_point_bas(self):
+        # Montée de 0,4 taille, environ 0,31 après le lissage du point bas ; mesurée depuis les bords rognés du plateau
+        # (0,1 taille plus haut), elle tomberait vers 0,2.
+        t, y, angle = sauts(3, hauteur=40)
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 3)
+        for v in vols:
+            self.assertGreater(v.montee_tailles, 0.28)
+
     def test_ignore_les_petits_rebonds(self):
         t, y, angle = sauts(5, hauteur=15)
         self.assertEqual(trouver_vols(t, y, angle, taille=100), [])
@@ -121,6 +141,14 @@ class JoindreAutrui(unittest.TestCase):
         ]
         sauteur = choisir_sauteur(suivre(images))
         self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
+
+
+class Camera(unittest.TestCase):
+    def test_pas_aberrant_ecarte(self):
+        from analyse import lisser_camera
+
+        camera = [(0.0, 0.0), (0.0, 5.0), (300.0, 5.0), (300.0, 10.0)]
+        self.assertEqual(lisser_camera(camera, 100), [(0.0, 0.0), (0.0, 5.0), (0.0, 5.0), (0.0, 10.0)])
 
 
 class EcartPoints(unittest.TestCase):

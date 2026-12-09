@@ -34,5 +34,14 @@ référence.
 - **Comparaison** : part des images où chacun voit le sauteur, vols et vols qui tournent, écart médian des points (en
   longueurs de tronc) et part des instants où l'appli suit une autre personne que la référence.
 
-Limites : une seule caméra, pas de vrilles (il faudrait la 3D), et un vol qui finit ailleurs que sur la toile (tapis de
-réception) n'est pas compté. Tests : `python -m unittest discover tools/reference`.
+Limites :
+
+- une seule caméra ; les tours sont mesurés en 2D et à 8 ou 10 images par seconde, c'est donc un ordre de grandeur à
+  vérifier à l'œil, et les vrilles ne sont pas mesurées (il faudrait la 3D) ;
+- un vol qui finit ailleurs que sur la toile (tapis de réception) n'est pas compté ;
+- en fin de clip, un pareur proche peut prolonger à tort la piste du sauteur ;
+- un sauteur groupé qui va vite peut perdre sa piste, et `joindre` la recolle.
+
+Le choix du sauteur doit se vérifier sur planche d'images avant de tirer une conclusion d'une vidéo.
+
+Tests : `python -m unittest discover tools/reference`.
