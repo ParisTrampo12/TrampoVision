@@ -24,6 +24,7 @@ import type { Signature } from '../src/pose/appearance';
 import { LM, LANDMARK_COUNT } from '../src/pose/landmarks';
 import type { PoseDetection } from '../src/pose/types';
 import { probe } from './clip';
+import { chromePath, viteCommand } from './local-browser';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -81,7 +82,7 @@ async function captureInBrowser(): Promise<PoseEvalCapture> {
   const servedName = `clip${extname(file!) || '.mp4'}`;
   copyFileSync(file!, join(servedDir, servedName));
   const port = 5191;
-  const server = spawn('npx', ['vite', '--port', String(port), '--strictPort'], {
+  const server = spawn(...viteCommand(root, port), {
     cwd: root,
     // No asset host: the models come from public/, not downloaded again by each fresh headless browser.
     env: { ...process.env, VITE_REVIEW_API_URL: '', VITE_REVIEW_INGEST_TOKEN: '', VITE_ASSET_BASE_URL: '' },
@@ -103,8 +104,7 @@ async function captureInBrowser(): Promise<PoseEvalCapture> {
     if (i > 60) throw new Error('the dev server did not start');
     await new Promise((r) => setTimeout(r, 500));
   }
-  const chromePath = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+  const browser = await chromium.launch({ executablePath: chromePath('pose-eval'), headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('console', (msg) => {

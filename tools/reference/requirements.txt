@@ -1,0 +1,8 @@
+# Référence hors appli (tools/reference) : versions vérifiées le 2026-12-09, Python 3.12, CPU.
+rtmlib==0.0.16
+onnxruntime==1.32.0
+numpy==2.5.5
+# rtmlib tire opencv-python et opencv-contrib-python : les trois fournissent le même module cv2, donc même version partout.
+opencv-python==5.1.0.95
+opencv-contrib-python==5.1.0.95
+opencv-python-headless==5.1.0.95

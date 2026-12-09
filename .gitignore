@@ -21,3 +21,5 @@ manifeste*.csv
 *.[mM][oO][vV]
 *.[mM][pP]4
 *.[mM]4[vV]
+# Python (tools/reference)
+__pycache__/

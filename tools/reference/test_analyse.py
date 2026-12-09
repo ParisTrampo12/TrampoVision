@@ -1,0 +1,187 @@
+"""Tests de l'analyse de référence, sur des trajectoires synthétiques (ni modèle ni vidéo) : python -m unittest discover."""
+
+import math
+import unittest
+
+import numpy as np
+
+from analyse import Personne, choisir_sauteur, ecart_points, suivre, trouver_vols
+
+
+def personne(cx: float, cy: float, taille: float = 100.0, angle: float = 0.0) -> Personne:
+    """Une personne debout (ou tournée de `angle`) centrée sur ses hanches en (cx, cy)."""
+    points = np.zeros((17, 2))
+    haut = np.array([math.sin(angle), -math.cos(angle)]) * taille * 0.3
+    points[[11, 12]] = [cx, cy]
+    points[[5, 6]] = [cx + haut[0], cy + haut[1]]
+    points[0] = [cx + 1.3 * haut[0], cy + 1.3 * haut[1]]
+    points[[15, 16]] = [cx - 1.5 * haut[0], cy - 1.5 * haut[1]]
+    boite = np.array([cx - taille / 4, cy - taille / 2, cx + taille / 4, cy + taille / 2])
+    return Personne(boite, points, np.ones(17))
+
+
+def sauts(n: int, duree: float = 1.2, cadence: float = 10.0, hauteur: float = 300.0, tours: float = 0.0):
+    """n sauts paraboliques à la suite : instants, y des hanches (y vers le bas), angle du tronc."""
+    t = np.arange(0, n * duree + 1e-9, 1 / cadence)
+    phase = (t % duree) / duree
+    y = 500 - hauteur * 4 * phase * (1 - phase)
+    angle = 2 * math.pi * tours * phase
+    return t, y, angle
+
+
+class TrouverVols(unittest.TestCase):
+    def test_compte_les_sauts(self):
+        t, y, angle = sauts(5)
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 5)
+        for v in vols:
+            self.assertAlmostEqual(v.duree_s, 1.2, delta=0.15)
+            self.assertFalse(v.tournant)
+
+    def test_mesure_les_tours(self):
+        t, y, angle = sauts(3, tours=-1.0)
+        # L'angle mesuré est enroulé dans ]-pi, pi], comme atan2 le rend.
+        angle = np.angle(np.exp(1j * angle))
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 3)
+        for v in vols:
+            self.assertTrue(v.tournant)
+            self.assertAlmostEqual(v.tours, -1.0, delta=0.15)
+
+    def test_temps_pose_sur_la_toile_hors_du_vol(self):
+        t, y, angle = sauts(2)
+        # Après le dernier saut, le sauteur reste 2 s sur la toile (hanches au plus bas, à peine bruitées).
+        pose = np.arange(t[-1] + 0.1, t[-1] + 2.05, 0.1)
+        t = np.concatenate([t, pose])
+        y = np.concatenate([y, 500 + np.resize([0.0, 2.0, -1.0, 3.0], len(pose))])
+        angle = np.concatenate([angle, np.zeros(len(pose))])
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 2)
+        self.assertAlmostEqual(vols[-1].duree_s, 1.2, delta=0.15)
+
+    def test_bruit_pendant_le_temps_pose(self):
+        t, y, angle = sauts(2)
+        pose = np.arange(t[-1] + 0.1, t[-1] + 2.05, 0.1)
+        t = np.concatenate([t, pose])
+        # Hanches qui tremblent de ± 12 pixels (sauteur de 100) pendant 2 s posé : un pic ne coupe pas le plateau.
+        y = np.concatenate([y, 500 + np.resize([0.0, -12.0, 3.0, 12.0, -2.0], len(pose))])
+        angle = np.concatenate([angle, np.zeros(len(pose))])
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 2)
+        self.assertAlmostEqual(vols[-1].duree_s, 1.2, delta=0.25)
+
+    def test_montee_depuis_le_vrai_point_bas(self):
+        # Montée de 0,4 taille, environ 0,31 après le lissage du point bas ; mesurée depuis les bords rognés du plateau
+        # (0,1 taille plus haut), elle tomberait vers 0,2.
+        t, y, angle = sauts(3, hauteur=40)
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 3)
+        for v in vols:
+            self.assertGreater(v.montee_tailles, 0.28)
+
+    def test_ignore_les_petits_rebonds(self):
+        t, y, angle = sauts(5, hauteur=15)
+        self.assertEqual(trouver_vols(t, y, angle, taille=100), [])
+
+    def test_trou_dans_le_suivi(self):
+        t, y, angle = sauts(4)
+        # Le sauteur n'est pas vu pendant la majeure partie du 2e saut : ce vol-là ne compte pas.
+        garde = ~((t > 1.3) & (t < 2.3))
+        vols = trouver_vols(t[garde], y[garde], angle[garde], taille=100)
+        self.assertLessEqual(len(vols), 3)
+        self.assertTrue(all(v.couverture >= 0.6 for v in vols))
+
+
+class ChoisirSauteur(unittest.TestCase):
+    def test_le_sauteur_plutot_que_le_pareur(self):
+        t, y, _ = sauts(3)
+        images = [[personne(200, 600), personne(500, yi)] for yi in y]
+        sauteur = choisir_sauteur(suivre(images))
+        self.assertIsNotNone(sauteur)
+        self.assertAlmostEqual(next(iter(sauteur.personnes.values())).centre()[0], 500, delta=1)
+
+    def test_le_panoramique_ne_fait_pas_d_un_spectateur_un_sauteur(self):
+        # La caméra suit le sauteur : à l'image, le sauteur bouge peu et le spectateur monte et descend.
+        t, y, _ = sauts(3)
+        camera_y = list(500 - y)
+        images = [[personne(200, 600 + c, taille=150), personne(500, 500)] for c in camera_y]
+        sauteur = choisir_sauteur(suivre(images), camera_y)
+        # Sans la caméra, le spectateur serait choisi ; avec, c'est le sauteur (x = 500).
+        self.assertAlmostEqual(next(iter(sauteur.personnes.values())).centre()[0], 500, delta=1)
+
+
+class JoindreMorceaux(unittest.TestCase):
+    def test_sauteur_perdu_une_seconde(self):
+        t, y, _ = sauts(4)
+        # Le détecteur perd le sauteur 1,2 s (12 images) : deux pistes ; le pareur reste immobile à côté.
+        images = [[personne(200, 600)] + ([] if 15 <= i < 27 else [personne(500, yi)]) for i, yi in enumerate(y)]
+        sauteur = choisir_sauteur(suivre(images))
+        vus = [i for i in sauteur.personnes if abs(sauteur.personnes[i].centre()[0] - 500) < 1]
+        self.assertEqual(len(vus), len(y) - 12)
+        # Le pareur n'est pas joint.
+        self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
+
+
+class PetitSpectateur(unittest.TestCase):
+    def test_le_tremblement_d_un_spectateur_minuscule_ne_bat_pas_le_sauteur(self):
+        t, y, _ = sauts(3, hauteur=150)
+        rng = np.random.default_rng(1)
+        # Spectateur de 10 pixels dont les points tremblent de ± 5 pixels ; sauteur de 100 pixels qui monte de 150.
+        images = [[personne(800, 900 + rng.uniform(-5, 5), taille=10), personne(500, yi)] for yi in y]
+        sauteur = choisir_sauteur(suivre(images))
+        self.assertAlmostEqual(next(iter(sauteur.personnes.values())).centre()[0], 500, delta=1)
+
+
+class JoindreAutrui(unittest.TestCase):
+    def test_un_autre_loin_n_est_pas_joint(self):
+        t, y, _ = sauts(4)
+        # Le sauteur disparaît à mi-clip ; 1 s plus tard quelqu'un apparaît à l'autre bout de l'image et y reste.
+        images = [
+            [personne(500, yi)] if i < 24 else ([] if i < 32 else [personne(1500, 600)]) for i, yi in enumerate(y)
+        ]
+        sauteur = choisir_sauteur(suivre(images))
+        self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
+
+
+class Camera(unittest.TestCase):
+    def test_pas_aberrant_ecarte(self):
+        from analyse import lisser_camera
+
+        camera = [(0.0, 0.0), (0.0, 5.0), (300.0, 5.0), (300.0, 10.0)]
+        self.assertEqual(lisser_camera(camera, 100), [(0.0, 0.0), (0.0, 5.0), (0.0, 5.0), (0.0, 10.0)])
+
+
+class EcartPoints(unittest.TestCase):
+    def test_memes_points(self):
+        ref = personne(300, 400)
+        mp = np.zeros((33, 4))
+        from analyse import MEDIAPIPE_VERS_COCO
+
+        for c, m in MEDIAPIPE_VERS_COCO.items():
+            mp[m, :2] = ref.points[c]
+            mp[m, 2:] = 1
+        self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 0.0)
+        mp[:, 0] += 30  # tronc de 30 pixels : un tronc d'écart
+        self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 1.0, delta=0.01)
+
+    def test_points_non_places_de_l_appli_ignores(self):
+        ref = personne(300, 400)
+        mp = np.zeros((33, 4))
+        from analyse import MEDIAPIPE_VERS_COCO
+
+        for c, m in MEDIAPIPE_VERS_COCO.items():
+            mp[m, :2] = ref.points[c]
+            mp[m, 2] = 1
+        mp[:, 3] = 1  # état « measured »
+        mp[27] = [0, 0, 0, 0]  # cheville gauche non trouvée : écrite (0, 0)
+        mp[28, 3] = 0  # cheville droite « missing »
+        self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 0.0)
+        # Des points peu visibles mais placés loin comptent : l'appli s'en sert.
+        for m in (0, 11, 12, 13, 14, 15, 16, 23):
+            mp[m, 2] = 0.1
+            mp[m, :2] += 300
+        self.assertGreater(ecart_points(ref.points, ref.scores, mp), 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
