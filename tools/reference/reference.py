@@ -34,6 +34,7 @@ from analyse import (
     angle_tronc,
     centre_hanches,
     choisir_sauteur,
+    corriger_camera,
     ecart_points,
     suivre,
     trouver_vols,
@@ -174,8 +175,9 @@ def deduire(ref: dict) -> dict:
         ]
         for im in ref["images"]
     ]
-    camera_y = [im["camera"][1] for im in ref["images"]]
-    sauteur = choisir_sauteur(suivre(images), camera_y)
+    # Suivi et vols dans les coordonnées du gymnase (mouvement de la caméra retiré) ; les index restent ceux de l'image.
+    images = corriger_camera(images, [tuple(im["camera"]) for im in ref["images"]])
+    sauteur = choisir_sauteur(suivre(images), None, float(ref["hauteur"] or 1000))
     vols = []
     choix: list[int | None] = [None] * len(images)
     if sauteur is not None:
@@ -183,7 +185,7 @@ def deduire(ref: dict) -> dict:
         for i in indices:
             choix[i] = next(k for k, p in enumerate(images[i]) if p is sauteur.personnes[i])
         t = np.array([ref["images"][i]["t"] for i in indices])
-        y = np.array([centre_hanches(sauteur.personnes[i])[1] - camera_y[i] for i in indices])
+        y = np.array([centre_hanches(sauteur.personnes[i])[1] for i in indices])
         angles = np.array([angle_tronc(sauteur.personnes[i].points) for i in indices])
         taille = float(np.median([sauteur.personnes[i].hauteur() for i in indices]))
         vols = trouver_vols(t, y, angles, taille)

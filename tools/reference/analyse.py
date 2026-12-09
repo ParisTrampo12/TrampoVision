@@ -46,7 +46,7 @@ class Piste:
 
 
 def suivre(images: list[list[Personne]], trou_max: int = 8) -> list[Piste]:
-    """Relie les personnes d'image en image, au plus proche (distance des centres rapportée à la taille de la boîte).
+    """Relie les personnes d'image en image, au plus proche (distance des centres rapportée à la plus petite des deux boîtes).
 
     Une piste qui n'a rien trouvé depuis plus de `trou_max` images est close. Glouton, suffisant pour une poignée de personnes.
     """
@@ -58,7 +58,7 @@ def suivre(images: list[list[Personne]], trou_max: int = 8) -> list[Piste]:
         for a, piste in enumerate(ouvertes):
             j, derniere = piste.derniere()
             for b, personne in enumerate(personnes):
-                d = np.linalg.norm(personne.centre() - derniere.centre()) / derniere.hauteur()
+                d = distance_relative(derniere, personne)
                 # Plus l'écart dure, plus on tolère de déplacement (un salto va vite).
                 if d < 0.8 * (i - j) + 0.6:
                     couples.append((d, a, b))
@@ -81,30 +81,53 @@ def centre_hanches(personne: Personne) -> np.ndarray:
     return personne.points[list(HANCHES)].mean(axis=0)
 
 
-def score_sauteur(piste: Piste, camera_y: list[float] | None = None) -> float:
-    """Le sauteur monte et descend : amplitude verticale des hanches (en tailles de boîte, mouvement de la caméra retiré) fois
-    le nombre d'images où il est vu. Un spectateur ne bouge que si la caméra bouge : sans la correction, un panoramique le
-    ferait passer pour le sauteur."""
+def score_sauteur(piste: Piste, camera_y: list[float] | None = None, hauteur_image: float = 1000.0) -> float:
+    """Le sauteur monte et descend : amplitude verticale des hanches (en hauteurs d'image, mouvement de la caméra retiré)
+    fois le nombre d'images où il est vu. En hauteurs d'image et non en tailles de boîte, comme MIN_TRAVEL de l'appli
+    (src/motion/jumperSelect.ts) : rapporté à sa boîte, le tremblement des points d'un spectateur minuscule au fond
+    pèse autant qu'un saut. Un spectateur ne bouge que si la caméra bouge : sans la correction, un panoramique le ferait
+    passer pour le sauteur."""
     if len(piste.personnes) < 5:
         return 0.0
     y = np.array([centre_hanches(p)[1] - (camera_y[i] if camera_y else 0.0) for i, p in piste.personnes.items()])
-    taille = float(np.median([p.hauteur() for p in piste.personnes.values()]))
-    amplitude = (np.percentile(y, 95) - np.percentile(y, 5)) / taille
+    amplitude = (np.percentile(y, 95) - np.percentile(y, 5)) / hauteur_image
     return float(amplitude * len(piste.personnes))
 
 
-def choisir_sauteur(pistes: list[Piste], camera_y: list[float] | None = None) -> Piste | None:
-    """La piste du sauteur, ou None ; les morceaux qui la prolongent (sauteur perdu un moment) y sont joints."""
+def choisir_sauteur(
+    pistes: list[Piste], camera_y: list[float] | None = None, hauteur_image: float = 1000.0, candidates: int = 5
+) -> Piste | None:
+    """La piste du sauteur, avec les morceaux qui la prolongent (sauteur perdu un moment), ou None.
+
+    Les morceaux sont joints avant de comparer : un sauteur flou dont la piste se coupe à chaque salto perdrait sinon contre
+    un entraîneur suivi d'un seul tenant. Seules les `candidates` meilleures pistes seules sont essayées."""
     if not pistes:
         return None
-    meilleure = max(pistes, key=lambda p: score_sauteur(p, camera_y))
-    if score_sauteur(meilleure, camera_y) <= 0:
-        return None
-    return joindre(meilleure, [p for p in pistes if p is not meilleure])
+    rang = sorted(pistes, key=lambda p: score_sauteur(p, camera_y, hauteur_image), reverse=True)[:candidates]
+    meilleure, meilleur_score = None, 0.0
+    for piste in rang:
+        if score_sauteur(piste, camera_y, hauteur_image) <= 0:
+            continue
+        joint = joindre(piste, [p for p in pistes if p is not piste])
+        score = score_sauteur(joint, camera_y, hauteur_image)
+        if score > meilleur_score:
+            meilleure, meilleur_score = joint, score
+    return meilleure
+
+
+def corriger_camera(images: list[list[Personne]], camera: list[tuple[float, float]]) -> list[list[Personne]]:
+    """Les personnes de chaque image déplacées du mouvement de la caméra : des coordonnées liées au gymnase, où le suivi d'une
+    image à l'autre ne confond pas le basculement de la caméra avec le déplacement des gens."""
+    return [
+        [Personne(p.boite - np.array([dx, dy, dx, dy]), p.points - np.array([dx, dy]), p.scores) for p in personnes]
+        for personnes, (dx, dy) in zip(images, camera)
+    ]
 
 
 def distance_relative(a: Personne, b: Personne) -> float:
-    return float(np.linalg.norm(a.centre() - b.centre()) / max(a.hauteur(), b.hauteur()))
+    """Distance des centres en tailles de la plus petite des deux : rapportée à la plus grande, un entraîneur au premier plan
+    serait « près » de n'importe qui."""
+    return float(np.linalg.norm(a.centre() - b.centre()) / min(a.hauteur(), b.hauteur()))
 
 
 def tolerance(ecart_images: int) -> float:

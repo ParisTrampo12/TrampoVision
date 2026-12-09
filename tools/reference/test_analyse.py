@@ -91,6 +91,16 @@ class JoindreMorceaux(unittest.TestCase):
         self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
 
 
+class PetitSpectateur(unittest.TestCase):
+    def test_le_tremblement_d_un_spectateur_minuscule_ne_bat_pas_le_sauteur(self):
+        t, y, _ = sauts(3, hauteur=150)
+        rng = np.random.default_rng(1)
+        # Spectateur de 10 pixels dont les points tremblent de ± 5 pixels ; sauteur de 100 pixels qui monte de 150.
+        images = [[personne(800, 900 + rng.uniform(-5, 5), taille=10), personne(500, yi)] for yi in y]
+        sauteur = choisir_sauteur(suivre(images))
+        self.assertAlmostEqual(next(iter(sauteur.personnes.values())).centre()[0], 500, delta=1)
+
+
 class JoindreAutrui(unittest.TestCase):
     def test_un_autre_loin_n_est_pas_joint(self):
         t, y, _ = sauts(4)
