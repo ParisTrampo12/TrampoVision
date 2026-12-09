@@ -7,6 +7,7 @@ export const DEFAULT_COLUMNS = [
   'chemin',
   'source',
   'drive_id',
+  'empreinte',
   'date',
   'duree_s',
   'resolution',
@@ -25,6 +26,7 @@ const ALIASES = {
   chemin: ['chemin', 'chemin_origine', 'chemin_d_origine', 'path', 'fichier'],
   source: ['source', 'origine'],
   drive_id: ['drive_id', 'id_drive', 'google_drive_id'],
+  empreinte: ['empreinte', 'sha256', 'hash'],
   date: ['date', 'date_prise', 'date_video'],
   duree_s: ['duree_s', 'duree', 'duree_sec', 'duration'],
   resolution: ['resolution'],
@@ -118,16 +120,46 @@ export function toRow(header, record) {
   return row;
 }
 
-/** Drive ids and paths already in the manifest, to skip videos imported before. */
+/** Drive ids, paths and content hashes already in the manifest, to skip videos imported before. */
 export function knownEntries(header, rows) {
   const index = columnIndex(header);
   const ids = new Set();
   const paths = new Set();
+  const hashes = new Map(); // sha256 -> chemin
   for (const r of rows) {
     if (index.drive_id >= 0 && r[index.drive_id]) ids.add(r[index.drive_id]);
     if (index.chemin >= 0 && r[index.chemin]) paths.add(r[index.chemin].toLowerCase());
+    if (index.empreinte >= 0 && r[index.empreinte])
+      hashes.set(r[index.empreinte].toLowerCase(), index.chemin >= 0 ? r[index.chemin] : '');
   }
-  return { ids, paths };
+  return { ids, paths, hashes };
+}
+
+/**
+ * Which files of a synced drop folder are complete, from what an earlier run saw. A file is ready when its size and
+ * modification time are the same as at a sighting at least `stableMs` old (a file still arriving keeps changing).
+ * `previous` and `current` map a file key to { size, mtimeMs } (and `since`, ms, in `previous`); returns the files
+ * ready and the state to keep for the next run (files gone are dropped, files that changed start over at `now`).
+ */
+export function settledFiles(previous, current, now, stableMs) {
+  const ready = [];
+  const state = {};
+  for (const [key, seen] of Object.entries(current)) {
+    const before = previous[key];
+    const same = before && before.size === seen.size && before.mtimeMs === seen.mtimeMs;
+    const since = same ? before.since : now;
+    state[key] = { size: seen.size, mtimeMs: seen.mtimeMs, since };
+    if (same && now - since >= stableMs) ready.push(key);
+  }
+  return { ready, state };
+}
+
+/** `name` with ` (2)`, ` (3)`… before its extension, the first that `taken` does not hold. */
+export function freeName(name, taken) {
+  if (!taken(name)) return name;
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let n = 2; ; n++) if (!taken(`${stem} (${n})${ext}`)) return `${stem} (${n})${ext}`;
 }
 
 function rate(fraction) {

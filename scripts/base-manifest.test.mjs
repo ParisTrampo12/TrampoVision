@@ -5,10 +5,12 @@ import {
   describeProbe,
   ensureColumns,
   detectSeparator,
+  freeName,
   isVideo,
   knownEntries,
   parseCsv,
   safeName,
+  settledFiles,
   toRow,
   withId,
   writeCsv,
@@ -125,5 +127,43 @@ describe('files', () => {
     expect(safeName('...')).toBe('video');
     expect(withId('IMG_1.MOV', 'abc')).toBe('IMG_1-abc.MOV');
     expect(withId('clip', 'abc')).toBe('clip-abc');
+  });
+});
+
+describe('drop folder', () => {
+  it('takes a file once its size and time have not moved for the delay', () => {
+    const t = 1_000_000;
+    const a = { size: 10, mtimeMs: 5 };
+    // First sighting: never ready, whatever the delay.
+    let run = settledFiles({}, { a }, t, 0);
+    expect(run.ready).toEqual([]);
+    expect(run.state.a.since).toBe(t);
+    // Unchanged but not long enough, then long enough.
+    expect(settledFiles(run.state, { a }, t + 9 * 60e3, 10 * 60e3).ready).toEqual([]);
+    run = settledFiles(run.state, { a }, t + 10 * 60e3, 10 * 60e3);
+    expect(run.ready).toEqual(['a']);
+    expect(run.state.a.since).toBe(t);
+  });
+
+  it('starts over when a file grows, and forgets files gone', () => {
+    const before = { a: { size: 10, mtimeMs: 5, since: 0 }, gone: { size: 1, mtimeMs: 1, since: 0 } };
+    const run = settledFiles(before, { a: { size: 20, mtimeMs: 6 } }, 100, 10);
+    expect(run.ready).toEqual([]);
+    expect(run.state).toEqual({ a: { size: 20, mtimeMs: 6, since: 100 } });
+  });
+
+  it('finds a free name', () => {
+    const taken = new Set(['clip.mp4', 'clip (2).mp4']);
+    expect(freeName('new.mp4', (n) => taken.has(n))).toBe('new.mp4');
+    expect(freeName('clip.mp4', (n) => taken.has(n))).toBe('clip (3).mp4');
+  });
+
+  it('knows the content hashes of the manifest', () => {
+    const header = ['chemin', 'empreinte'];
+    const { hashes } = knownEntries(header, [
+      ['C:/v/a.mp4', 'ABC'],
+      ['C:/v/b.mp4', ''],
+    ]);
+    expect([...hashes]).toEqual([['abc', 'C:/v/a.mp4']]);
   });
 });
