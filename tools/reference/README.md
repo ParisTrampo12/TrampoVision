@@ -28,7 +28,7 @@ référence.
 
 - **Sauteur** : les personnes sont suivies d'image en image ; le sauteur est celle dont les hanches montent et descendent le
   plus, une fois retiré le mouvement de la caméra (points du fond suivis hors des personnes).
-- **Vols** : d'un point bas des hanches au suivant, s'il monte d'au moins 0,6 taille du sauteur, dure de 0,5 à 2,6 s et si le
+- **Vols** : d'un point bas des hanches au suivant, s'il monte d'au moins 0,3 taille du sauteur (environ 50 cm), dure de 0,5 à 2,6 s et si le
   sauteur est vu sur au moins 60 % de ce temps.
 - **Tours** : rotation du tronc (hanches vers épaules) pendant le vol ; un vol « tourne » à partir d'un demi-tour.
 - **Comparaison** : part des images où chacun voit le sauteur, vols et vols qui tournent, écart médian des points (en

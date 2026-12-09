@@ -204,7 +204,7 @@ def trouver_vols(
     y: np.ndarray,
     angles: np.ndarray,
     taille: float,
-    montee_min: float = 0.6,
+    montee_min: float = 0.3,
     duree_min: float = 0.5,
     duree_max: float = 2.6,
     couverture_min: float = 0.6,
@@ -228,7 +228,15 @@ def trouver_vols(
         if ys[i] == ys[a:b].max() and (not bas or i - bas[-1] > demi):
             bas.append(i)
     vols = []
-    for a, b in zip(bas, bas[1:]):
+    # Un point bas peut être un plateau (sauteur posé sur la toile, ou qui en sort) : le vol part de la fin du plateau et
+    # s'arrête à son début suivant, sinon le temps passé debout sur la toile s'ajoute au vol.
+    plat = 0.1 * taille
+    for a0, b0 in zip(bas, bas[1:]):
+        a, b = a0, b0
+        while a + 1 < b and ys[a + 1] >= ys[a0] - plat:
+            a += 1
+        while b - 1 > a and ys[b - 1] >= ys[b0] - plat:
+            b -= 1
         duree = t[b] - t[a]
         if not duree_min <= duree <= duree_max:
             continue

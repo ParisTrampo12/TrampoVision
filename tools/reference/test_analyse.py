@@ -48,8 +48,19 @@ class TrouverVols(unittest.TestCase):
             self.assertTrue(v.tournant)
             self.assertAlmostEqual(v.tours, -1.0, delta=0.15)
 
+    def test_temps_pose_sur_la_toile_hors_du_vol(self):
+        t, y, angle = sauts(2)
+        # Après le dernier saut, le sauteur reste 2 s sur la toile (hanches au plus bas, à peine bruitées).
+        pose = np.arange(t[-1] + 0.1, t[-1] + 2.05, 0.1)
+        t = np.concatenate([t, pose])
+        y = np.concatenate([y, 500 + np.resize([0.0, 2.0, -1.0, 3.0], len(pose))])
+        angle = np.concatenate([angle, np.zeros(len(pose))])
+        vols = trouver_vols(t, y, angle, taille=100)
+        self.assertEqual(len(vols), 2)
+        self.assertAlmostEqual(vols[-1].duree_s, 1.2, delta=0.15)
+
     def test_ignore_les_petits_rebonds(self):
-        t, y, angle = sauts(5, hauteur=30)
+        t, y, angle = sauts(5, hauteur=15)
         self.assertEqual(trouver_vols(t, y, angle, taille=100), [])
 
     def test_trou_dans_le_suivi(self):
