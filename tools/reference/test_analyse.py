@@ -79,6 +79,18 @@ class ChoisirSauteur(unittest.TestCase):
         self.assertAlmostEqual(next(iter(sauteur.personnes.values())).centre()[0], 500, delta=1)
 
 
+class JoindreMorceaux(unittest.TestCase):
+    def test_sauteur_perdu_une_seconde(self):
+        t, y, _ = sauts(4)
+        # Le détecteur perd le sauteur 1,2 s (12 images) : deux pistes ; le pareur reste immobile à côté.
+        images = [[personne(200, 600)] + ([] if 15 <= i < 27 else [personne(500, yi)]) for i, yi in enumerate(y)]
+        sauteur = choisir_sauteur(suivre(images))
+        vus = [i for i in sauteur.personnes if abs(sauteur.personnes[i].centre()[0] - 500) < 1]
+        self.assertEqual(len(vus), len(y) - 12)
+        # Le pareur n'est pas joint.
+        self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
+
+
 class EcartPoints(unittest.TestCase):
     def test_memes_points(self):
         ref = personne(300, 400)
@@ -87,9 +99,22 @@ class EcartPoints(unittest.TestCase):
 
         for c, m in MEDIAPIPE_VERS_COCO.items():
             mp[m, :2] = ref.points[c]
+            mp[m, 2] = 1
         self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 0.0)
         mp[:, 0] += 30  # tronc de 30 pixels : un tronc d'écart
         self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 1.0, delta=0.01)
+
+    def test_points_non_places_de_l_appli_ignores(self):
+        ref = personne(300, 400)
+        mp = np.zeros((33, 4))
+        from analyse import MEDIAPIPE_VERS_COCO
+
+        for c, m in MEDIAPIPE_VERS_COCO.items():
+            mp[m, :2] = ref.points[c]
+            mp[m, 2] = 1
+        mp[27] = [0, 0, 0, 0]  # cheville gauche non trouvée : écrite (0, 0)
+        mp[28, 2] = 0.1  # cheville droite à peine visible
+        self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 0.0)
 
 
 if __name__ == "__main__":

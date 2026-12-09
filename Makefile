@@ -126,10 +126,10 @@ base-eval: node_modules ## Analyze clips of the local base, locally, into BASE/b
 
 PYTHON ?= python
 
-reference: ## Reference poses of a strong model (RTMPose-x, CPU) over the local base, vs the app: BASE= OUT= [IDS=] [APP=dir] [RATE=10]
+reference: ## Reference poses of a strong model (RTMPose-x, CPU) over the local base, vs the app: BASE= OUT= [IDS=] [APP=dir] [RATE=10] [MAX=s]
 	$(call require,BASE,make reference BASE=<folder of the local base> OUT=<folder> [IDS=v009,v360] [APP=<folder of make base-eval>] [RATE=10] [PYTHON=venv/Scripts/python]  (see tools/reference/README.md))
 	$(call require,OUT,make reference BASE=<folder of the local base> OUT=<folder> [IDS=v009,v360] [APP=<folder of make base-eval>] [RATE=10])
-	$(PYTHON) tools/reference/reference.py --base "$(BASE)" --out "$(OUT)" $(if $(IDS),--ids $(IDS)) $(if $(APP),--app "$(APP)") $(if $(RATE),--rate $(RATE))
+	$(PYTHON) tools/reference/reference.py --base "$(BASE)" --out "$(OUT)" $(if $(IDS),--ids $(IDS)) $(if $(APP),--app "$(APP)") $(if $(RATE),--rate $(RATE)) $(if $(MAX),--max $(MAX))
 
 reference-test: ## Unit tests of the reference analysis (needs numpy)
 	$(PYTHON) -m unittest discover -s tools/reference

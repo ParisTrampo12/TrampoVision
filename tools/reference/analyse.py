@@ -94,11 +94,52 @@ def score_sauteur(piste: Piste, camera_y: list[float] | None = None) -> float:
 
 
 def choisir_sauteur(pistes: list[Piste], camera_y: list[float] | None = None) -> Piste | None:
-    """La piste du sauteur, ou None."""
+    """La piste du sauteur, ou None ; les morceaux qui la prolongent (sauteur perdu un moment) y sont joints."""
     if not pistes:
         return None
     meilleure = max(pistes, key=lambda p: score_sauteur(p, camera_y))
-    return meilleure if score_sauteur(meilleure, camera_y) > 0 else None
+    if score_sauteur(meilleure, camera_y) <= 0:
+        return None
+    return joindre(meilleure, [p for p in pistes if p is not meilleure])
+
+
+def proches(a: Personne, b: Personne, ecart_images: int) -> bool:
+    """Deux personnes vues à `ecart_images` images d'intervalle peuvent-elles être la même ?"""
+    taille = max(a.hauteur(), b.hauteur())
+    return bool(np.linalg.norm(a.centre() - b.centre()) / taille < 0.6 + 0.3 * ecart_images)
+
+
+def joindre(sauteur: Piste, autres: list[Piste], trou_max: int = 30) -> Piste:
+    """Joint au sauteur les pistes qui ne le recouvrent pas dans le temps et qui partent d'où il a été perdu (ou arrivent
+    où il est retrouvé), à moins de `trou_max` images. Le suivi se coupe quand le détecteur perd un sauteur flou."""
+    joint = Piste(sauteur.ident, dict(sauteur.personnes))
+    restantes = list(autres)
+    change = True
+    while change:
+        change = False
+        for piste in list(restantes):
+            if set(piste.personnes) & set(joint.personnes):
+                continue
+            premiere, derniere = min(piste.personnes), max(piste.personnes)
+            avant = [i for i in joint.personnes if i < premiere]
+            apres = [i for i in joint.personnes if i > derniere]
+            # La piste doit tenir dans un trou du sauteur, ou le prolonger, sans se mêler à lui.
+            if any(premiere < i < derniere for i in joint.personnes):
+                continue
+            colle = (
+                avant
+                and premiere - max(avant) <= trou_max
+                and proches(joint.personnes[max(avant)], piste.personnes[premiere], premiere - max(avant))
+            ) or (
+                apres
+                and min(apres) - derniere <= trou_max
+                and proches(piste.personnes[derniere], joint.personnes[min(apres)], min(apres) - derniere)
+            )
+            if colle:
+                joint.personnes.update(piste.personnes)
+                restantes.remove(piste)
+                change = True
+    return joint
 
 
 def angle_tronc(points: np.ndarray) -> float:
@@ -182,10 +223,17 @@ def trouver_vols(
     return vols
 
 
+def point_mediapipe_place(point: np.ndarray, visibilite_min: float = 0.5) -> bool:
+    """Un point de l'appli est placé s'il est visible et n'est pas (0, 0), ce que l'appli écrit pour un point non trouvé."""
+    if len(point) > 2 and point[2] < visibilite_min:
+        return False
+    return bool(np.all(np.isfinite(point[:2])) and not (point[0] == 0 and point[1] == 0))
+
+
 def ecart_points(ref: np.ndarray, ref_scores: np.ndarray, mp: np.ndarray, seuil: float = 0.3) -> float | None:
     """Écart médian entre les points de la référence (COCO-17) et ceux de MediaPipe (33), en longueurs de tronc.
 
-    Seuls les points que la référence voit (score >= seuil) comptent. None quand le tronc n'est pas mesurable.
+    Seuls les points que la référence voit (score >= seuil) et que l'appli a placés comptent. None quand le tronc n'est pas mesurable.
     """
     tronc = np.linalg.norm(ref[list(EPAULES)].mean(axis=0) - ref[list(HANCHES)].mean(axis=0))
     if tronc < 1:
@@ -193,6 +241,6 @@ def ecart_points(ref: np.ndarray, ref_scores: np.ndarray, mp: np.ndarray, seuil:
     ecarts = [
         np.linalg.norm(ref[c] - mp[m, :2]) / tronc
         for c, m in MEDIAPIPE_VERS_COCO.items()
-        if ref_scores[c] >= seuil and m < len(mp)
+        if ref_scores[c] >= seuil and m < len(mp) and point_mediapipe_place(mp[m])
     ]
     return float(np.median(ecarts)) if ecarts else None

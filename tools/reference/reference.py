@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -27,6 +29,7 @@ import cv2
 import numpy as np
 
 from analyse import (
+    point_mediapipe_place,
     Personne,
     angle_tronc,
     centre_hanches,
@@ -55,7 +58,11 @@ def charger_modeles():
 
 
 def decalage_camera(precedente: np.ndarray, image: np.ndarray, boites: list[np.ndarray]) -> tuple[float, float]:
-    """Déplacement (dx, dy) du fond entre deux images, en pixels de l'image : points suivis hors des personnes."""
+    """Déplacement (dx, dy) du fond au centre de l'image entre deux images, en pixels : points suivis hors des personnes.
+
+    `boites` : les personnes des deux images (le sauteur bouge beaucoup d'une image à l'autre). Le déplacement est celui du
+    centre de l'image par la similitude estimée : la translation seule serait celle du coin haut gauche, fausse dès que la
+    caméra zoome ou tourne."""
     echelle = 480 / max(image.shape[:2])
     a = cv2.cvtColor(cv2.resize(precedente, None, fx=echelle, fy=echelle), cv2.COLOR_BGR2GRAY)
     b = cv2.cvtColor(cv2.resize(image, None, fx=echelle, fy=echelle), cv2.COLOR_BGR2GRAY)
@@ -74,7 +81,9 @@ def decalage_camera(precedente: np.ndarray, image: np.ndarray, boites: list[np.n
     m, _ = cv2.estimateAffinePartial2D(coins[ok], suivis[ok], method=cv2.RANSAC, ransacReprojThreshold=2.0)
     if m is None:
         return 0.0, 0.0
-    return float(m[0, 2] / echelle), float(m[1, 2] / echelle)
+    centre = np.array([a.shape[1] / 2, a.shape[0] / 2, 1.0])
+    dx, dy = m @ centre - centre[:2]
+    return float(dx / echelle), float(dy / echelle)
 
 
 def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None) -> dict:
@@ -88,6 +97,7 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
     instants: list[float] = []
     camera = [(0.0, 0.0)]
     precedente = None
+    boites_precedentes: list[np.ndarray] = []
     debut = time.time()
     n = 0
     largeur = hauteur = 0
@@ -99,7 +109,9 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
             ok, image = lecteur.retrieve()
             if not ok:
                 break
-            t = n / fps
+            # L'instant réel de l'image : les vidéos de téléphone ont souvent une cadence variable.
+            ms = lecteur.get(cv2.CAP_PROP_POS_MSEC)
+            t = ms / 1000 if ms > 0 or n == 0 else n / fps
             if max_s is not None and t > max_s:
                 break
             hauteur, largeur = image.shape[:2]
@@ -112,9 +124,10 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
                     for b, p, s in zip(boites, points, scores)
                 ]
             if precedente is not None:
-                dx, dy = decalage_camera(precedente, image, [p.boite for p in personnes])
+                dx, dy = decalage_camera(precedente, image, boites_precedentes + [p.boite for p in personnes])
                 camera.append((camera[-1][0] + dx, camera[-1][1] + dy))
             precedente = image
+            boites_precedentes = [p.boite for p in personnes]
             images.append(personnes)
             instants.append(t)
         n += 1
@@ -124,6 +137,8 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
         "version": 1,
         "modele": MODELE,
         "cadence_hz": fps / pas,
+        "cadence_demandee": cadence,
+        "max_s": max_s,
         "fps": fps,
         "largeur": largeur,
         "hauteur": hauteur,
@@ -203,13 +218,21 @@ def resume_appli(chemin: Path) -> dict | None:
         "tournants": sum(1 for s in complets if abs(s.get("turns") or 0) >= 0.5),
         "tours": [round(s.get("turns") or 0, 2) for s in complets],
         "points": [(f["t"], f["joints"]) for f in images if f["detected"] and f["joints"]],
+        # make base-eval MAX=s n'analyse que le début : la référence est coupée au même instant pour comparer.
+        "fin_s": max((f["t"] for f in images), default=0.0),
     }
 
 
 def comparer(ref: dict, choix: dict, appli: dict | None) -> dict:
     vols = choix["vols"]
+    vu = choix["sauteur_vu"]
+    if appli is not None:
+        fin = appli["fin_s"] + 0.05
+        vols = [v for v in vols if v["fin_s"] <= fin]
+        dedans = [k for im, k in zip(ref["images"], choix["sauteur"]) if im["t"] <= fin]
+        vu = round(sum(k is not None for k in dedans) / max(1, len(dedans)), 3)
     ligne = {
-        "ref_vu": choix["sauteur_vu"],
+        "ref_vu": vu,
         "ref_vols": len(vols),
         "ref_tournants": sum(1 for v in vols if v["tours"] is not None and abs(v["tours"]) >= 0.5),
         "ref_tours": " ".join(f"{v['tours']:+.1f}" for v in vols if v["tours"] is not None),
@@ -226,7 +249,7 @@ def comparer(ref: dict, choix: dict, appli: dict | None) -> dict:
     images_ref = [(im["t"], im["personnes"][k]) for im, k in zip(ref["images"], choix["sauteur"]) if k is not None]
     if appli["points"] and images_ref:
         t_appli = np.array([t for t, _ in appli["points"]])
-        ecarts, autre = [], 0
+        ecarts, autre, places = [], 0, 0
         for t, personne in images_ref:
             k = int(np.argmin(np.abs(t_appli - t)))
             if abs(t_appli[k] - t) > 0.05:
@@ -237,20 +260,41 @@ def comparer(ref: dict, choix: dict, appli: dict | None) -> dict:
             if e is None:
                 continue
             ecarts.append(e)
+            # Hanches de l'appli non placées : l'instant compte dans l'écart, pas dans « autre personne ».
+            if not all(point_mediapipe_place(mp[h]) for h in (23, 24)):
+                continue
+            places += 1
             x1, y1, x2, y2 = personne["boite"]
             hx, hy = mp[[23, 24], :2].mean(axis=0)
             if not (x1 <= hx <= x2 and y1 <= hy <= y2):
                 autre += 1
         if ecarts:
             ligne["ecart_median_troncs"] = round(float(np.median(ecarts)), 2)
-            ligne["appli_autre_personne"] = round(autre / len(ecarts), 3)
+            ligne["appli_autre_personne"] = round(autre / max(1, places), 3)
             ligne["instants_communs"] = len(ecarts)
     return ligne
 
 
+def lire_cache(sortie: Path, cadence: float, max_s: float | None) -> dict | None:
+    """Le résultat déjà calculé, s'il l'a été à la même cadence et sur la même durée ; sinon None (à recalculer)."""
+    if not sortie.exists():
+        return None
+    try:
+        ref = json.loads(sortie.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if ref.get("cadence_demandee") != cadence or ref.get("max_s") != max_s:
+        return None
+    return ref
+
+
 def lire_manifeste(base: Path, ids: list[str] | None) -> list[dict]:
     with open(base / "base" / "manifeste.csv", encoding="utf-8-sig", newline="") as f:
-        lignes = [l for l in csv.DictReader(f) if l.get("id")]
+        texte = f.read()
+    # Comme detectSeparator (src/eval/videoBase.ts) : « ; » quand la première ligne en a plus que de « , ».
+    entete = texte.split("\n", 1)[0]
+    separateur = ";" if entete.count(";") > entete.count(",") else ","
+    lignes = [l for l in csv.DictReader(io.StringIO(texte, newline=""), delimiter=separateur) if l.get("id")]
     if ids:
         par_id = {l["id"]: l for l in lignes}
         inconnus = [i for i in ids if i not in par_id]
@@ -281,18 +325,20 @@ def main() -> None:
     lignes = []
     for n, v in enumerate(videos, 1):
         sortie = a.out / f"{v['id']}.reference.json"
-        if sortie.exists():
-            ref = json.loads(sortie.read_text(encoding="utf-8"))
-        else:
-            if det is None:
-                det, pose = charger_modeles()
-            try:
+        try:
+            ref = lire_cache(sortie, a.rate, a.max)
+            if ref is None:
+                if det is None:
+                    det, pose = charger_modeles()
                 ref = analyser_video(Path(v["chemin"]), det, pose, a.rate, a.max)
-            except Exception as e:  # une vidéo illisible n'arrête pas les autres
-                print(f"[reference] {v['id']} : échec ({e})", flush=True)
-                lignes.append({"id": v["id"], "statut": f"échec : {e}"})
-                continue
-            sortie.write_text(json.dumps(ref), encoding="utf-8")
+                # Écrit à côté puis renommé : un lancement interrompu ne laisse pas de fichier à moitié écrit.
+                provisoire = sortie.with_suffix(".tmp")
+                provisoire.write_text(json.dumps(ref), encoding="utf-8")
+                os.replace(provisoire, sortie)
+        except Exception as e:  # noqa: BLE001 — une vidéo illisible n'arrête pas les autres
+            print(f"[reference] {v['id']} : échec ({e})", flush=True)
+            lignes.append({"id": v["id"], "statut": f"échec : {e}"})
+            continue
         choix = deduire(ref)
         (a.out / f"{v['id']}.vols.json").write_text(json.dumps(choix), encoding="utf-8")
         appli = resume_appli(a.app / f"{v['id']}.pose.json") if a.app else None
