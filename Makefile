@@ -136,6 +136,11 @@ eval-label-sheet: node_modules ## Labeling sheet, blank labels, filmstrip comman
 	$(call require,FILE,make eval-label-sheet FILE=eval/x.dataset.json [VIDEO=clip.mp4] [STRIPS=1])
 	npx vite-node scripts/label-sheet.ts $(FILE) $(if $(VIDEO),--video $(VIDEO)) $(if $(STRIPS),--strips)
 
+notation-clips: node_modules ## Short clips per jump for the PT12 jump rating page (needs ffmpeg; never commit them): FILE= VIDEO= [OUT=eval/notation-clips] [DRY_RUN=1]
+	$(call require,FILE,make notation-clips FILE=eval/x.dataset.json VIDEO=clip.mp4 [OUT=dir] [DRY_RUN=1])
+	$(call require,VIDEO,make notation-clips FILE=eval/x.dataset.json VIDEO=clip.mp4 [OUT=dir] [DRY_RUN=1])
+	npx vite-node scripts/notation-clips.ts $(FILE) --video $(VIDEO) $(if $(OUT),--out $(OUT)) $(if $(DRY_RUN),--dry-run)
+
 eval-jev: node_modules ## Compare Jev with the classifier (needs TYPESAFE_API_KEY): FILE= [DEBUG=1] [ALL=1]
 	$(call require,FILE,TYPESAFE_API_KEY=... make eval-jev FILE=eval/export.ndjson [DEBUG=1] [ALL=1])
 	npx vite-node scripts/jev-eval.ts $(FILE) $(if $(DEBUG),--debug) $(if $(ALL),--all)
