@@ -126,13 +126,20 @@ export function nextId(rows: ManifestRow[]): string {
   return `v${String(max + 1).padStart(3, '0')}`;
 }
 
-/** Gives an id to the rows without one (a row another import added), in file order; returns how many it gave. */
+/**
+ * Gives an id to the rows without one (a row another import added) and a new one to a row whose id an earlier row already
+ * has (two tools numbering at once), in file order; returns how many it gave. Results are named by id: two rows, one id
+ * would overwrite each other.
+ */
 export function fillIds(rows: ManifestRow[]): number {
   let given = 0;
+  const used = new Set<string>();
   for (const r of rows) {
-    if (r.id) continue;
-    r.id = nextId(rows);
-    given++;
+    if (!r.id || used.has(r.id)) {
+      r.id = nextId(rows);
+      given++;
+    }
+    used.add(r.id);
   }
   return given;
 }
@@ -157,6 +164,12 @@ const rate = (r?: string) => {
   return den ? num / den : 0;
 };
 
+/**
+ * A date tag as it is when it looks like a date, else empty: the tag is whatever the file's maker wrote, and a value such as
+ * `=HYPERLINK(…)` would become a live formula in the manifest opened in Excel.
+ */
+const dateOnly = (tag?: string) => (tag && /^[0-9][0-9TZ:.+\- ]*$/.test(tag) ? tag : '');
+
 /** The technical columns of a video from its ffprobe output; null when the file has no video stream. */
 export function technicalColumns(
   probe: FfprobeJson,
@@ -172,7 +185,7 @@ export function technicalColumns(
   const tags = probe.format?.tags ?? {};
   const fps = rate(video.avg_frame_rate) || rate(video.r_frame_rate);
   return {
-    date: tags['com.apple.quicktime.creationdate'] ?? tags.creation_time ?? video.tags?.creation_time ?? '',
+    date: dateOnly(tags['com.apple.quicktime.creationdate'] ?? tags.creation_time ?? video.tags?.creation_time),
     duree_s: (Math.round(Number(probe.format?.duration ?? 0) * 10) / 10).toString(),
     largeur: String(width),
     hauteur: String(height),
@@ -182,7 +195,10 @@ export function technicalColumns(
   };
 }
 
-/** The given ids, in that order; else the usable rows ("oui", then "partiel"), in the manifest's order, `count` of them (5). */
+/**
+ * The given ids, in that order; else the usable rows ("oui", then "partiel") that have an id, in the manifest's order, `count`
+ * of them (5). A row without an id (another import added it; `make base-add` numbers it) cannot be named, so it is left out.
+ */
 export function pickForEval(rows: ManifestRow[], options: { ids?: string[]; count?: number }): ManifestRow[] {
   if (options.ids?.length) {
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -192,7 +208,7 @@ export function pickForEval(rows: ManifestRow[], options: { ids?: string[]; coun
   }
   const rank = (r: ManifestRow) => (r.utilisable === 'oui' ? 0 : r.utilisable === 'partiel' ? 1 : 2);
   return rows
-    .filter((r) => rank(r) < 2)
+    .filter((r) => r.id && rank(r) < 2)
     .sort((a, b) => rank(a) - rank(b))
     .slice(0, options.count ?? 5);
 }

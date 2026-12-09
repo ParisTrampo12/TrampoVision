@@ -68,6 +68,12 @@ describe('manifest CSV', () => {
     expect(fillIds(rows)).toBe(2);
     expect(rows.map((r) => r.id)).toEqual(['v006', 'v005', 'v007']);
   });
+
+  it('renumbers the second of two rows with the same id', () => {
+    const rows = [row({ id: 'v006' }), row({ id: 'v005' }), row({ id: 'v006' })];
+    expect(fillIds(rows)).toBe(1);
+    expect(rows.map((r) => r.id)).toEqual(['v006', 'v005', 'v007']);
+  });
 });
 
 describe('technicalColumns', () => {
@@ -116,6 +122,14 @@ describe('technicalColumns', () => {
     expect(cols?.orientation).toBe('paysage');
     expect(technicalColumns({ streams: [{ codec_type: 'audio' }] })).toBeNull();
   });
+
+  it('leaves out a date tag that is not a date (it could be a formula in Excel)', () => {
+    const cols = technicalColumns({
+      streams: [{ codec_type: 'video', width: 10, height: 10, avg_frame_rate: '25/1' }],
+      format: { tags: { 'com.apple.quicktime.creationdate': '=HYPERLINK("http://x","clic")' } },
+    });
+    expect(cols?.date).toBe('');
+  });
 });
 
 describe('pickForEval', () => {
@@ -125,10 +139,12 @@ describe('pickForEval', () => {
     row({ id: 'v003', utilisable: 'oui' }),
     row({ id: 'v004', utilisable: 'à estimer' }),
     row({ id: 'v005', utilisable: 'oui' }),
+    row({ id: '', utilisable: 'oui' }),
   ];
 
-  it('takes the usable ones first, then the partly usable, in the manifest order', () => {
+  it('takes the usable ones first, then the partly usable, in the manifest order, never one without an id', () => {
     expect(pickForEval(rows, { count: 3 }).map((r) => r.id)).toEqual(['v003', 'v005', 'v001']);
+    expect(pickForEval(rows, { count: 10 }).map((r) => r.id)).toEqual(['v003', 'v005', 'v001']);
   });
 
   it('takes the given ids as they are, and names the unknown ones', () => {

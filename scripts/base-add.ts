@@ -19,6 +19,7 @@ import {
   parseManifest,
   technicalColumns,
   type FfprobeJson,
+  type ManifestRow,
 } from '../src/eval/videoBase';
 
 const args = process.argv.slice(2);
@@ -49,16 +50,18 @@ function videosIn(dir: string): string[] {
     .sort();
 }
 
-const manifest = existsSync(manifestPath) ? parseManifest(readFileSync(manifestPath, 'utf8')) : emptyManifest();
-const rows = manifest.rows;
-// Rows another import added without an id get one, so that base-eval can name them.
-const idsGiven = fillIds(rows);
+const readManifest = () =>
+  existsSync(manifestPath) ? parseManifest(readFileSync(manifestPath, 'utf8')) : emptyManifest();
 // Windows paths compare without case: the same file dropped twice is one video.
 const key = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
-const known = new Set(rows.map((r) => key(r.chemin)));
-const today = new Date().toISOString().slice(0, 10);
+const seen = readManifest().rows;
+// Rows another import added without an id get one, so that base-eval can name them.
+const idsMissing = seen.filter((r) => !r.id).length;
+const known = new Set(seen.map((r) => key(r.chemin)));
+const today = new Date().toLocaleDateString('sv-SE'); // local date, AAAA-MM-JJ
 
-let added = 0;
+/** The new rows, without an id yet: ids are given at writing time, against the file as it is then. */
+const fresh: ManifestRow[] = [];
 for (const path of videosIn(dropDir)) {
   if (known.has(key(path))) continue;
   let probe: FfprobeJson;
@@ -85,36 +88,38 @@ for (const path of videosIn(dropDir)) {
   }
   const row = blankRow();
   Object.assign(row, technical, {
-    id: nextId(rows),
     chemin: path,
     utilisable: 'à estimer',
     indice: 'déposé dans a-deposer',
     ajoute_le: today,
   });
-  rows.push(row);
+  fresh.push(row);
   known.add(key(path));
-  added++;
   console.log(
-    `[base-add] ${row.id} ${path} (${row.duree_s} s, ${row.largeur}x${row.hauteur} ${row.fps} fps ${row.codec}, ${row.orientation}, ${(statSync(path).size / 1e6).toFixed(0)} Mo)`,
+    `[base-add] ${path} (${row.duree_s} s, ${row.largeur}x${row.hauteur} ${row.fps} fps ${row.codec}, ${row.orientation}, ${(statSync(path).size / 1e6).toFixed(0)} Mo)`,
   );
 }
 
-if (!added && !idsGiven) console.log('[base-add] nothing new in the drop folder');
+if (!fresh.length && !idsMissing) console.log('[base-add] nothing new in the drop folder');
 else if (dryRun)
-  console.log(`[base-add] ${added} video(s) would be added, ${idsGiven} id(s) given (dry run, manifest unchanged)`);
+  console.log(
+    `[base-add] ${fresh.length} video(s) would be added, ${idsMissing} id(s) given (dry run, manifest unchanged)`,
+  );
 else {
   mkdirSync(join(resolve(baseDir), 'base'), { recursive: true });
+  // Read again just before writing, and write that file plus our rows: what another import added or changed meanwhile
+  // (rows, edits, columns) is kept as it is now, never replaced by an older copy.
+  const manifest = readManifest();
+  const given = fillIds(manifest.rows);
+  const present = new Set(manifest.rows.map((r) => key(r.chemin)));
+  for (const row of fresh) {
+    if (present.has(key(row.chemin))) continue;
+    row.id = nextId(manifest.rows);
+    manifest.rows.push(row);
+    console.log(`[base-add] ${row.id} ${row.chemin}`);
+  }
   // Written next to it, then renamed: a run that fails halfway leaves the old manifest whole.
   const tmp = `${manifestPath}.tmp`;
-  // Read again just before writing: another import may have added rows meanwhile, they are kept.
-  if (existsSync(manifestPath)) {
-    const ours = new Set(rows.map((r) => key(r.chemin)));
-    for (const r of parseManifest(readFileSync(manifestPath, 'utf8')).rows)
-      if (!ours.has(key(r.chemin))) {
-        if (!r.id) r.id = nextId(rows);
-        rows.push(r);
-      }
-  }
   writeFileSync(tmp, formatManifest(manifest));
   try {
     renameSync(tmp, manifestPath);
@@ -125,6 +130,6 @@ else {
     process.exit(1);
   }
   console.log(
-    `[base-add] ${added} video(s) added, ${idsGiven} id(s) given, in ${manifestPath} (${rows.length} in all)`,
+    `[base-add] ${fresh.length} video(s) added, ${given} id(s) given, in ${manifestPath} (${manifest.rows.length} in all)`,
   );
 }

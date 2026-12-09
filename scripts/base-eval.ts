@@ -88,10 +88,20 @@ if (!clips.length) {
   );
   process.exit(1);
 }
-const day = new Date().toISOString().slice(0, 10);
-const outDir = join(resolve(baseDir), 'base', 'resultats', day);
+const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout?.trim() ?? '';
+// One folder per run, in local time and with the commit: two runs of one day (two versions of the code) stay side by side.
+const now = new Date();
+const day = now.toLocaleDateString('sv-SE'); // AAAA-MM-JJ
+const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}`;
+const outDir = join(resolve(baseDir), 'base', 'resultats', run);
 mkdirSync(outDir, { recursive: true });
 const work = mkdtempSync(join(tmpdir(), 'trampovision-base-'));
+/** The seconds of video the analysis sees: the clip's length, or MAX when shorter; empty when the manifest does not say. */
+const analyzedSeconds = (duree: string) => {
+  const full = Number(duree);
+  if (!duree || !Number.isFinite(full) || full <= 0) return maxS ? `${maxS} au plus` : '';
+  return String(maxS ? Math.min(full, maxS) : full);
+};
 const secondsSince = (t: number) => Math.round((performance.now() - t) / 100) / 10;
 
 // The app without the review service and the asset host: the models come from public/.
@@ -101,6 +111,8 @@ const stop = () => {
   rmSync(work, { recursive: true, force: true });
 };
 process.on('exit', stop);
+// Ctrl+C or a kill do not emit 'exit' by themselves: without this, the re-encoded clip would stay in the temporary folder.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => process.exit(130));
 server = spawn(
   process.execPath,
   [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(port), '--strictPort'],
@@ -132,7 +144,6 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
-const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8' }).stdout.trim();
 const browser = await chromium.launch({ executablePath: chromePath(), headless: true });
 interface Timing {
   id: string;
@@ -149,7 +160,7 @@ const reports: string[] = [];
 for (const clip of clips) {
   const t: Timing = {
     id: clip.id,
-    video_s: clip.duree_s,
+    video_s: analyzedSeconds(clip.duree_s),
     conversion_s: 0,
     analyse_s: 0,
     consistance_s: 0,
@@ -246,7 +257,7 @@ for (const clip of clips) {
   reports.push(
     `## ${clip.id} (${clip.duree_s} s, ${clip.angle || '?'}, ${clip.personnes || '?'})\n\n\`\`\`\n${consistency.stdout.trim()}\n\`\`\``,
   );
-  console.log(`[base-eval] ${clip.id}: ${t.statut} (analysis ${t.analyse_s} s for ${clip.duree_s} s of video)`);
+  console.log(`[base-eval] ${clip.id}: ${t.statut} (analysis ${t.analyse_s} s for ${t.video_s || '?'} s of video)`);
 }
 await browser.close();
 
@@ -258,16 +269,18 @@ writeFileSync(
     '\r\n',
 );
 const ok = timings.filter((t) => t.statut === 'ok');
-const perVideoSecond = ok.length
-  ? ok.reduce((s, t) => s + t.analyse_s, 0) / ok.reduce((s, t) => s + Number(t.video_s), 0)
+// Only the clips whose analyzed length is known count in the mean.
+const timed = ok.filter((t) => Number(t.video_s) > 0);
+const perVideoSecond = timed.length
+  ? timed.reduce((s, t) => s + t.analyse_s, 0) / timed.reduce((s, t) => s + Number(t.video_s), 0)
   : 0;
 writeFileSync(
   join(outDir, 'resume.md'),
   [
-    `# Évaluation locale du ${day}`,
+    `# Évaluation locale du ${day} (${run})`,
     '',
     `Code : commit ${commit || '?'}${maxS ? `, ${maxS} premières secondes de chaque clip` : ''}. ${ok.length}/${timings.length} clip(s) analysé(s).`,
-    ok.length ? `Analyse : ${perVideoSecond.toFixed(1)} s de calcul par seconde de vidéo en moyenne.` : '',
+    timed.length ? `Analyse : ${perVideoSecond.toFixed(1)} s de calcul par seconde de vidéo analysée en moyenne.` : '',
     '',
     '| id | vidéo (s) | conversion (s) | analyse (s) | consistance (s) | statut |',
     '|---|---|---|---|---|---|',
