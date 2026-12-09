@@ -68,4 +68,28 @@ Limites :
 
 Le choix du sauteur doit se vérifier sur planche d'images avant de tirer une conclusion d'une vidéo.
 
+## Base de compétition : jeu Trampoline-AQA
+
+Le jeu [Trampoline-AQA](https://github.com/mlxger/Trampoline) (Lin et al., _Sensors_ 2025, 25(18) 5824) : 206 routines de
+compétition (JOJ 2018, Tokyo 2020, Hangzhou 2022, Paris 2024), plan large de diffusion télévisée, 1920×1080 à 25 i/s
+(l'article dit 60), avec les notes D, E, temps de vol, H, pénalités, total et le **nombre d'actions** de chaque passage
+(10 pour une routine complète). Les vidéos n'ont **pas de licence** : usage interne seulement, jamais dans ce dépôt, sur la
+page de notation ni sur un hôte public. La fiche Zenodo 10.5281/zenodo.16195090 ne contient que le code (CC-BY-4.0), pas
+les vidéos.
+
+Elles forment une base séparée de celle du club, hors du dossier synchronisé :
+
+```sh
+# à la main : Trampoline-AQA.7z (1,75 Go) et Label.csv depuis le Drive du README du jeu, l'archive extraite dans <videos>
+pip install xlrd==2.0.1   # Label.csv est un classeur Excel 97 malgré son nom
+python tools/reference/aqa_import.py --videos <videos> --etiquettes Label.csv --base <dossier>
+make reference BASE=<dossier> OUT=<dossier>/resultats/<date> IDS=a001,a002
+```
+
+`aqa_import.py` écrit `<dossier>/base/manifeste.csv` (ids `a001`… = numéro AQA), avec les étiquettes en colonnes de plus,
+sans les noms des athlètes. Une vidéo est `oui` (routine complète, au plus deux changements de plan), `partiel` (routine
+interrompue, ou plans de coupe de la réalisation : gros plan, tableau, ralenti) ou `non` (illisible, sans étiquette, trop
+courte). Les changements de plan sont comptés par la détection de scènes de ffmpeg. Les `.pkl` du jeu ne sont pas lus :
+désérialiser un pickle venu d'ailleurs peut exécuter du code.
+
 Tests : `python -m unittest discover tools/reference`.
