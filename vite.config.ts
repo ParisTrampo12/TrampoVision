@@ -119,7 +119,7 @@ export default defineConfig(({ mode }) => ({
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'worker/src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'worker/src/**/*.test.ts', 'scripts/**/*.test.mjs'],
     // The synthetic evaluation tests simulate hundreds of jumps each: far slower than the 5 s default on a busy CI
     // runner. One generous limit for every test, instead of a timeout per test that the next heavy test forgets.
     testTimeout: 60_000,
