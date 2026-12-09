@@ -846,3 +846,9 @@ html[data-stage-fullscreen] .stage[data-fullscreen] {
     min-height: 44px;
   }
 }
+
+/* "Touch the athlete": the button alone, at the bottom right of the video, until it is pressed. */
+.calbar--compact {
+  left: auto;
+  padding: 4px;
+}

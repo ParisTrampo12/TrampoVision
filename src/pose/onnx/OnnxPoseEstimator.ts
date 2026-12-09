@@ -1,7 +1,7 @@
 import type * as Ort from 'onnxruntime-web';
 import type { BackendInfo, EstimatorOptions, PoseDetection, PoseEstimator, PoseSource } from '../types';
 import { decodeHeatmaps, decodeSimcc, mergeFlipSimcc, type Decoded } from './decode';
-import { createPersonDetector, DETECTOR_FILE } from './detector';
+import { createPersonDetector, DETECTOR_FILES, type DetectorKind } from './detector';
 import { cropAround, cropToImage, sourceSize, type Box, type Crop } from './geometry';
 import { COCO17, HALPE26, HALPE26_FLIP, toLandmarks, type KeypointMap, type ScoredPoint } from './keypointMaps';
 import { createSession, fetchModel, loadOrt } from './runtime';
@@ -14,6 +14,8 @@ import { createSession, fetchModel, loadOrt } from './runtime';
 interface Spec {
   name: string;
   file: string;
+  /** The person detector in front of it (default `coco`). */
+  detector?: DetectorKind;
   map: KeypointMap;
   /** The crop the model reads, pixels. */
   inputW: number;
@@ -56,6 +58,17 @@ const SPECS = {
   rtmpose: {
     name: 'RTMPose-m Halpe26 + YOLOX-s',
     file: 'rtmpose_m_halpe26.onnx',
+    map: HALPE26,
+    inputW: 192,
+    inputH: 256,
+    decode: decodeRtmpose,
+  },
+  // The same pose model behind OpenMMLab's YOLOX-s trained on Human-Art, which finds the athlete in the air far more often. The
+  // jumper is then chosen over the whole clip from everyone found (analysis/jumperTracks.ts), not frame by frame.
+  'rtmpose-humanart': {
+    name: 'RTMPose-m Halpe26 + YOLOX-s HumanArt',
+    file: 'rtmpose_m_halpe26.onnx',
+    detector: 'humanart',
     map: HALPE26,
     inputW: 192,
     inputH: 256,
@@ -175,7 +188,10 @@ export interface BoxPoseEstimator extends PoseEstimator {
 export function createOnnxEstimator(engine: OnnxEngine): (options: EstimatorOptions) => Promise<BoxPoseEstimator> {
   const spec: Spec = SPECS[engine];
   return async (options: EstimatorOptions) => {
-    const [ort] = await Promise.all([loadOrt(), downloadModels([DETECTOR_FILE, spec.file], options.onLoad)]);
+    const [ort] = await Promise.all([
+      loadOrt(),
+      downloadModels([DETECTOR_FILES[spec.detector ?? 'coco'], spec.file], options.onLoad),
+    ]);
     const webgpuAvailable = typeof navigator !== 'undefined' && 'gpu' in navigator;
     const { inputW, inputH } = spec;
     const batch = spec.flip ? 2 : 1;
@@ -189,7 +205,7 @@ export function createOnnxEstimator(engine: OnnxEngine): (options: EstimatorOpti
     const pixels = new Float32Array(batch * image);
     const tensor = () => new ort.Tensor('float32', pixels, [batch, 3, inputH, inputW]);
 
-    const detector = await createPersonDetector(ort, options.preferGpu);
+    const detector = await createPersonDetector(ort, options.preferGpu, spec.detector);
     const pose = await createSession(ort, spec.file, options.preferGpu, (s) => {
       pixels.fill(0);
       return s.run({ [s.inputNames[0]]: tensor() });

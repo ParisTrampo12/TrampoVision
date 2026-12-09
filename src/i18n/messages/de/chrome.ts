@@ -144,6 +144,7 @@ export const chrome: Translation<typeof en> = {
   'setup.engine': 'Posenmodell',
   'setup.engine.mediapipe': 'MediaPipe (Standard)',
   'setup.engine.rtmpose': 'RTMPose-m (mit Füßen)',
+  'setup.engine.rtmpose-humanart': 'RTMPose-m + HumanArt-Detektor (Springer über den ganzen Clip gewählt)',
   'setup.engine.rtmpose-x': 'RTMPose-x (hoher Aufwand, langsam)',
   'setup.engine.vitpose': 'ViTPose-B',
   'setup.engineHint':
@@ -201,6 +202,11 @@ export const chrome: Translation<typeof en> = {
   'eta.minutes': 'Noch etwa {m} min',
   'eta.minutesSeconds': 'Noch etwa {m} min {s} s',
 
+  'touch.start': 'Nicht der richtige Athlet? Tippen Sie ihn an',
+  'touch.group': 'Athlet wählen',
+  'touch.instruction': 'Tippen Sie den Athleten im Video an: Die Analyse folgt ihm über den ganzen Clip.',
+  'touch.nobody':
+    'An der angetippten Stelle wurde niemand gefunden. Halten Sie das Video bei einem Bild an, auf dem der Athlet zu sehen ist, und tippen Sie ihn an.',
   'calibration.group': 'Trampolin markieren',
   'calibration.adjust': 'Ziehen Sie eine Ecke, um sie anzupassen, und tippen Sie dann auf „Fertig“.',
   'calibration.click':

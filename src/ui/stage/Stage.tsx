@@ -39,6 +39,8 @@ export interface StageProps {
   /** Bed outline to draw; while `editing`, clicks add corners and corners can be dragged. */
   calibration: CalibrationDraw | null;
   onCornersChange: (corners: Point[]) => void;
+  /** "Touch the athlete": while set, a touch on the video tells this where (video pixels) instead of playing or scrubbing. */
+  onTouchAthlete?: (point: Point) => void;
   onError: (message: string) => void;
   /** The user picked or dropped the clip that goes with the saved data. */
   onPickVideo: (file: File) => void;
@@ -147,6 +149,7 @@ export function Stage({
   speed,
   calibration,
   onCornersChange,
+  onTouchAthlete,
   onError,
   onPickVideo,
   view,
@@ -260,7 +263,8 @@ export function Stage({
   // The same touches work on the picture in the page and in the full screen: a swipe moves the video, a hold pauses it. A tap plays
   // or pauses in the page (the full screen puts its controls away instead), and only the full screen has a way out to drag to.
   const calibrating = !!calibration?.editing;
-  const touchable = isFull || (!calibrating && (!!url || !!result));
+  const picking = !!onTouchAthlete;
+  const touchable = !picking && (isFull || (!calibrating && (!!url || !!result)));
   // A double tap on the left or right of the picture jumps a few seconds; the total of a run of taps is shown there for a moment.
   const [jumpFx, setJumpFx] = useState<{ side: TapSide; total: number; id: number } | null>(null);
   const jumpTimer = useRef(0);
@@ -577,6 +581,12 @@ export function Stage({
   const onCanvasDown = (e: PointerEvent<HTMLCanvasElement>) => {
     const cal = live.current.calibration;
     const hit = toVideoPoint(e);
+    if (picking && hit) {
+      // The touch is the athlete's, not a tap that plays or a swipe (the full screen listens on the whole stage).
+      e.stopPropagation();
+      onTouchAthlete?.(hit.p);
+      return;
+    }
     if (!cal?.editing || !hit) return;
     let nearest = -1;
     let best = PICK_RADIUS_PX / hit.cssPerPx;
@@ -604,7 +614,7 @@ export function Stage({
     dragging.current = null;
   }, []);
 
-  const editing = calibrating;
+  const editing = calibrating || picking;
   const frame = layout.video;
   const showPane = !!pane && view !== 'video' && !isFull;
   // In the wide layout a portrait clip has a stage of its own width (shell.css) instead of a black one: it says how wide.

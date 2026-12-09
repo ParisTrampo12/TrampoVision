@@ -9,7 +9,7 @@ import {
 import { computeAnalysis } from './analysis/computeAnalysis';
 import { download, downloadBlob, toCsv, toJumpsCsv } from './analysis/export';
 import { keepAthletes, mergeTracks } from './analysis/athletes';
-import { extractPoseTracks } from './analysis/extractPoseTrack';
+import { extractPoseTracks, touchedTrack, type TrackChoice } from './analysis/extractPoseTrack';
 import { refinePoseTracks } from './analysis/refinePose';
 import { analysisStride } from './analysis/stride';
 import { stabilizePose } from './analysis/stabilize';
@@ -49,7 +49,7 @@ import { canDecode, decodeProblem, disposeVideo, estimateFps, loadVideo, SeekTim
 import { fitTrackToClip } from './motion/fitTrack';
 import { receiveHandoff, type Handoff, type PageSettings } from './motion/handoff';
 import { withMotionMask } from './motion/maskedEstimator';
-import { estimatorFactory } from './pose/engines';
+import { estimatorFactory, picksByTracks, POSE_ENGINES } from './pose/engines';
 import { loadSample, loadSampleSeries, loadSamples, type Sample } from './video/sample';
 import { readBundle, writeBundle } from './video/bundle';
 import {
@@ -105,6 +105,7 @@ import { LiveRail } from './ui/live/LiveRail';
 import { SettingsDialog } from './ui/chrome/SettingsDialog';
 import { ReadyCard } from './ui/rail/ReadyCard';
 import { CalibrationBar } from './ui/stage/CalibrationBar';
+import { TouchAthleteBar } from './ui/stage/TouchAthleteBar';
 import { ProcessingOverlay } from './ui/stage/ProcessingOverlay';
 import { clipOrientation, type Size } from './ui/stage/fit';
 import { hudJumps } from './ui/stage/hud';
@@ -247,8 +248,9 @@ function AppView({ playhead }: { playhead: Playhead }) {
   const [file, setFile] = useState<File | null>(null);
   const [fps, setFps] = useState(30);
   const [model, setModel] = useState<ModelVariant>('full');
-  // Experimental: another pose model than MediaPipe. Only used with the advanced tools on, which are where it is picked.
-  const [engine, setEngine] = useState<PoseEngineId>('mediapipe');
+  // Experimental: another pose model than MediaPipe. Only used with the advanced tools on, which are where it is picked; remembered,
+  // like the other settings of the advanced tools (and so that make base-eval ENGINE=… can set it).
+  const [engine, setEngine] = useLocalStorage<PoseEngineId>('trampovision.engine', 'mediapipe', POSE_ENGINES);
   // Athletes to follow; 0 = the app decides: everybody who jumps.
   const [numPoses, setNumPoses] = useState(0);
   const [stride, setStride] = useState(1);
@@ -266,6 +268,11 @@ function AppView({ playhead }: { playhead: Playhead }) {
   const athleteCount = tracks.length;
   const track = tracks[Math.min(athleteIdx, Math.max(0, athleteCount - 1))] ?? null;
   const [notice, setNotice] = useState('');
+  // "Touch the athlete": everyone the last analysis followed over the clip (engines that `picksByTracks`), and whether the next touch
+  // on the video picks the athlete.
+  const choiceRef = useRef<TrackChoice | null>(null);
+  const [touchable, setTouchable] = useState(false);
+  const [touching, setTouching] = useState(false);
 
   // Trampoline calibration (manual): four corners, bed size, and where meters come from.
   const [corners, setCorners] = useState<Point[]>([]);
@@ -837,6 +844,84 @@ function AppView({ playhead }: { playhead: Playhead }) {
     pageSettings.current = undefined;
   }
 
+  // What the last analysis followed belongs to its clip and its frame rate: another clip or rate has nothing to touch.
+  function forgetChoice() {
+    choiceRef.current = null;
+    setTouchable(false);
+    setTouching(false);
+  }
+  useEffect(forgetChoice, [url, fps]);
+
+  /**
+   * The second look on `kept` (RTMPose-x reading again the frames the first model read badly), its report in the notice. The first
+   * reading stands when it fails: the second look only ever adds to it.
+   */
+  async function withSecondLook(kept: PoseTrack[], signal: AbortSignal, firstBackend: string): Promise<PoseTrack[]> {
+    if (!url) return kept;
+    setStatus({ kind: 'loading', stage: 'model' });
+    try {
+      const refined = await refinePoseTracks(url, kept, {
+        preferGpu,
+        athleteHeightM: height,
+        signal,
+        onLoad: (progress) => setStatus({ kind: 'loading', stage: 'model', progress }),
+        onProgress: (done, total) => setStatus({ kind: 'analyzing', done, total, pass: 'second' }),
+        onBackend: (second) => setBackend(`${firstBackend} + ${second}`),
+      });
+      const merged = refined.report.merges.filter((m) => m !== null);
+      const sum = (key: 'both' | 'replaced' | 'second') => merged.reduce((s, m) => s + m[key], 0);
+      setNotice(
+        refined.report.frames
+          ? t('app.secondLook', {
+              frames: refined.report.frames,
+              both: sum('both'),
+              replaced: sum('replaced'),
+              added: sum('second') - sum('replaced'),
+            })
+          : t('app.secondLookNone'),
+      );
+      return refined.tracks;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      setNotice(t('app.secondLookFailed', { reason: err instanceof Error ? err.message : String(err) }));
+      return kept;
+    }
+  }
+
+  /**
+   * "Touch the athlete": follows the person touched (video pixels) on the frame under the playhead, over the whole clip, read as the
+   * analysis reads (the second look when it is on), and handed to the library again when the clip is one of its own.
+   */
+  async function touchAthlete(point: Point) {
+    const choice = choiceRef.current;
+    setTouching(false);
+    if (!choice) return;
+    const track = touchedTrack(choice, playhead.getSnapshot(), point);
+    if (!track) {
+      setNotice(t('touch.nobody'));
+      return;
+    }
+    abort.current?.abort();
+    const ctl = new AbortController();
+    abort.current = ctl;
+    setNotice('');
+    try {
+      const athletes =
+        batching.current || secondLook ? await withSecondLook([track], ctl.signal, track.backend) : [track];
+      setAthleteIdx(0);
+      setCompare(false);
+      setTracks(athletes);
+      pendingLibrary.current = libraryIdOnScreen();
+      setStatus({ kind: 'idle' });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setStatus({ kind: 'idle' });
+        return;
+      }
+      setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   async function analyze() {
     if (!url) return;
     abort.current?.abort();
@@ -844,6 +929,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
     abort.current = ctl;
     setTracks([]);
     setNotice(maskedFailed.current);
+    forgetChoice();
     // The pose model loads first, which can take long (a download for the experimental ones).
     setStatus({ kind: 'loading', stage: 'model' });
     // The live view analyzes about 30 frames a second, so a phone film at 60 or 120 fps does not make the wait longer.
@@ -865,10 +951,13 @@ function AppView({ playhead }: { playhead: Playhead }) {
       // among the people found (`JumperSelector`). The checkbox in the settings skips it (it is slower); a masked copy from
       // the motion page stands in for the clip instead, unless the page sent its settings or said to analyze the clip live
       // (`Handoff.zoom`, from an earlier page).
-      const live = motion && (page !== undefined || (maskedRef.current?.zoom ?? !maskedRef.current));
+      // An engine that chooses the jumper over the whole clip (`picksByTracks`) reads the clip itself, everyone in it: no mask,
+      // no zoom, no masked copy. That is how it was measured (tools/reference).
+      const overClip = picksByTracks(engineNow);
+      const live = motion && !overClip && (page !== undefined || (maskedRef.current?.zoom ?? !maskedRef.current));
       if (page) setNotice(t('app.motionPageSettings'));
       // With a masked copy, the pose model reads it at its own rate (it holds only the frames that are analyzed): every frame of it.
-      const masked = live ? null : maskedRef.current;
+      const masked = live || overClip ? null : maskedRef.current;
       const read = await extractPoseTracks(masked?.url ?? url, {
         engine: engineNow,
         model: best ? 'heavy' : (page?.model ?? model),
@@ -883,6 +972,9 @@ function AppView({ playhead }: { playhead: Playhead }) {
         onBackend: setBackend,
         onLoad: (progress) => setStatus({ kind: 'loading', stage: 'model', progress }),
         onProgress: (done, total) => setStatus({ kind: 'analyzing', done, total }),
+        onChoice: (choice) => {
+          choiceRef.current = choice;
+        },
         createEstimator: live
           ? withMotionMask(estimatorFactory(engineNow), {
               // The detector keeps its one box (the zoom view and the mask were measured with it); the choice of the jumper
@@ -920,42 +1012,13 @@ function AppView({ playhead }: { playhead: Playhead }) {
                 ).summary.jumpCount,
             );
       // The second look, on the athletes only: the frames where the pose model read them badly are read again by RTMPose-x.
-      let athletes = kept;
-      if (secondLook && kept.length) {
-        setStatus({ kind: 'loading', stage: 'model' });
-        const firstBackend = read[0]?.backend ?? '';
-        try {
-          const refined = await refinePoseTracks(url, kept, {
-            preferGpu,
-            athleteHeightM: height,
-            signal: ctl.signal,
-            onLoad: (progress) => setStatus({ kind: 'loading', stage: 'model', progress }),
-            onProgress: (done, total) => setStatus({ kind: 'analyzing', done, total, pass: 'second' }),
-            onBackend: (second) => setBackend(`${firstBackend} + ${second}`),
-          });
-          athletes = refined.tracks;
-          const merged = refined.report.merges.filter((m) => m !== null);
-          const sum = (key: 'both' | 'replaced' | 'second') => merged.reduce((s, m) => s + m[key], 0);
-          setNotice(
-            refined.report.frames
-              ? t('app.secondLook', {
-                  frames: refined.report.frames,
-                  both: sum('both'),
-                  replaced: sum('replaced'),
-                  added: sum('second') - sum('replaced'),
-                })
-              : t('app.secondLookNone'),
-          );
-        } catch (err) {
-          // The first reading stands: the second look only ever adds to it.
-          if (err instanceof DOMException && err.name === 'AbortError') throw err;
-          setNotice(t('app.secondLookFailed', { reason: err instanceof Error ? err.message : String(err) }));
-        }
-      }
+      const athletes =
+        secondLook && kept.length ? await withSecondLook(kept, ctl.signal, read[0]?.backend ?? '') : kept;
       setAthleteIdx(0);
       // Several athletes are shown together first: that is what they were filmed for.
       setCompare(athletes.length > 1);
       setTracks(athletes);
+      setTouchable(choiceRef.current !== null);
       if (athletes.length === 0) settleBatch();
       // A library clip: this analysis is the library's to judge, sent once it is on screen (see the effect below).
       pendingLibrary.current = libraryIdOnScreen();
@@ -984,6 +1047,8 @@ function AppView({ playhead }: { playhead: Playhead }) {
       // A series opened over its own video (a sample) stays on the video, and keeps the id of that file.
       openedSeries.current = !opts?.withVideo;
       setAthleteIdx(0);
+      // An opened series replaces the analysis: its choice has nothing left to touch.
+      forgetChoice();
       setTracks(parsed.tracks);
       setCompare(parsed.tracks.length > 1);
       setSeriesName(parsed.source.fileName);
@@ -1120,7 +1185,11 @@ function AppView({ playhead }: { playhead: Playhead }) {
       track: tr,
       videoId: athleteVideoId(id, i) ?? undefined,
     }));
-    return toSeriesJson(buildPoseSeriesSet(athletes, { fileName: name, stride, minVisibility: 0.4, calibration: cal }));
+    // The rate the tracks were read at: an engine may read fewer frames than the setting (see extractPoseTrack).
+    const read = tracks[0] ? Math.max(1, Math.round(tracks[0].sourceFps / tracks[0].fps)) : stride;
+    return toSeriesJson(
+      buildPoseSeriesSet(athletes, { fileName: name, stride: read, minVisibility: 0.4, calibration: cal }),
+    );
   }
 
   // A clip of the batch that fails (a video that does not open, a model that does not load) does not hold the rest back.
@@ -1832,6 +1901,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
                   speed={speed}
                   calibration={calDraw}
                   onCornersChange={setCorners}
+                  onTouchAthlete={touching && !editingCal ? (p) => void touchAthlete(p) : undefined}
                   onError={(message) => setStatus({ kind: 'error', message })}
                   onPickVideo={(f) => void onFile(f)}
                   view={view}
@@ -1865,6 +1935,16 @@ function AppView({ playhead }: { playhead: Playhead }) {
                       onUndo={() => setCorners(corners.slice(0, -1))}
                       onClear={() => setCorners([])}
                       onDone={() => setEditingCal(false)}
+                    />
+                  )}
+                  {touchable && !!url && !editingCal && status.kind === 'idle' && (
+                    <TouchAthleteBar
+                      picking={touching}
+                      onStart={() => {
+                        playhead.pause();
+                        setTouching(true);
+                      }}
+                      onCancel={() => setTouching(false)}
                     />
                   )}
                   <ProcessingOverlay

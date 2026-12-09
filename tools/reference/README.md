@@ -24,10 +24,34 @@ la caméra) : le calcul long n'est fait qu'une fois. `<id>.vols.json` (sauteur c
 lancement, sans le modèle. Avec `APP`, `comparaison.csv` et `comparaison.md` mettent côte à côte l'appli (MediaPipe) et la
 référence.
 
+## Juger un modèle de taille téléphone
+
+`MODELE=` lance à la place de la référence un préréglage léger (licence Apache-2.0), et `CONTRE=` le juge contre les
+`<id>.reference.json` déjà calculés de la référence, sur les mêmes images (même `RATE`, même `MAX`) :
+
+- `yolox-s` : détecteur YOLOX-s (HumanArt, 640) puis RTMPose-m (body7, 256×192) sur chaque personne ;
+- `rtmdet-nano` : détecteur RTMDet-nano (personnes, 320) puis RTMPose-m.
+
+```sh
+make reference BASE=<base> OUT=<dossier> MODELE=yolox-s CONTRE=<dossier de la référence> [APP=<dossier de make base-eval>]
+```
+
+`comparaison.md` dit alors, contre la référence : part des images où le candidat voit le même sauteur, part où il en suit un
+autre, vols trouvés et vols en trop (deux vols sont le même s'ils se recouvrent sur la moitié du plus court), vols tournants
+trouvés avec le bon nombre de tours (à un quart de tour près), écart des points, temps du détecteur par image et du modèle de
+pose par personne (sur le CPU du serveur : un ordre de grandeur, pas le temps sur un téléphone). Avec `APP`, les mêmes vols
+trouvés et en trop pour l'appli. L'option `--toucher` simule « touchez l'athlète » : le sauteur est la personne touchée (là où
+la référence voit le sauteur pour la première fois) au lieu de celle que choisit le score de piste.
+
+Le sauteur de la référence n'est pas toujours le bon (voir les limites plus bas) : un écart sur une vidéo se regarde sur planche
+avant d'en conclure quoi que ce soit.
+
 ## Ce que la référence mesure
 
-- **Sauteur** : les personnes sont suivies d'image en image ; le sauteur est celle dont les hanches montent et descendent le
-  plus, une fois retiré le mouvement de la caméra (points du fond suivis hors des personnes).
+- **Sauteur** : les personnes sont suivies d'image en image (une personne encadrée deux fois par le détecteur n'est prise
+  qu'une fois : la seconde boîte ouvrirait une piste qui couperait la bonne) ; le sauteur est celle dont les hanches montent
+  et descendent le plus, une fois retiré le mouvement de la caméra (points du fond suivis hors des personnes). Le moteur
+  `rtmpose-humanart` de l'appli reprend ce choix (`src/analysis/jumperTracks.ts`).
 - **Vols** : d'un point bas des hanches au suivant, s'il monte d'au moins 0,3 taille du sauteur (environ 50 cm), dure de 0,5 à 2,6 s et si le
   sauteur est vu sur au moins 60 % de ce temps.
 - **Tours** : rotation du tronc (hanches vers épaules) pendant le vol ; un vol « tourne » à partir d'un demi-tour.

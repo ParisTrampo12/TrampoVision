@@ -150,6 +150,7 @@ export const chrome = {
   'setup.engine': 'Pose model',
   'setup.engine.mediapipe': 'MediaPipe (default)',
   'setup.engine.rtmpose': 'RTMPose-m (with feet)',
+  'setup.engine.rtmpose-humanart': 'RTMPose-m + HumanArt detector (jumper chosen over the clip)',
   'setup.engine.rtmpose-x': 'RTMPose-x (high effort, slow)',
   'setup.engine.vitpose': 'ViTPose-B',
   'setup.engineHint':
@@ -208,6 +209,10 @@ export const chrome = {
   'eta.minutesSeconds': 'About {m} min {s} s left',
 
   // Marking the trampoline
+  'touch.start': 'Not the right athlete? Touch them',
+  'touch.group': 'Choose the athlete',
+  'touch.instruction': 'Touch the athlete on the video: the analysis follows them over the whole clip.',
+  'touch.nobody': 'Nobody was found where you touched. Pause on a frame where the athlete is seen, then touch them.',
   'calibration.group': 'Mark the trampoline',
   'calibration.adjust': 'Drag a corner to adjust it, then press Done.',
   'calibration.click': 'Click corner {n} of 4, going around the bed. Scrub the video first if the bed is hidden.',

@@ -57,6 +57,8 @@ const OPENMMLAB = 'https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/o
 const EXPERIMENTAL = [
   // The detector: official YOLOX-s (COCO), 640 x 640.
   ['yolox_s.onnx', 'https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx'],
+  // The detector of the rtmpose-humanart engine: OpenMMLab's YOLOX-s trained on Human-Art, 640 x 640, NMS inside (Apache-2.0).
+  ['yolox_s_humanart.onnx', `${OPENMMLAB}/yolox_s_8xb8-300e_humanart-3ef259a7.zip`, 'end2end.onnx'],
   // RTMPose-m, Halpe 26 points (feet included). The zip holds end2end.onnx.
   [
     'rtmpose_m_halpe26.onnx',

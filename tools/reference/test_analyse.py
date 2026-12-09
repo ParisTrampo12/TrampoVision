@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from analyse import Personne, choisir_sauteur, ecart_points, suivre, trouver_vols
+from analyse import Personne, apparier_vols, retirer_doublons, bilan_vols, choisir_par_toucher, choisir_sauteur, ecart_coco, ecart_points, suivre, trouver_vols
 
 
 def personne(cx: float, cy: float, taille: float = 100.0, angle: float = 0.0) -> Personne:
@@ -185,3 +185,59 @@ class EcartPoints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BilanVols(unittest.TestCase):
+    def vol(self, debut, fin, tours=0.0):
+        return {"debut_s": debut, "fin_s": fin, "tours": tours}
+
+    def test_apparie_les_vols_qui_se_recouvrent(self):
+        self.assertEqual(apparier_vols([(0, 1), (2, 3)], [(2.1, 3.1), (0.6, 1.6)]), [(1, 0)])
+
+    def test_un_vol_n_est_pris_qu_une_fois(self):
+        self.assertEqual(apparier_vols([(0, 1)], [(0, 1), (0.1, 1.0)]), [(0, 0)])
+
+    def test_bilan(self):
+        ref = [self.vol(0, 1), self.vol(2, 3, -1.0), self.vol(4, 5, 2.0)]
+        cand = [self.vol(0.05, 1.0), self.vol(2.0, 3.0, -0.9), self.vol(4.0, 5.0, 1.4), self.vol(7, 8)]
+        self.assertEqual(
+            bilan_vols(ref, cand), {"trouves": 3, "en_trop": 1, "tournants": 2, "tournants_trouves": 1}
+        )
+
+
+class EcartCoco(unittest.TestCase):
+    def test_en_longueurs_de_tronc(self):
+        ref = personne(100, 100, taille=100)
+        cand = ref.points + np.array([3.0, 0.0])
+        # Tronc de 30 px : un décalage de 3 px vaut 0,1 tronc.
+        self.assertAlmostEqual(ecart_coco(ref.points, ref.scores, cand, np.ones(17)), 0.1)
+
+    def test_points_non_vus_ignores(self):
+        ref = personne(100, 100, taille=100)
+        cand = ref.points.copy()
+        cand[0] += 300
+        scores = np.ones(17)
+        scores[0] = 0.1
+        self.assertAlmostEqual(ecart_coco(ref.points, ref.scores, cand, scores), 0.0)
+        self.assertIsNone(ecart_coco(ref.points, ref.scores, cand, np.zeros(17)))
+
+
+class RetirerDoublons(unittest.TestCase):
+    def test_une_personne_encadree_deux_fois(self):
+        a = personne(500, 500)
+        self.assertEqual(retirer_doublons([a, personne(505, 502)]), [a])
+        self.assertEqual(len(retirer_doublons([a, personne(560, 500)])), 2)
+
+
+class ChoisirParToucher(unittest.TestCase):
+    def test_prend_la_personne_touchee(self):
+        # Deux personnes immobiles, loin l'une de l'autre : on touche celle de droite.
+        images = [[personne(100, 500), personne(600, 500)] for _ in range(10)]
+        piste = choisir_par_toucher(suivre(images), 3, (600, 500))
+        self.assertIsNotNone(piste)
+        self.assertEqual(len(piste.personnes), 10)
+        self.assertTrue(all(p.centre()[0] > 500 for p in piste.personnes.values()))
+
+    def test_personne_la_ou_l_on_touche(self):
+        images = [[personne(100, 500)] for _ in range(5)]
+        self.assertIsNone(choisir_par_toucher(suivre(images), 2, (900, 100)))

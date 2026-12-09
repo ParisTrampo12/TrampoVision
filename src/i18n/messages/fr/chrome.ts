@@ -144,6 +144,7 @@ export const chrome: Translation<typeof en> = {
   'setup.engine': 'Modèle de pose',
   'setup.engine.mediapipe': 'MediaPipe (par défaut)',
   'setup.engine.rtmpose': 'RTMPose-m (avec les pieds)',
+  'setup.engine.rtmpose-humanart': 'RTMPose-m + détecteur HumanArt (sauteur choisi sur tout le clip)',
   'setup.engine.rtmpose-x': 'RTMPose-x (effort élevé, lent)',
   'setup.engine.vitpose': 'ViTPose-B',
   'setup.engineHint':
@@ -200,6 +201,11 @@ export const chrome: Translation<typeof en> = {
   'eta.minutes': 'Environ {m} min restantes',
   'eta.minutesSeconds': 'Environ {m} min {s} s restantes',
 
+  'touch.start': 'Pas le bon athlète ? Touchez-le',
+  'touch.group': 'Choisir l’athlète',
+  'touch.instruction': 'Touchez l’athlète sur la vidéo : l’analyse le suit sur tout le clip.',
+  'touch.nobody':
+    'Personne n’a été trouvé là où vous avez touché. Arrêtez la vidéo sur une image où l’athlète est visible, puis touchez-le.',
   'calibration.group': 'Marquer le trampoline',
   'calibration.adjust': 'Faites glisser un coin pour l’ajuster, puis appuyez sur Terminé.',
   'calibration.click':
