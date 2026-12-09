@@ -91,6 +91,17 @@ class JoindreMorceaux(unittest.TestCase):
         self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
 
 
+class JoindreAutrui(unittest.TestCase):
+    def test_un_autre_loin_n_est_pas_joint(self):
+        t, y, _ = sauts(4)
+        # Le sauteur disparaît à mi-clip ; 1 s plus tard quelqu'un apparaît à l'autre bout de l'image et y reste.
+        images = [
+            [personne(500, yi)] if i < 24 else ([] if i < 32 else [personne(1500, 600)]) for i, yi in enumerate(y)
+        ]
+        sauteur = choisir_sauteur(suivre(images))
+        self.assertTrue(all(abs(p.centre()[0] - 500) < 1 for p in sauteur.personnes.values()))
+
+
 class EcartPoints(unittest.TestCase):
     def test_memes_points(self):
         ref = personne(300, 400)
@@ -99,7 +110,7 @@ class EcartPoints(unittest.TestCase):
 
         for c, m in MEDIAPIPE_VERS_COCO.items():
             mp[m, :2] = ref.points[c]
-            mp[m, 2] = 1
+            mp[m, 2:] = 1
         self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 0.0)
         mp[:, 0] += 30  # tronc de 30 pixels : un tronc d'écart
         self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 1.0, delta=0.01)
@@ -112,9 +123,15 @@ class EcartPoints(unittest.TestCase):
         for c, m in MEDIAPIPE_VERS_COCO.items():
             mp[m, :2] = ref.points[c]
             mp[m, 2] = 1
+        mp[:, 3] = 1  # état « measured »
         mp[27] = [0, 0, 0, 0]  # cheville gauche non trouvée : écrite (0, 0)
-        mp[28, 2] = 0.1  # cheville droite à peine visible
+        mp[28, 3] = 0  # cheville droite « missing »
         self.assertAlmostEqual(ecart_points(ref.points, ref.scores, mp), 0.0)
+        # Des points peu visibles mais placés loin comptent : l'appli s'en sert.
+        for m in (0, 11, 12, 13, 14, 15, 16, 23):
+            mp[m, 2] = 0.1
+            mp[m, :2] += 300
+        self.assertGreater(ecart_points(ref.points, ref.scores, mp), 0.0)
 
 
 if __name__ == "__main__":

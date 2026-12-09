@@ -226,7 +226,8 @@ def resume_appli(chemin: Path) -> dict | None:
 def comparer(ref: dict, choix: dict, appli: dict | None) -> dict:
     vols = choix["vols"]
     vu = choix["sauteur_vu"]
-    if appli is not None:
+    # Une appli qui n'a rien rendu (aucune image) ne coupe pas la référence : elle n'a rien vu, la référence le montre.
+    if appli is not None and appli["fin_s"] > 0:
         fin = appli["fin_s"] + 0.05
         vols = [v for v in vols if v["fin_s"] <= fin]
         dedans = [k for im, k in zip(ref["images"], choix["sauteur"]) if im["t"] <= fin]
