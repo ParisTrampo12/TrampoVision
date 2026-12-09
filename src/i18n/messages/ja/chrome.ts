@@ -140,6 +140,7 @@ export const chrome: Translation<typeof en> = {
   'setup.engine': '姿勢モデル',
   'setup.engine.mediapipe': 'MediaPipe（標準）',
   'setup.engine.rtmpose': 'RTMPose-m（足あり）',
+  'setup.engine.rtmpose-humanart': 'RTMPose-m + HumanArt 検出器（クリップ全体で選手を選択）',
   'setup.engine.rtmpose-x': 'RTMPose-x（高精度・低速）',
   'setup.engine.vitpose': 'ViTPose-B',
   'setup.engineHint':
@@ -195,6 +196,11 @@ export const chrome: Translation<typeof en> = {
   'eta.minutes': '残り約{m}分',
   'eta.minutesSeconds': '残り約{m}分{s}秒',
 
+  'touch.start': '別の選手ですか？ 選手をタップ',
+  'touch.group': '選手を選ぶ',
+  'touch.instruction': '動画の選手をタップしてください。クリップ全体でその選手を追跡します。',
+  'touch.nobody':
+    'タップした場所に人物が見つかりませんでした。選手が映っている場面で一時停止してからタップしてください。',
   'calibration.group': 'トランポリンをマーク',
   'calibration.adjust': '角をドラッグして調整し、「完了」を押してください。',
   'calibration.click':

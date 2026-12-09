@@ -5,6 +5,7 @@
  *   make base-eval BASE=<folder>                       the first 5 usable clips of the manifest ("oui", then "partiel")
  *   make base-eval BASE=<folder> IDS=v012,v300          these clips
  *   make base-eval BASE=<folder> COUNT=3 MAX=20         3 clips, their first 20 s only
+ *   make base-eval BASE=<folder> ENGINE=rtmpose          with another pose model (src/pose/engines.ts); SECOND=on adds the second look
  * Each clip is re-encoded to H.264 in a temporary folder (deleted afterwards), opened in the real app in a headless Chromium
  * (advanced mode, Export > Save analysis), as scripts/precompute-samples.mjs does. Nothing leaves the machine: the app runs
  * without the review service and the asset host, and the browser refuses every request that is not to the local server.
@@ -16,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseManifest, pickForEval } from '../src/eval/videoBase';
+import { POSE_ENGINES } from '../src/pose/engines';
 import { chromePath, viteCommand } from './local-browser';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,7 +29,7 @@ const flag = (name: string) => {
 const baseDir = flag('--base') ?? process.env.TRAMPOVISION_BASE;
 if (!baseDir) {
   console.error(
-    'usage: base-eval --base <folder> [--ids v001,v002] [--count n] [--max seconds]   (or TRAMPOVISION_BASE=<folder>)',
+    'usage: base-eval --base <folder> [--ids v001,v002] [--count n] [--max seconds] [--engine rtmpose] [--second on] [--port 5191]   (or TRAMPOVISION_BASE=<folder>)',
   );
   process.exit(2);
 }
@@ -42,7 +44,32 @@ const ids = flag('--ids')
   .filter(Boolean);
 const count = flag('--count') ? Number(flag('--count')) : undefined;
 const maxS = flag('--max') ? Number(flag('--max')) : undefined;
-const port = 5191;
+const engine = flag('--engine') ?? 'mediapipe';
+if (!(POSE_ENGINES as readonly string[]).includes(engine)) {
+  console.error(`[base-eval] unknown engine ${engine} (${POSE_ENGINES.join(', ')})`);
+  process.exit(2);
+}
+const second = flag('--second') ?? 'off';
+if (second !== 'on' && second !== 'off') {
+  console.error('[base-eval] --second on|off');
+  process.exit(2);
+}
+const port = flag('--port') ? Number(flag('--port')) : 5191;
+if (!Number.isInteger(port) || port <= 0 || port >= 65536) {
+  console.error(`[base-eval] --port ${flag('--port')}: a port number from 1 to 65535`);
+  process.exit(2);
+}
+const origin = `http://localhost:${port}`;
+const answers = () =>
+  fetch(origin).then(
+    (r) => r.ok,
+    () => false,
+  );
+// A server already on the port (another session's, another worktree) would answer instead of ours: its code would be measured.
+if (await answers()) {
+  console.error(`[base-eval] port ${port} is taken by another server: give another one (--port, or PORT= to make)`);
+  process.exit(1);
+}
 
 type Chromium = typeof import('playwright-core').chromium;
 let chromium: Chromium;
@@ -64,7 +91,7 @@ const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, e
 // One folder per run, in local time and with the commit: two runs of one day (two versions of the code) stay side by side.
 const now = new Date();
 const day = now.toLocaleDateString('sv-SE'); // AAAA-MM-JJ
-const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}`;
+const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}${engine === 'mediapipe' ? '' : `_${engine}`}${second === 'on' ? '_second' : ''}`;
 const outDir = join(resolve(baseDir), 'base', 'resultats', run);
 mkdirSync(outDir, { recursive: true });
 const work = mkdtempSync(join(tmpdir(), 'trampovision-base-'));
@@ -96,15 +123,8 @@ server = spawn(...viteCommand(root, port), {
   },
   stdio: 'ignore',
 });
-const origin = `http://localhost:${port}`;
 for (let i = 0; ; i++) {
-  if (
-    await fetch(origin).then(
-      (r) => r.ok,
-      () => false,
-    )
-  )
-    break;
+  if (await answers()) break;
   if (i > 60) {
     console.error('[base-eval] the dev server did not start');
     process.exit(1);
@@ -163,6 +183,12 @@ for (const clip of clips) {
   console.log(`[base-eval] ${clip.id}: analyzing...`);
   const pose = join(outDir, `${clip.id}.pose.json`);
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: 'en-US' });
+  // The page's errors and warnings (a model that falls back, a crash) go to the log, under the clip's name.
+  page.on('console', (m) => {
+    if (m.type() === 'error' || m.type() === 'warning')
+      console.error(`[base-eval] ${clip.id} page ${m.type()}: ${m.text()}`);
+  });
+  page.on('pageerror', (e) => console.error(`[base-eval] ${clip.id} page error: ${e.message}`));
   let refused = 0;
   // Only the local server: a request elsewhere is refused and counted, so a leak shows instead of happening.
   await page.route(
@@ -174,11 +200,16 @@ for (const clip of clips) {
   );
   start = performance.now();
   try {
-    await page.addInitScript(() => {
-      localStorage.setItem('trampovision.language', 'en');
-      localStorage.setItem('trampovision.advanced', 'on');
-      localStorage.setItem('trampovision.reviewSync', 'off');
-    });
+    await page.addInitScript(
+      ([engine, second]) => {
+        localStorage.setItem('trampovision.language', 'en');
+        localStorage.setItem('trampovision.advanced', 'on');
+        localStorage.setItem('trampovision.reviewSync', 'off');
+        localStorage.setItem('trampovision.engine', engine);
+        localStorage.setItem('trampovision.second', second);
+      },
+      [engine, second],
+    );
     await page.goto(origin);
     await page.locator('input[type=file]:not([capture])').first().setInputFiles(mp4);
     await page.getByRole('button', { name: 'Analyze video' }).click({ timeout: 60_000 });

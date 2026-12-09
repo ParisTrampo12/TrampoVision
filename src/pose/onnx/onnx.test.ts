@@ -3,7 +3,7 @@ import { LANDMARK_COUNT, LM } from '../landmarks';
 import { decodeHeatmaps, decodeSimcc, mergeFlipSimcc } from './decode';
 import { cropAround, cropToImage, iou, nms, sourceSize, type Box } from './geometry';
 import { COCO17, COCO17_FLIP, HALPE26, HALPE26_FLIP, toLandmarks } from './keypointMaps';
-import { decodeYolox, yoloxRows } from './yolox';
+import { decodeEnd2end, decodeYolox, yoloxRows } from './yolox';
 
 const box = (x1: number, y1: number, x2: number, y2: number, score = 1): Box => ({ x1, y1, x2, y2, score });
 
@@ -122,6 +122,19 @@ describe('YOLOX decoding', () => {
     }
     expect(decodeYolox(out, size, 1, 4)).toHaveLength(2);
     expect(decodeYolox(out, size, 1, 1)).toHaveLength(1);
+  });
+});
+
+describe('YOLOX end2end decoding (HumanArt)', () => {
+  it('scales the boxes back to the image, drops the weak ones and keeps the best first', () => {
+    // x1, y1, x2, y2, score in the model's input pixels.
+    const dets = new Float32Array([10, 20, 30, 60, 0.5, 0, 0, 5, 5, 0.1, 100, 100, 140, 200, 0.9]);
+    const found = decodeEnd2end(dets, 0.5, 4);
+    expect(found).toHaveLength(2);
+    expect(found[0].score).toBeCloseTo(0.9);
+    expect(found[1].score).toBeCloseTo(0.5);
+    expect([found[0].x1, found[0].y1, found[0].x2, found[0].y2]).toEqual([200, 200, 280, 400]);
+    expect(decodeEnd2end(dets, 0.5, 1)).toHaveLength(1);
   });
 });
 

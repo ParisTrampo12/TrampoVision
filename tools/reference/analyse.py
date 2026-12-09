@@ -45,14 +45,40 @@ class Piste:
         return i, self.personnes[i]
 
 
+DOUBLE_BOITE = 0.7
+
+
+def retirer_doublons(personnes: list[Personne]) -> list[Personne]:
+    """Les personnes d'une image sans les secondes boîtes d'une personne encadrée deux fois (recouvrement de plus de
+    `DOUBLE_BOITE` de la plus petite) ; la première est gardée, le détecteur donne la meilleure d'abord. Une seconde boîte
+    ouvrirait une piste qui prendrait la personne à tour de rôle avec la bonne, et les deux se couperaient."""
+    gardees: list[Personne] = []
+    for p in personnes:
+        def aire(b: np.ndarray) -> float:
+            return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+        double = False
+        for g in gardees:
+            w = min(g.boite[2], p.boite[2]) - max(g.boite[0], p.boite[0])
+            h = min(g.boite[3], p.boite[3]) - max(g.boite[1], p.boite[1])
+            if w > 0 and h > 0 and w * h / max(1.0, min(aire(g.boite), aire(p.boite))) > DOUBLE_BOITE:
+                double = True
+                break
+        if not double:
+            gardees.append(p)
+    return gardees
+
+
 def suivre(images: list[list[Personne]], trou_max: int = 8) -> list[Piste]:
-    """Relie les personnes d'image en image, au plus proche (distance des centres rapportée à la plus petite des deux boîtes).
+    """Relie les personnes d'image en image, au plus proche (distance des centres rapportée à la plus petite des deux boîtes),
+    une personne encadrée deux fois prise une seule fois (`retirer_doublons`).
 
     Une piste qui n'a rien trouvé depuis plus de `trou_max` images est close. Glouton, suffisant pour une poignée de personnes.
     """
     pistes: list[Piste] = []
     ouvertes: list[Piste] = []
-    for i, personnes in enumerate(images):
+    for i, trouvees in enumerate(images):
+        personnes = retirer_doublons(trouvees)
         ouvertes = [p for p in ouvertes if i - p.derniere()[0] <= trou_max]
         couples = []
         for a, piste in enumerate(ouvertes):
@@ -295,3 +321,86 @@ def ecart_points(ref: np.ndarray, ref_scores: np.ndarray, mp: np.ndarray, seuil:
         if ref_scores[c] >= seuil and m < len(mp) and point_mediapipe_place(mp[m])
     ]
     return float(np.median(ecarts)) if ecarts else None
+
+
+def apparier_vols(a: list[tuple[float, float]], b: list[tuple[float, float]], recouvrement_min: float = 0.5) -> list[tuple[int, int]]:
+    """Les vols de `a` et de `b` (début, fin en s) qui sont le même vol : paires (i, j), chaque vol pris une fois au plus.
+
+    Deux vols sont le même s'ils se recouvrent sur au moins `recouvrement_min` de la durée du plus court ; les paires dont
+    le recouvrement rapporté à leur réunion est le plus grand passent d'abord."""
+    couples = []
+    for i, (a0, a1) in enumerate(a):
+        for j, (b0, b1) in enumerate(b):
+            court = min(a1 - a0, b1 - b0)
+            commun = min(a1, b1) - max(a0, b0)
+            if court > 0 and commun / court >= recouvrement_min:
+                couples.append((commun / (max(a1, b1) - min(a0, b0)), i, j))
+    pris_a, pris_b, paires = set(), set(), []
+    for _, i, j in sorted(couples, reverse=True):
+        if i in pris_a or j in pris_b:
+            continue
+        pris_a.add(i)
+        pris_b.add(j)
+        paires.append((i, j))
+    return sorted(paires)
+
+
+def bilan_vols(reference: list[dict], candidat: list[dict], tolerance_tours: float = 0.25) -> dict:
+    """Les vols d'un candidat (appli, modèle léger) jugés contre ceux de la référence ; chaque vol est un dict avec
+    `debut_s`, `fin_s` et `tours` (None si non mesuré).
+
+    trouves : vols de la référence que le candidat a aussi ; en_trop : vols du candidat absents de la référence ;
+    tournants_trouves : vols tournants de la référence (au moins un demi-tour) trouvés par le candidat avec le même nombre de
+    tours, à `tolerance_tours` près."""
+    paires = apparier_vols(
+        [(v["debut_s"], v["fin_s"]) for v in reference], [(v["debut_s"], v["fin_s"]) for v in candidat]
+    )
+    tournants = [i for i, v in enumerate(reference) if v["tours"] is not None and abs(v["tours"]) >= 0.5]
+    justes = sum(
+        1
+        for i, j in paires
+        if i in tournants
+        and candidat[j]["tours"] is not None
+        and abs(candidat[j]["tours"] - reference[i]["tours"]) <= tolerance_tours
+    )
+    return {
+        "trouves": len(paires),
+        "en_trop": len(candidat) - len(paires),
+        "tournants": len(tournants),
+        "tournants_trouves": justes,
+    }
+
+
+def ecart_coco(ref: np.ndarray, ref_scores: np.ndarray, cand: np.ndarray, cand_scores: np.ndarray, seuil: float = 0.3) -> float | None:
+    """Écart médian entre deux jeux de points COCO-17, en longueurs de tronc de la référence ; seuls comptent les points que
+    les deux voient (score >= seuil). None quand le tronc n'est pas mesurable ou qu'aucun point n'est commun."""
+    tronc = np.linalg.norm(ref[list(EPAULES)].mean(axis=0) - ref[list(HANCHES)].mean(axis=0))
+    if tronc < 1:
+        return None
+    vus = (ref_scores >= seuil) & (cand_scores >= seuil)
+    if not vus.any():
+        return None
+    return float(np.median(np.linalg.norm(ref[vus] - cand[vus], axis=1)) / tronc)
+
+
+def choisir_par_toucher(pistes: list[Piste], image: int, point: tuple[float, float]) -> Piste | None:
+    """La piste de la personne qu'on a touchée sur l'image `image` (« touchez l'athlète ») : celle dont la boîte contient le
+    point, la plus petite si plusieurs, sinon la plus proche à moins d'une taille ; avec les morceaux qui la prolongent
+    (`joindre`). None si personne n'est là."""
+    touchees = [p for p in pistes if image in p.personnes]
+    if not touchees:
+        return None
+    x, y = point
+
+    def contient(p: Piste) -> bool:
+        x1, y1, x2, y2 = p.personnes[image].boite
+        return x1 <= x <= x2 and y1 <= y <= y2
+
+    dedans = [p for p in touchees if contient(p)]
+    if dedans:
+        choisie = min(dedans, key=lambda p: p.personnes[image].hauteur())
+    else:
+        choisie = min(touchees, key=lambda p: float(np.linalg.norm(p.personnes[image].centre() - np.array(point))))
+        if np.linalg.norm(choisie.personnes[image].centre() - np.array(point)) > choisie.personnes[image].hauteur():
+            return None
+    return joindre(choisie, [p for p in pistes if p is not choisie])

@@ -42,3 +42,24 @@ export function decodeYolox(output: Float32Array, size: number, ratio: number, m
 
 /** Number of rows the head has for a square input of `size` pixels. */
 export const yoloxRows = (size: number) => STRIDES.reduce((sum, s) => sum + (size / s) ** 2, 0);
+
+/**
+ * Decoding OpenMMLab's YOLOX export (mmdeploy "end2end": the boxes come out already filtered by NMS), as rtmlib does: `dets` holds
+ * x1, y1, x2, y2, score per box in the pixels of the model's input, best first. The HumanArt model has one class, people (drawn,
+ * painted and real ones), so the labels are not read.
+ */
+export function decodeEnd2end(dets: Float32Array, ratio: number, maxBoxes: number): Box[] {
+  const boxes: Box[] = [];
+  for (let o = 0; o + 5 <= dets.length; o += 5) {
+    const score = dets[o + 4];
+    if (score < PERSON_SCORE) continue;
+    boxes.push({
+      x1: dets[o] / ratio,
+      y1: dets[o + 1] / ratio,
+      x2: dets[o + 2] / ratio,
+      y2: dets[o + 3] / ratio,
+      score,
+    });
+  }
+  return boxes.sort((a, b) => b.score - a.score).slice(0, maxBoxes);
+}

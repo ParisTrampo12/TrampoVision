@@ -29,10 +29,13 @@ import cv2
 import numpy as np
 
 from analyse import (
+    bilan_vols,
+    ecart_coco,
     point_mediapipe_place,
     Personne,
     angle_tronc,
     centre_hanches,
+    choisir_par_toucher,
     choisir_sauteur,
     corriger_camera,
     lisser_camera,
@@ -41,21 +44,40 @@ from analyse import (
     trouver_vols,
 )
 
-DETECTEUR = (
-    "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_x_8xb8-300e_humanart-a39d44ed.zip"
-)
-POSE = (
-    "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
-    "rtmpose-x_simcc-body7_pt-body7_700e-384x288-71d7b7e9_20230629.zip"
-)
-MODELE = "RTMPose-x body7 384x288 + YOLOX-x HumanArt (rtmlib, onnxruntime CPU)"
+ONNX = "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+POSE_X = ONNX + "rtmpose-x_simcc-body7_pt-body7_700e-384x288-71d7b7e9_20230629.zip"
+POSE_M = ONNX + "rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504.zip"
+# Préréglages : le détecteur (famille, fichier, taille d'entrée) et le modèle de pose (fichier, largeur x hauteur).
+# « reference » est la pseudo-vérité terrain ; les autres sont de taille téléphone (Apache-2.0), à juger contre elle avec
+# --contre. Pas de YOLO d'Ultralytics : sa licence AGPL ne va pas avec celle du projet.
+MODELES = {
+    "reference": {
+        "nom": "RTMPose-x body7 384x288 + YOLOX-x HumanArt (rtmlib, onnxruntime CPU)",
+        "detecteur": ("yolox", ONNX + "yolox_x_8xb8-300e_humanart-a39d44ed.zip", (640, 640)),
+        "pose": (POSE_X, (288, 384)),
+    },
+    "yolox-s": {
+        "nom": "RTMPose-m body7 256x192 + YOLOX-s HumanArt 640 (rtmlib, onnxruntime CPU)",
+        "detecteur": ("yolox", ONNX + "yolox_s_8xb8-300e_humanart-3ef259a7.zip", (640, 640)),
+        "pose": (POSE_M, (192, 256)),
+    },
+    "rtmdet-nano": {
+        "nom": "RTMPose-m body7 256x192 + RTMDet-nano personnes 320 (rtmlib, onnxruntime CPU)",
+        "detecteur": ("rtmdet", ONNX + "rtmdet_nano_8xb32-100e_coco-obj365-person-05d8511e.zip", (320, 320)),
+        "pose": (POSE_M, (192, 256)),
+    },
+}
+MODELE = MODELES["reference"]["nom"]
 
 
-def charger_modeles():
-    from rtmlib import YOLOX, RTMPose
+def charger_modeles(prereglage: str = "reference"):
+    from rtmlib import RTMDet, YOLOX, RTMPose
 
-    det = YOLOX(DETECTEUR, model_input_size=(640, 640), backend="onnxruntime", device="cpu")
-    pose = RTMPose(POSE, model_input_size=(288, 384), backend="onnxruntime", device="cpu")
+    famille, fichier, taille = MODELES[prereglage]["detecteur"]
+    classe = YOLOX if famille == "yolox" else RTMDet
+    det = classe(fichier, model_input_size=taille, backend="onnxruntime", device="cpu")
+    pose_fichier, pose_taille = MODELES[prereglage]["pose"]
+    pose = RTMPose(pose_fichier, model_input_size=pose_taille, backend="onnxruntime", device="cpu")
     return det, pose
 
 
@@ -88,7 +110,7 @@ def decalage_camera(precedente: np.ndarray, image: np.ndarray, boites: list[np.n
     return float(dx / echelle), float(dy / echelle)
 
 
-def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None) -> dict:
+def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None, modele: str = MODELE) -> dict:
     """Passe le modèle sur la vidéo à `cadence` images par seconde ; rend les personnes, le sauteur, les vols."""
     lecteur = cv2.VideoCapture(str(chemin))
     if not lecteur.isOpened():
@@ -101,6 +123,8 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
     precedente = None
     boites_precedentes: list[np.ndarray] = []
     debut = time.time()
+    temps_det = temps_pose = 0.0
+    recadrages = 0
     n = 0
     largeur = hauteur = 0
     while True:
@@ -117,10 +141,15 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
             if max_s is not None and t > max_s:
                 break
             hauteur, largeur = image.shape[:2]
+            t0 = time.perf_counter()
             boites = det(image)
+            t1 = time.perf_counter()
+            temps_det += t1 - t0
             personnes: list[Personne] = []
             if len(boites):
                 points, scores = pose(image, bboxes=boites)
+                temps_pose += time.perf_counter() - t1
+                recadrages += len(boites)
                 personnes = [
                     Personne(np.asarray(b, float), np.asarray(p, float), np.asarray(s, float))
                     for b, p, s in zip(boites, points, scores)
@@ -137,7 +166,7 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
     return {
         "schema": "trampovision.reference",
         "version": 1,
-        "modele": MODELE,
+        "modele": modele,
         "cadence_hz": fps / pas,
         "cadence_demandee": cadence,
         "max_s": max_s,
@@ -145,6 +174,9 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
         "largeur": largeur,
         "hauteur": hauteur,
         "calcul_s": round(time.time() - debut, 1),
+        # Temps par image du détecteur, et par recadrage du modèle de pose (CPU du serveur, ordre de grandeur seulement).
+        "detecteur_ms": round(1000 * temps_det / max(1, len(instants)), 1),
+        "pose_ms_par_personne": round(1000 * temps_pose / max(1, recadrages), 1),
         "images": [
             {
                 "t": round(t, 3),
@@ -165,8 +197,11 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None)
     }
 
 
-def deduire(ref: dict) -> dict:
-    """Le sauteur et ses vols, à partir de ce que le modèle a trouvé : rejouable sans le modèle, à chaque lancement."""
+def deduire(ref: dict, toucher: tuple[float, tuple[float, float]] | None = None) -> dict:
+    """Le sauteur et ses vols, à partir de ce que le modèle a trouvé : rejouable sans le modèle, à chaque lancement.
+
+    `toucher` : (instant en s, point en pixels de l'image) où l'on a touché l'athlète ; le sauteur est alors la personne touchée,
+    et non celle que choisit le score de piste (repli sur le score si personne n'est là)."""
     images = [
         [
             Personne(
@@ -179,7 +214,15 @@ def deduire(ref: dict) -> dict:
     # Suivi et vols dans les coordonnées du gymnase (mouvement de la caméra retiré) ; les index restent ceux de l'image.
     camera = lisser_camera([tuple(im["camera"]) for im in ref["images"]], 0.15 * float(ref["hauteur"] or 1000))
     images = corriger_camera(images, camera)
-    sauteur = choisir_sauteur(suivre(images), None, float(ref["hauteur"] or 1000))
+    pistes = suivre(images)
+    sauteur = None
+    if toucher is not None:
+        t_touche, point = toucher
+        i = min(range(len(images)), key=lambda k: abs(ref["images"][k]["t"] - t_touche))
+        # Le point est dans l'image ; les personnes sont dans les coordonnées du gymnase (caméra retirée).
+        sauteur = choisir_par_toucher(pistes, i, (point[0] - camera[i][0], point[1] - camera[i][1]))
+    if sauteur is None:
+        sauteur = choisir_sauteur(pistes, None, float(ref["hauteur"] or 1000))
     vols = []
     choix: list[int | None] = [None] * len(images)
     if sauteur is not None:
@@ -221,6 +264,11 @@ def resume_appli(chemin: Path) -> dict | None:
         "vols": len(complets),
         "tournants": sum(1 for s in complets if abs(s.get("turns") or 0) >= 0.5),
         "tours": [round(s.get("turns") or 0, 2) for s in complets],
+        "liste_vols": [
+            {"debut_s": s["takeoffTimeS"], "fin_s": s["landingTimeS"], "tours": s.get("turns") or 0.0}
+            for s in complets
+            if s.get("takeoffTimeS") is not None and s.get("landingTimeS") is not None
+        ],
         "points": [(f["t"], f["joints"]) for f in images if f["detected"] and f["joints"]],
         # make base-eval MAX=s n'analyse que le début : la référence est coupée au même instant pour comparer.
         "fin_s": max((f["t"] for f in images), default=0.0),
@@ -244,11 +292,15 @@ def comparer(ref: dict, choix: dict, appli: dict | None) -> dict:
     }
     if appli is None:
         return ligne
+    bilan = bilan_vols(vols, appli["liste_vols"])
     ligne.update(
         appli_vu=round(appli["vu"], 3),
         appli_vols=appli["vols"],
         appli_tournants=appli["tournants"],
         appli_tours=" ".join(f"{t:+.1f}" for t in appli["tours"]),
+        appli_vols_trouves=bilan["trouves"],
+        appli_vols_en_trop=bilan["en_trop"],
+        appli_tournants_trouves=bilan["tournants_trouves"],
     )
     # Écart des points et choix de la mauvaise personne, aux instants où les deux voient le sauteur.
     images_ref = [(im["t"], im["personnes"][k]) for im, k in zip(ref["images"], choix["sauteur"]) if k is not None]
@@ -280,15 +332,71 @@ def comparer(ref: dict, choix: dict, appli: dict | None) -> dict:
     return ligne
 
 
-def lire_cache(sortie: Path, cadence: float, max_s: float | None) -> dict | None:
-    """Le résultat déjà calculé, s'il l'a été à la même cadence et sur la même durée ; sinon None (à recalculer)."""
+def toucher_simule(ref: dict, choix: dict) -> tuple[float, tuple[float, float]] | None:
+    """Où l'utilisateur toucherait l'athlète : le centre des hanches du sauteur de la référence, à la première image où elle le
+    voit. None si elle ne le voit jamais."""
+    for im, k in zip(ref["images"], choix["sauteur"]):
+        if k is not None:
+            pts = np.array(im["personnes"][k]["points"], float)
+            x, y = pts[[11, 12], :2].mean(axis=0)
+            return im["t"], (float(x), float(y))
+    return None
+
+
+def confronter(ref: dict, choix_ref: dict, cand: dict, choix_cand: dict) -> dict:
+    """Un modèle candidat (léger) jugé contre la référence, sur les mêmes images (même cadence, même durée).
+
+    cand_vu : part des images où la référence voit le sauteur et où le candidat le voit aussi (son sauteur a les hanches dans
+    la boîte du sauteur de la référence) ; cand_autre_personne : part de celles où il suit quelqu'un d'autre ; cand_ecart :
+    écart médian des points, en longueurs de tronc, aux instants où les deux suivent le même sauteur."""
+    instants_cand = {round(im["t"], 2): (im, k) for im, k in zip(cand["images"], choix_cand["sauteur"])}
+    vus = vus_meme = autre = 0
+    ecarts = []
+    for im, k in zip(ref["images"], choix_ref["sauteur"]):
+        if k is None:
+            continue
+        vus += 1
+        trouve = instants_cand.get(round(im["t"], 2))
+        if trouve is None or trouve[1] is None:
+            continue
+        p_ref = np.array(im["personnes"][k]["points"], float)
+        p_cand = np.array(trouve[0]["personnes"][trouve[1]]["points"], float)
+        x1, y1, x2, y2 = im["personnes"][k]["boite"]
+        hx, hy = p_cand[[11, 12], :2].mean(axis=0)
+        if not (x1 <= hx <= x2 and y1 <= hy <= y2):
+            autre += 1
+            continue
+        vus_meme += 1
+        e = ecart_coco(p_ref[:, :2], p_ref[:, 2], p_cand[:, :2], p_cand[:, 2])
+        if e is not None:
+            ecarts.append(e)
+    bilan = bilan_vols(choix_ref["vols"], choix_cand["vols"])
+    return {
+        "cand_vu": round(vus_meme / max(1, vus), 3),
+        "cand_autre_personne": round(autre / max(1, vus), 3),
+        "cand_ecart": round(float(np.median(ecarts)), 2) if ecarts else "",
+        "cand_vols": len(choix_cand["vols"]),
+        # Les vols de la référence sur lesquels le candidat est jugé (tous : ref_vols est coupé à la fin de l'analyse de l'appli).
+        "cand_ref_vols": len(choix_ref["vols"]),
+        "cand_ref_tournants": bilan["tournants"],
+        "cand_vols_trouves": bilan["trouves"],
+        "cand_vols_en_trop": bilan["en_trop"],
+        "cand_tournants_trouves": bilan["tournants_trouves"],
+        "cand_detecteur_ms": cand.get("detecteur_ms", ""),
+        "cand_pose_ms": cand.get("pose_ms_par_personne", ""),
+    }
+
+
+def lire_cache(sortie: Path, cadence: float, max_s: float | None, modele: str = MODELE) -> dict | None:
+    """Le résultat déjà calculé, s'il l'a été par le même modèle, à la même cadence et sur la même durée ; sinon None (à
+    recalculer)."""
     if not sortie.exists():
         return None
     try:
         ref = json.loads(sortie.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if ref.get("cadence_demandee") != cadence or ref.get("max_s") != max_s:
+    if ref.get("cadence_demandee") != cadence or ref.get("max_s") != max_s or ref.get("modele", MODELE) != modele:
         return None
     return ref
 
@@ -318,7 +426,16 @@ def main() -> None:
     p.add_argument("--app", type=Path, help="dossier des <id>.pose.json de l'appli (make base-eval)")
     p.add_argument("--rate", type=float, default=10.0, help="images analysées par seconde (10)")
     p.add_argument("--max", type=float, help="secondes analysées au plus par vidéo")
+    p.add_argument("--modele", choices=sorted(MODELES), default="reference", help="préréglage de modèles (reference)")
+    p.add_argument("--contre", type=Path, help="dossier des <id>.reference.json de la référence, pour juger un autre modèle")
+    p.add_argument(
+        "--toucher",
+        action="store_true",
+        help="avec --contre : simule « touchez l'athlète » sur la première image où la référence voit le sauteur",
+    )
     a = p.parse_args()
+    if a.toucher and not a.contre:
+        p.error("--toucher demande --contre")
     if not a.base and not a.video:
         p.error("--base ou --video")
     a.out.mkdir(parents=True, exist_ok=True)
@@ -331,11 +448,12 @@ def main() -> None:
     for n, v in enumerate(videos, 1):
         sortie = a.out / f"{v['id']}.reference.json"
         try:
-            ref = lire_cache(sortie, a.rate, a.max)
+            nom = MODELES[a.modele]["nom"]
+            ref = lire_cache(sortie, a.rate, a.max, nom)
             if ref is None:
                 if det is None:
-                    det, pose = charger_modeles()
-                ref = analyser_video(Path(v["chemin"]), det, pose, a.rate, a.max)
+                    det, pose = charger_modeles(a.modele)
+                ref = analyser_video(Path(v["chemin"]), det, pose, a.rate, a.max, nom)
                 # Écrit à côté puis renommé : un lancement interrompu ne laisse pas de fichier à moitié écrit.
                 provisoire = sortie.with_suffix(".tmp")
                 provisoire.write_text(json.dumps(ref), encoding="utf-8")
@@ -346,8 +464,26 @@ def main() -> None:
             continue
         choix = deduire(ref)
         (a.out / f"{v['id']}.vols.json").write_text(json.dumps(choix), encoding="utf-8")
-        appli = resume_appli(a.app / f"{v['id']}.pose.json") if a.app else None
-        ligne = {"id": v["id"], "statut": "ok", "calcul_s": ref["calcul_s"], **comparer(ref, choix, appli)}
+        if a.contre:
+            forte = lire_cache(a.contre / f"{v['id']}.reference.json", a.rate, a.max)
+            if forte is None:
+                print(f"[reference] {v['id']} : pas de référence à la même cadence dans --contre", flush=True)
+                lignes.append({"id": v["id"], "statut": "sans référence"})
+                continue
+            choix_forte = deduire(forte)
+            if a.toucher:
+                choix = deduire(ref, toucher_simule(forte, choix_forte))
+                (a.out / f"{v['id']}.vols.json").write_text(json.dumps(choix), encoding="utf-8")
+            ligne = {
+                "id": v["id"],
+                "statut": "ok",
+                "calcul_s": ref["calcul_s"],
+                **comparer(forte, choix_forte, resume_appli(a.app / f"{v['id']}.pose.json") if a.app else None),
+                **confronter(forte, choix_forte, ref, choix),
+            }
+        else:
+            appli = resume_appli(a.app / f"{v['id']}.pose.json") if a.app else None
+            ligne = {"id": v["id"], "statut": "ok", "calcul_s": ref["calcul_s"], **comparer(ref, choix, appli)}
         lignes.append(ligne)
         print(f"[reference] {n}/{len(videos)} {json.dumps(ligne, ensure_ascii=False)}", flush=True)
     colonnes = list(dict.fromkeys(k for l in lignes for k in l))
@@ -355,13 +491,49 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=colonnes, delimiter=";")
         w.writeheader()
         w.writerows(lignes)
-    ecrire_resume(a.out / "comparaison.md", lignes)
+    ecrire_resume(a.out / "comparaison.md", lignes, MODELES[a.modele]["nom"])
 
 
-def ecrire_resume(chemin: Path, lignes: list[dict]) -> None:
+def resume_candidat(ok: list[dict], avec_appli: list[dict]) -> list[str]:
+    """Le candidat (--contre) et l'appli (--app) contre la référence, vol par vol : les lignes du résumé."""
+    cand = [l for l in ok if "cand_vu" in l]
+    if not cand:
+        return []
+    ref_vols = sum(l["cand_ref_vols"] for l in cand)
+    ref_tournants = sum(l["cand_ref_tournants"] for l in cand)
+    texte = [
+        "",
+        f"## Modèle candidat contre référence, {len(cand)} vidéo(s)",
+        "",
+        f"- sauteur de la référence vu par le candidat : {np.mean([l['cand_vu'] for l in cand]):.0%} des images en moyenne ;"
+        f" une autre personne : {np.mean([l['cand_autre_personne'] for l in cand]):.0%}",
+        f"- vols de la référence trouvés : {sum(l['cand_vols_trouves'] for l in cand)}/{ref_vols}, vols en trop :"
+        f" {sum(l['cand_vols_en_trop'] for l in cand)}",
+        f"- vols tournants trouvés avec le bon nombre de tours (± 0,25) : {sum(l['cand_tournants_trouves'] for l in cand)}/{ref_tournants}",
+        f"- vidéos à 0 vol : candidat {sum(1 for l in cand if l['cand_vols'] == 0)}, référence {sum(1 for l in cand if l['cand_ref_vols'] == 0)}",
+    ]
+    e = [l["cand_ecart"] for l in cand if l["cand_ecart"] != ""]
+    if e:
+        texte.append(f"- écart médian des points quand les deux suivent le même sauteur : {np.median(e):.2f} longueur de tronc")
+    d = [l["cand_detecteur_ms"] for l in cand if l["cand_detecteur_ms"] != ""]
+    if d:
+        texte.append(
+            f"- temps sur le CPU du serveur : détecteur {np.median(d):.0f} ms par image, pose"
+            f" {np.median([l['cand_pose_ms'] for l in cand if l['cand_pose_ms'] != '']):.0f} ms par personne (médianes)"
+        )
+    if avec_appli and all("appli_vols_trouves" in l for l in avec_appli):
+        texte.append(
+            f"- appli, pour comparer : vols trouvés {sum(l['appli_vols_trouves'] for l in avec_appli)}/{sum(l['ref_vols'] for l in avec_appli)},"
+            f" en trop {sum(l['appli_vols_en_trop'] for l in avec_appli)}, tournants avec le bon nombre de tours"
+            f" {sum(l['appli_tournants_trouves'] for l in avec_appli)}/{sum(l['ref_tournants'] for l in avec_appli)}"
+        )
+    return texte
+
+
+def ecrire_resume(chemin: Path, lignes: list[dict], nom: str = MODELE) -> None:
     ok = [l for l in lignes if l.get("statut") == "ok"]
     avec_appli = [l for l in ok if "appli_vols" in l]
-    texte = [f"# Référence {MODELE}", "", f"{len(ok)}/{len(lignes)} vidéo(s) analysée(s)."]
+    texte = [f"# {nom}", "", f"{len(ok)}/{len(lignes)} vidéo(s) analysée(s)."]
     if ok:
         texte.append(f"Sauteur vu par la référence : {np.mean([l['ref_vu'] for l in ok]):.0%} des images en moyenne.")
         texte.append(
@@ -383,6 +555,7 @@ def ecrire_resume(chemin: Path, lignes: list[dict]) -> None:
             texte.append(
                 f"- l'appli suit une autre personne : {np.mean([l['appli_autre_personne'] for l in avec_appli if 'appli_autre_personne' in l]):.0%} des instants communs en moyenne"
             )
+    texte += resume_candidat(ok, avec_appli)
     texte += ["", "| " + " | ".join(lignes[0].keys()) + " |" if lignes else ""]
     if lignes:
         cles = list(dict.fromkeys(k for l in lignes for k in l))

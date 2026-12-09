@@ -120,16 +120,16 @@ base-add: node_modules ## Add the videos of BASE/a-deposer to the local base's m
 	npx vite-node scripts/base-add.ts --base "$(BASE)" $(if $(DRY_RUN),--dry-run)
 
 base-eval: node_modules ## Analyze clips of the local base, locally, into BASE/base/resultats/<date>/: BASE= [IDS=v001,v002] [COUNT=5] [MAX=s]
-	$(call require,BASE,make base-eval BASE=<folder of the local base> [IDS=v001,v002] [COUNT=5] [MAX=s]  (or TRAMPOVISION_BASE))
+	$(call require,BASE,make base-eval BASE=<folder of the local base> [IDS=v001,v002] [COUNT=5] [MAX=s] [ENGINE=rtmpose] [SECOND=on] [PORT=5191]  (or TRAMPOVISION_BASE))
 	@test -d node_modules/playwright-core || npm i --no-save playwright-core
-	npx vite-node scripts/base-eval.ts --base "$(BASE)" $(if $(IDS),--ids $(IDS)) $(if $(COUNT),--count $(COUNT)) $(if $(MAX),--max $(MAX))
+	npx vite-node scripts/base-eval.ts --base "$(BASE)" $(if $(IDS),--ids $(IDS)) $(if $(COUNT),--count $(COUNT)) $(if $(MAX),--max $(MAX)) $(if $(ENGINE),--engine $(ENGINE)) $(if $(SECOND),--second $(SECOND)) $(if $(PORT),--port $(PORT))
 
 PYTHON ?= python
 
-reference: ## Reference poses of a strong model (RTMPose-x, CPU) over the local base, vs the app: BASE= OUT= [IDS=] [APP=dir] [RATE=10] [MAX=s]
+reference: ## Reference poses of a strong model (RTMPose-x, CPU) over the local base, vs the app: BASE= OUT= [IDS=] [APP=dir] [RATE=10] [MAX=s] [MODELE=yolox-s CONTRE=dir]
 	$(call require,BASE,make reference BASE=<folder of the local base> OUT=<folder> [IDS=v009,v360] [APP=<folder of make base-eval>] [RATE=10] [PYTHON=venv/Scripts/python]  (see tools/reference/README.md))
 	$(call require,OUT,make reference BASE=<folder of the local base> OUT=<folder> [IDS=v009,v360] [APP=<folder of make base-eval>] [RATE=10])
-	$(PYTHON) tools/reference/reference.py --base "$(BASE)" --out "$(OUT)" $(if $(IDS),--ids $(IDS)) $(if $(APP),--app "$(APP)") $(if $(RATE),--rate $(RATE)) $(if $(MAX),--max $(MAX))
+	$(PYTHON) tools/reference/reference.py --base "$(BASE)" --out "$(OUT)" $(if $(IDS),--ids $(IDS)) $(if $(APP),--app "$(APP)") $(if $(RATE),--rate $(RATE)) $(if $(MAX),--max $(MAX)) $(if $(MODELE),--modele $(MODELE)) $(if $(CONTRE),--contre "$(CONTRE)")
 
 reference-test: ## Unit tests of the reference analysis (needs numpy)
 	$(PYTHON) -m unittest discover -s tools/reference

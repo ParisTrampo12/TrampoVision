@@ -1,9 +1,15 @@
 import { t } from '../i18n/core';
-import { estimatorFactory } from '../pose/engines';
+import { CameraMotion } from '../motion/camera';
+import { DEFAULT_MOTION_CONFIG } from '../motion/config';
+import { grayFromRgba, workSize } from '../motion/pixels';
+import { estimatorFactory, picksByTracks } from '../pose/engines';
+import type { BoxPoseEstimator } from '../pose/onnx/OnnxPoseEstimator';
 import { bodySignature, createPixelReader } from '../pose/appearance';
 import { MultiAthleteTracker } from '../pose/selectAthlete';
-import type { EstimatorOptions, Keypoint, PoseEstimatorFactory, WorldPoint } from '../pose/types';
+import type { EstimatorOptions, Keypoint, PoseEstimator, PoseEstimatorFactory, WorldPoint } from '../pose/types';
 import { disposeVideo, frameSeekTime, loadVideo, seekTo } from '../video/frames';
+import { analysisStride } from './stride';
+import { inGym, linkTracks, pickByTouch, pickJumpers, smoothCamera, type Seen, type Track } from './jumperTracks';
 import type { PoseTrack } from './types';
 
 /** People detected per frame, at least: the tracker needs to see the others to ignore them. */
@@ -12,6 +18,18 @@ const MIN_POSES = 4;
 const EXTRA_POSES = 2;
 /** Athletes followed when the number is left to the app (`numPoses` 0): the ones that do not jump are dropped afterwards. */
 export const AUTO_ATHLETES = 3;
+/** People looked at per frame when the jumper is chosen over the clip (`picksByTracks`): everyone who can be on a gym's video. */
+const TRACK_PEOPLE = 8;
+/**
+ * Frames analyzed per second at most when the jumper is chosen over the clip: about the rate it was measured at (tools/reference,
+ * 8 a second), and a phone film at 60 fps is read six times faster than frame by frame.
+ */
+const TRACKS_FPS = 10;
+/** Width of the gray picture the camera's move is measured on, and how many times bigger it is read before being averaged down. */
+const CAMERA_WIDTH = 160;
+const CAMERA_SUPERSAMPLE = 2;
+/** A camera step larger than this share of the picture's height between two analyzed frames is an estimation error (jumperTracks). */
+const CAMERA_MAX_STEP = 0.15;
 
 export interface ExtractOptions extends EstimatorOptions {
   // `numPoses` is the number of athletes to follow, each with a track of their own; 0 = up to `AUTO_ATHLETES`, to be sorted out later.
@@ -22,6 +40,54 @@ export interface ExtractOptions extends EstimatorOptions {
   onProgress?: (done: number, total: number) => void;
   onBackend?: (description: string) => void;
   createEstimator?: PoseEstimatorFactory;
+  /** With an engine that chooses the jumper over the clip: everyone it followed, for "touch the athlete" (`touchedTrack`). */
+  onChoice?: (choice: TrackChoice) => void;
+}
+
+/** Everyone followed over the clip by an engine that `picksByTracks`, in the gym's places, and what it takes to make a track of one. */
+export interface TrackChoice {
+  tracks: Track[];
+  /** The camera's cumulative move at each analyzed frame (source pixels). */
+  camera: { x: number; y: number }[];
+  /** A person in the gym's places → the same person in the picture. */
+  original: Map<Seen, Seen>;
+  times: number[];
+  width: number;
+  height: number;
+  fps: number;
+  sourceFps: number;
+  backend: string;
+}
+
+function toPoseTrack(choice: TrackChoice, jumper: Track): PoseTrack {
+  return {
+    width: choice.width,
+    height: choice.height,
+    fps: choice.fps,
+    sourceFps: choice.sourceFps,
+    times: choice.times,
+    frames: choice.times.map((_, i) => {
+      const seen = jumper.seen.get(i);
+      return seen ? choice.original.get(seen)!.points : null;
+    }),
+    world: choice.times.map(() => null),
+    backend: choice.backend,
+  };
+}
+
+/**
+ * "Touch the athlete": the track of the person touched at `time` (seconds) on `point` (source pixels), with the pieces that carry it
+ * on; null when nobody is there.
+ */
+export function touchedTrack(choice: TrackChoice, time: number, point: { x: number; y: number }): PoseTrack | null {
+  if (!choice.times.length) return null;
+  let frame = 0;
+  choice.times.forEach((t, i) => {
+    if (Math.abs(t - time) < Math.abs(choice.times[frame] - time)) frame = i;
+  });
+  const cam = choice.camera[frame] ?? { x: 0, y: 0 };
+  const jumper = pickByTouch(choice.tracks, frame, { x: point.x - cam.x, y: point.y - cam.y }, choice.fps);
+  return jumper ? toPoseTrack(choice, jumper) : null;
 }
 
 /**
@@ -63,6 +129,31 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
     const total = Math.max(1, Math.floor((duration * opts.sourceFps) / opts.stride));
     // The model is ready: the busy screen moves on from loading it to counting frames.
     opts.onProgress?.(0, total);
+    if (picksByTracks(opts.engine) && isBoxEstimator(estimator)) {
+      const stride = Math.max(opts.stride, analysisStride(opts.sourceFps, TRACKS_FPS));
+      const frames = Math.max(1, Math.floor((duration * opts.sourceFps) / stride));
+      opts.onProgress?.(0, frames);
+      const read = await readEveryone(video, estimator, frames, { ...opts, stride });
+      // Linking and choosing in the gym's places (the camera's move taken out); the people handed back are those of the picture.
+      const gym = inGym(read.people, read.camera);
+      const original = new Map<Seen, Seen>();
+      gym.forEach((people, i) => people.forEach((p, k) => original.set(p, read.people[i][k])));
+      const fps = opts.sourceFps / stride;
+      const choice: TrackChoice = {
+        tracks: linkTracks(gym, fps),
+        camera: read.camera,
+        original,
+        times: read.times,
+        width,
+        height,
+        fps,
+        sourceFps: opts.sourceFps,
+        backend: `${backend.engine} (${backend.delegate})`,
+      };
+      opts.onChoice?.(choice);
+      const picked = pickJumpers(choice.tracks, null, height, fps, athletes);
+      return orderLeftFirst(picked, original).map((jumper) => toPoseTrack(choice, jumper));
+    }
     const times: number[] = [];
     const frames: (Keypoint[] | null)[][] = Array.from({ length: athletes }, () => []);
     const world: (WorldPoint[] | null)[][] = Array.from({ length: athletes }, () => []);
@@ -108,4 +199,75 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
   } finally {
     estimator.dispose();
   }
+}
+
+const isBoxEstimator = (e: PoseEstimator): e is BoxPoseEstimator => 'findPeople' in e && 'detectInBoxes' in e;
+
+/** The tracks in a stable order, the leftmost where it is first seen first (as `MultiAthleteTracker` gives them). */
+function orderLeftFirst(tracks: Track[], original: Map<Seen, Seen>): Track[] {
+  const x = (t: Track) => {
+    const s = original.get(t.seen.get(Math.min(...t.seen.keys()))!)!;
+    return (s.box.x1 + s.box.x2) / 2;
+  };
+  return [...tracks].sort((a, b) => x(a) - x(b));
+}
+
+/**
+ * Everyone on every analyzed frame (box and points, source pixels), and the camera's cumulative move, smoothed: what the choice of
+ * the jumper over the clip reads.
+ */
+async function readEveryone(
+  video: HTMLVideoElement,
+  estimator: BoxPoseEstimator,
+  total: number,
+  opts: ExtractOptions,
+): Promise<{ times: number[]; people: Seen[][]; camera: { x: number; y: number }[] }> {
+  const { videoWidth: width, videoHeight: height, duration } = video;
+  const gray = { ...workSize(width, height, CAMERA_WIDTH), data: new Float32Array(0) };
+  gray.data = new Float32Array(gray.width * gray.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = gray.width * CAMERA_SUPERSAMPLE;
+  canvas.height = gray.height * CAMERA_SUPERSAMPLE;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const motion = new CameraMotion(gray.width, gray.height, DEFAULT_MOTION_CONFIG);
+  const mask = new Float32Array(gray.width * gray.height);
+  const scale = width / gray.width;
+  const times: number[] = [];
+  const people: Seen[][] = [];
+  const camera: { x: number; y: number }[] = [];
+  let previous: Seen[] = [];
+  for (let i = 0; i < total; i++) {
+    if (opts.signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
+    const frame = i * opts.stride;
+    await seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3));
+    const boxes = await estimator.findPeople(video, TRACK_PEOPLE);
+    const poses = await estimator.detectInBoxes(video, boxes);
+    const here: Seen[] = boxes.map((box, k) => ({
+      box: { x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 },
+      points: poses[k].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility })),
+    }));
+    // The camera's move, measured on the background: the people of this frame and the last one are masked out (they move).
+    let step = { x: 0, y: 0 };
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      grayFromRgba(ctx.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, CAMERA_SUPERSAMPLE, gray);
+      mask.fill(0);
+      for (const { box } of [...previous, ...here]) {
+        const x1 = Math.max(0, Math.floor(box.x1 / scale) - 1);
+        const x2 = Math.min(gray.width - 1, Math.ceil(box.x2 / scale) + 1);
+        const y1 = Math.max(0, Math.floor(box.y1 / scale) - 1);
+        const y2 = Math.min(gray.height - 1, Math.ceil(box.y2 / scale) + 1);
+        for (let y = y1; y <= y2; y++) mask.fill(1, y * gray.width + x1, y * gray.width + x2 + 1);
+      }
+      const estimate = motion.step(gray.data, mask);
+      if (estimate?.ok) step = { x: estimate.dx * scale, y: estimate.dy * scale };
+    }
+    const at = camera.length ? camera[camera.length - 1] : { x: 0, y: 0 };
+    camera.push({ x: at.x + step.x, y: at.y + step.y });
+    previous = here;
+    people.push(here);
+    times.push(frame / opts.sourceFps);
+    opts.onProgress?.(i + 1, total);
+  }
+  return { times, people, camera: smoothCamera(camera, CAMERA_MAX_STEP * height) };
 }
