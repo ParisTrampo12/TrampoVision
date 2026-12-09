@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseManifest, pickForEval } from '../src/eval/videoBase';
+import { chromePath, viteCommand } from './local-browser';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -42,35 +43,6 @@ const ids = flag('--ids')
 const count = flag('--count') ? Number(flag('--count')) : undefined;
 const maxS = flag('--max') ? Number(flag('--max')) : undefined;
 const port = 5191;
-
-/** The browser: CHROME_PATH, else the usual places of Chrome and Edge. */
-function chromePath(): string {
-  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const candidates =
-    process.platform === 'win32'
-      ? [
-          join(process.env.PROGRAMFILES ?? 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
-          join(
-            process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)',
-            'Google\\Chrome\\Application\\chrome.exe',
-          ),
-          join(process.env.LOCALAPPDATA ?? '', 'Google\\Chrome\\Application\\chrome.exe'),
-          join(
-            process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)',
-            'Microsoft\\Edge\\Application\\msedge.exe',
-          ),
-          join(process.env.PROGRAMFILES ?? 'C:\\Program Files', 'Microsoft\\Edge\\Application\\msedge.exe'),
-        ]
-      : process.platform === 'darwin'
-        ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
-        : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
-  const found = candidates.find((p) => existsSync(p));
-  if (!found) {
-    console.error('[base-eval] no Chrome or Edge found: set CHROME_PATH');
-    process.exit(1);
-  }
-  return found;
-}
 
 type Chromium = typeof import('playwright-core').chromium;
 let chromium: Chromium;
@@ -113,21 +85,17 @@ const stop = () => {
 process.on('exit', stop);
 // Ctrl+C or a kill do not emit 'exit' by themselves: without this, the re-encoded clip would stay in the temporary folder.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, () => process.exit(130));
-server = spawn(
-  process.execPath,
-  [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(port), '--strictPort'],
-  {
-    cwd: root,
-    env: {
-      ...process.env,
-      VITE_REVIEW_API_URL: '',
-      VITE_REVIEW_INGEST_TOKEN: '',
-      VITE_ASSET_BASE_URL: '',
-      VITE_JEV_API_URL: '',
-    },
-    stdio: 'ignore',
+server = spawn(...viteCommand(root, port), {
+  cwd: root,
+  env: {
+    ...process.env,
+    VITE_REVIEW_API_URL: '',
+    VITE_REVIEW_INGEST_TOKEN: '',
+    VITE_ASSET_BASE_URL: '',
+    VITE_JEV_API_URL: '',
   },
-);
+  stdio: 'ignore',
+});
 const origin = `http://localhost:${port}`;
 for (let i = 0; ; i++) {
   if (
@@ -144,7 +112,7 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
-const browser = await chromium.launch({ executablePath: chromePath(), headless: true });
+const browser = await chromium.launch({ executablePath: chromePath('base-eval'), headless: true });
 interface Timing {
   id: string;
   video_s: string;

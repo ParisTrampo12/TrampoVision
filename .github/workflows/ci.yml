@@ -14,4 +14,8 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: make check
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy==2.5.5 && make reference-test
       - run: make build

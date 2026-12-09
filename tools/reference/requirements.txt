@@ -1,0 +1,5 @@
+# Référence hors appli (tools/reference) : versions vérifiées le 2026-12-09, Python 3.12, CPU.
+rtmlib==0.0.16
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
