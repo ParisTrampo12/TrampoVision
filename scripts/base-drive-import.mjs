@@ -147,8 +147,26 @@ function probe(path) {
   return JSON.parse(out);
 }
 
-/** Writes the manifest through a temporary file, so a crash never leaves it half written. */
-async function saveManifest(path, header, rows, sep) {
+/** Header, rows and separator of the manifest as it is on disk now (a new manifest when there is none yet). */
+function readManifest(path) {
+  if (!existsSync(path)) return { header: DEFAULT_COLUMNS, rows: [], sep: ',' };
+  const text = decodeManifest(readFileSync(path));
+  const sep = detectSeparator(text);
+  const [header = DEFAULT_COLUMNS, ...rows] = parseCsv(text, sep);
+  // Without these two columns, a rerun could neither recognize nor locate the videos it added.
+  return { ...ensureColumns(header, rows, ['chemin', 'drive_id']), sep };
+}
+
+/**
+ * Appends one video to the manifest. The file is read again just before, and the row follows the header found
+ * there: other tools write this manifest too, so a copy kept in memory since the start of the run would erase
+ * what they wrote meanwhile. Written through a temporary file, so a crash never leaves it half written.
+ * Returns false when the video is already there (added by someone else meanwhile).
+ */
+async function appendToManifest(path, record) {
+  const { header, rows, sep } = readManifest(path);
+  if (knownEntries(header, rows).ids.has(record.drive_id)) return false;
+  rows.push(toRow(header, record));
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
   writeFileSync(tmp, '﻿' + writeCsv([header, ...rows], sep), 'utf8');
@@ -156,9 +174,12 @@ async function saveManifest(path, header, rows, sep) {
   for (let attempt = 0; ; attempt++) {
     try {
       renameSync(tmp, path);
-      return;
+      return true;
     } catch (err) {
-      if (attempt >= 10 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) throw err;
+      if (attempt >= 10 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+        rmSync(tmp, { force: true });
+        throw err;
+      }
       await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
     }
   }
@@ -166,17 +187,8 @@ async function saveManifest(path, header, rows, sep) {
 
 const manifestPath = resolve(opts.manifest);
 const dest = resolve(opts.dest);
-let header = DEFAULT_COLUMNS;
-let rows = [];
-let sep = ',';
-if (existsSync(manifestPath)) {
-  const text = decodeManifest(readFileSync(manifestPath));
-  sep = detectSeparator(text);
-  [header = DEFAULT_COLUMNS, ...rows] = parseCsv(text, sep);
-  // Without these two columns, a rerun could neither recognize nor locate the videos it added.
-  ({ header, rows } = ensureColumns(header, rows, ['chemin', 'drive_id']));
-}
-const known = knownEntries(header, rows);
+const start = readManifest(manifestPath);
+const known = knownEntries(start.header, start.rows);
 
 const all = await listFolder(opts.folder);
 const videos = all.filter(isVideo);
@@ -207,27 +219,19 @@ for (const file of videos) {
     }
     const tech = describeProbe(probe(target), file.videoMediaMetadata?.creationTime ?? file.createdTime ?? '');
     if (!tech) throw new Error('no video stream');
-    rows.push(
-      toRow(header, {
-        chemin: target,
-        source: 'google-drive',
-        drive_id: file.id,
-        ...tech,
-        utilisable: 'a evaluer',
-        raison: 'ajout depuis Drive, pas encore regarde',
-      }),
-    );
+    // Saved after each video: an interrupted run keeps what it already added.
+    const fresh = await appendToManifest(manifestPath, {
+      chemin: target,
+      source: 'google-drive',
+      drive_id: file.id,
+      ...tech,
+      utilisable: 'a evaluer',
+      raison: 'ajout depuis Drive, pas encore regarde',
+    });
     known.ids.add(file.id);
     known.paths.add(target.toLowerCase());
-    // Saved after each video: an interrupted run keeps what it already added. A row that could not be saved is
-    // taken back, so the count stays true and the next run adds it.
-    try {
-      await saveManifest(manifestPath, header, rows, sep);
-    } catch (err) {
-      rows.pop();
-      throw err;
-    }
-    added++;
+    if (fresh) added++;
+    else skipped++;
   } catch (err) {
     failed.push(file.name);
     console.error(`failed: ${join(file.dir, file.name)}: ${err.message}`);
