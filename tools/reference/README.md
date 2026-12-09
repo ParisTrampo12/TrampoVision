@@ -87,7 +87,7 @@ make reference BASE=<dossier> OUT=<dossier>/resultats/<date> IDS=a001,a002
 ```
 
 `aqa_import.py` écrit `<dossier>/base/manifeste.csv` (ids `a001`… = numéro AQA), avec les étiquettes en colonnes de plus,
-sans les noms des athlètes. Une vidéo est `oui` (routine complète, au plus deux changements de plan), `partiel` (routine
+sans les noms des athlètes. Une vidéo est `oui` (routine complète, aucun changement de plan à plus de 3 s des bords), `partiel` (routine
 interrompue, ou plans de coupe de la réalisation : gros plan, tableau, ralenti) ou `non` (illisible, sans étiquette, trop
 courte). Les changements de plan sont comptés par la détection de scènes de ffmpeg. Les `.pkl` du jeu ne sont pas lus :
 désérialiser un pickle venu d'ailleurs peut exécuter du code.

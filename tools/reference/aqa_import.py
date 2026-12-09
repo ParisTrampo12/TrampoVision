@@ -13,7 +13,7 @@ id a001…a206 (le numéro AQA), avec les étiquettes en colonnes de plus. Les n
 
 Classement (colonne utilisable) :
 - non : pas de flux vidéo, pas d'étiquette, ou moins de 10 s ;
-- partiel : routine interrompue (moins de 10 actions) ou plus de COUPURES_MAX changements de plan (plans de coupe de la
+- partiel : routine interrompue (moins de 10 actions) ou changement de plan pendant la routine, hors des MARGE_S premières et dernières secondes (plans de coupe de la
   réalisation : gros plan, tableau des scores, ralenti) ;
 - oui : sinon.
 Les changements de plan viennent de la détection de scènes de ffmpeg (seuil SEUIL_SCENE), sur une image réduite.
@@ -61,10 +61,13 @@ TITRES = {
 SEXES = {"man": "H", "woman": "F"}
 ACTIONS_ROUTINE = 10
 DUREE_MIN_S = 10.0
-COUPURES_MAX = 2
+# Changements de plan tolérés pendant la routine ; ceux des MARGE_S premières et dernières secondes (générique, tableau
+# des scores) ne comptent pas.
+COUPURES_MAX = 0
+MARGE_S = 3.0
 SEUIL_SCENE = 0.4
 # coupures_de quand ffmpeg échoue (None : pas compté, à la demande).
-ECHEC = -1
+ECHEC = "échec"
 
 
 def nombre(v) -> str:
@@ -137,8 +140,13 @@ def technique(probe: dict) -> dict | None:
     }
 
 
-def classer(tech: dict | None, etiquette: dict | None, coupures: int | None) -> tuple[str, str]:
-    """(utilisable, raison) d'une vidéo du jeu."""
+def pendant_routine(coupures: list[float], duree_s: float) -> list[float]:
+    """Les changements de plan à plus de MARGE_S secondes du début et de la fin."""
+    return [t for t in coupures if MARGE_S <= t <= duree_s - MARGE_S]
+
+
+def classer(tech: dict | None, etiquette: dict | None, coupures: list[float] | str | None) -> tuple[str, str]:
+    """(utilisable, raison) d'une vidéo du jeu ; coupures : instants des changements de plan, ECHEC ou None."""
     if not tech:
         return "non", "pas de flux vidéo"
     if not etiquette:
@@ -151,25 +159,27 @@ def classer(tech: dict | None, etiquette: dict | None, coupures: int | None) -> 
         raisons.append(f"routine interrompue ({actions} actions)")
     if coupures == ECHEC:
         raisons.append("changements de plan non comptés (ffmpeg a échoué)")
-    elif coupures is not None and coupures > COUPURES_MAX:
-        raisons.append(f"{coupures} changements de plan")
+    elif coupures is not None:
+        milieu = pendant_routine(coupures, float(tech["duree_s"]))
+        if len(milieu) > COUPURES_MAX:
+            raisons.append(f"{len(milieu)} changement(s) de plan pendant la routine (plan de coupe)")
     if raisons:
         return "partiel", ", ".join(raisons)
-    return "oui", f"routine de {actions} actions, plan large de diffusion" + (f", {coupures} changement(s) de plan" if coupures else "")
+    return "oui", f"routine de {actions} actions, plan large de diffusion"
 
 
-def compter_coupures(sortie_ffmpeg: str) -> int:
-    """Nombre de changements de plan dans la sortie de showinfo (une ligne « pts_time: » par image choisie)."""
-    return len(re.findall(r"\bpts_time:", sortie_ffmpeg))
+def instants_coupures(sortie_ffmpeg: str) -> list[float]:
+    """Instants (s) des changements de plan dans la sortie de showinfo (un « pts_time: » par image choisie)."""
+    return [float(t) for t in re.findall(r"\bpts_time:\s*([0-9.]+)", sortie_ffmpeg)]
 
 
-def coupures_de(video: Path) -> int:
+def coupures_de(video: Path) -> list[float] | str:
     r = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-threads", "2", "-i", str(video), "-an",
          "-vf", f"scale=320:-2,select='gt(scene,{SEUIL_SCENE})',showinfo", "-f", "null", "-"],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
-    return compter_coupures(r.stderr) if r.returncode == 0 else ECHEC
+    return instants_coupures(r.stderr) if r.returncode == 0 else ECHEC
 
 
 def sonder(video: Path) -> dict:
@@ -217,7 +227,8 @@ def main() -> None:
             "angle": "plongée", "personnes": "plusieurs", "contexte": "compétition",
             "utilisable": utilisable, "raison": raison, "indice": "jeu Trampoline-AQA", "ajoute_le": aujourd_hui,
             "source": "trampoline-aqa", **(etiquette or {"aqa_id": str(n)}),
-            "coupures_plan": "" if coupures is None else "?" if coupures == ECHEC else str(coupures),
+            # Instants de tous les changements de plan, en secondes, bords compris.
+            "coupures_plan": "" if coupures is None else "?" if coupures == ECHEC else " ".join(f"{t:.1f}" for t in coupures),
         })
         print(f"[aqa] a{n:03d} {utilisable} : {raison}", flush=True)
     sans_video = sorted(set(etiquettes) - {int(v.stem) for v in videos})

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from aqa_import import ECHEC, classer, compter_coupures, ecrire_manifeste, etiquettes_depuis_lignes, technique
+from aqa_import import ECHEC, classer, instants_coupures, ecrire_manifeste, etiquettes_depuis_lignes, technique
 
 TITRES = ["ID", "Trampoline Competition ID", "Competition Stages", "Serial Number", "Name", "Gender", "Nation",
           "Difficulty", "Execution", "Flight Time", "Horizontal", "Penalties", "Score", "Rank", "Action Count", "", "ID"]
@@ -43,15 +43,15 @@ class Classer(unittest.TestCase):
         self.e = etiquettes_depuis_lignes([TITRES, ligne(1.0), ligne(2.0, 4.0)])
 
     def test_routine_complete_et_plan_stable(self):
-        self.assertEqual(classer(TECH, self.e[1], 1)[0], "oui")
+        self.assertEqual(classer(TECH, self.e[1], [1.0, 28.5])[0], "oui")
 
     def test_routine_interrompue(self):
-        u, raison = classer(TECH, self.e[2], 0)
+        u, raison = classer(TECH, self.e[2], [])
         self.assertEqual(u, "partiel")
         self.assertIn("4 actions", raison)
 
     def test_actions_ecrites_en_decimal(self):
-        self.assertEqual(classer(TECH, {**self.e[1], "nb_actions": "10.0"}, 0)[0], "oui")
+        self.assertEqual(classer(TECH, {**self.e[1], "nb_actions": "10.0"}, [])[0], "oui")
 
     def test_ffmpeg_en_echec_n_est_pas_oui(self):
         u, raison = classer(TECH, self.e[1], ECHEC)
@@ -59,12 +59,14 @@ class Classer(unittest.TestCase):
         self.assertIn("non comptés", raison)
 
     def test_trop_de_plans(self):
-        self.assertEqual(classer(TECH, self.e[1], 5)[0], "partiel")
+        u, raison = classer(TECH, self.e[1], [0.5, 12.0, 15.0])
+        self.assertEqual(u, "partiel")
+        self.assertIn("2 changement(s)", raison)
 
     def test_sans_video_ni_etiquette(self):
-        self.assertEqual(classer(None, self.e[1], 0)[0], "non")
-        self.assertEqual(classer(TECH, None, 0)[0], "non")
-        self.assertEqual(classer({**TECH, "duree_s": "4"}, self.e[1], 0)[0], "non")
+        self.assertEqual(classer(None, self.e[1], [])[0], "non")
+        self.assertEqual(classer(TECH, None, [])[0], "non")
+        self.assertEqual(classer({**TECH, "duree_s": "4"}, self.e[1], [])[0], "non")
 
 
 class Technique(unittest.TestCase):
@@ -85,8 +87,8 @@ class Technique(unittest.TestCase):
 class Divers(unittest.TestCase):
     def test_coupures(self):
         sortie = "[Parsed_showinfo_2 @ 0] n:   0 pts: 1 pts_time:12.4 \n[Parsed_showinfo_2 @ 0] n:   1 pts: 2 pts_time:20.1 \n"
-        self.assertEqual(compter_coupures(sortie), 2)
-        self.assertEqual(compter_coupures("rien"), 0)
+        self.assertEqual(instants_coupures(sortie), [12.4, 20.1])
+        self.assertEqual(instants_coupures("rien"), [])
 
     def test_manifeste_lisible_comme_videoBase(self):
         with tempfile.TemporaryDirectory() as d:
