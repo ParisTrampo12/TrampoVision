@@ -112,6 +112,18 @@ eval-consistency: node_modules ## Label-free rotation quality of jumps or a pose
 	$(call require,FILE,make eval-consistency FILE=<dataset.json | export.ndjson | pose-series.json> [BASELINE=f.json | SAVE=f.json])
 	npx vite-node scripts/consistency.ts $(FILE) $(if $(BASELINE),--baseline $(BASELINE)) $(if $(SAVE),--save $(SAVE))
 
+# The local base of real test videos lives outside the repository (videos of real people): its folder is BASE or TRAMPOVISION_BASE.
+BASE ?= $(TRAMPOVISION_BASE)
+
+base-add: node_modules ## Add the videos of BASE/a-deposer to the local base's manifest: BASE= [DRY_RUN=1]
+	$(call require,BASE,make base-add BASE=<folder of the local base> [DRY_RUN=1]  (or TRAMPOVISION_BASE))
+	npx vite-node scripts/base-add.ts --base "$(BASE)" $(if $(DRY_RUN),--dry-run)
+
+base-eval: node_modules ## Analyze clips of the local base, locally, into BASE/base/resultats/<date>/: BASE= [IDS=v001,v002] [COUNT=5] [MAX=s]
+	$(call require,BASE,make base-eval BASE=<folder of the local base> [IDS=v001,v002] [COUNT=5] [MAX=s]  (or TRAMPOVISION_BASE))
+	@test -d node_modules/playwright-core || npm i --no-save playwright-core
+	npx vite-node scripts/base-eval.ts --base "$(BASE)" $(if $(IDS),--ids $(IDS)) $(if $(COUNT),--count $(COUNT)) $(if $(MAX),--max $(MAX))
+
 eval-competition: node_modules ## Synthetic check of fast skills (doubles, triples, a pose model that fails): [ROUTINES=80] [FPS=30,25] [PLAIN=1]
 	npx vite-node scripts/competition.ts $(if $(ROUTINES),--routines $(ROUTINES)) $(if $(FPS),--fps $(FPS)) $(if $(PLAIN),--plain)
 

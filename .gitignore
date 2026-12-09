@@ -12,3 +12,12 @@ public/models
 /video-sample/
 .claude/worktrees/
 .claude/settings.local.json
+# The local base of real test videos (scripts/base-*.ts) stays outside the repository: videos of real people, often minors.
+# Should a copy land here by mistake, none of it can be committed.
+/base/
+/a-deposer/
+manifeste*.csv
+*.pose.json
+*.[mM][oO][vV]
+*.[mM][pP]4
+*.[mM]4[vV]
