@@ -113,7 +113,7 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
   $contre = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json } else { $C.champion_initial }
   # Le juge est celui de ce dépôt (main, à jour) ; seule l'appli analysée vient de l'expérience (--racine).
   $argsBanc = @('-X', 'utf8', (Join-Path $PSScriptRoot '..\reference\banc.py'), '--jeu', $C.jeu, '--sortie', $Sortie, '--moteur', $Exp.moteur, '--racine', $Arbre)
-  if ($Exp.relecture) { $argsBanc += '--relecture' }
+  $argsBanc += @('--relecture', $(if ($Exp.relecture) { 'on' } else { 'off' }))  # explicite : le défaut de l'appli peut changer
   if ($contre) { $argsBanc += @('--contre', $contre) }
   New-Item -ItemType Directory -Force $Sortie | Out-Null
   $base = MemoireUtiliseeGo
