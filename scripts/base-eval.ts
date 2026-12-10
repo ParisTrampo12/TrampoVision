@@ -19,7 +19,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseManifest, pickForEval } from '../src/eval/videoBase';
+import { FLIGHT_REREAD, rereadsFlights, type FlightRereadSetting } from '../src/analysis/flightReread';
 import { POSE_ENGINES } from '../src/pose/engines';
+import type { PoseEngineId } from '../src/pose/types';
 import { chromePath, viteCommand } from './local-browser';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,7 +33,7 @@ const flag = (name: string) => {
 const baseDir = flag('--base') ?? process.env.TRAMPOVISION_BASE;
 if (!baseDir) {
   console.error(
-    'usage: base-eval --base <folder> [--ids v001,v002] [--count n] [--max seconds] [--engine rtmpose] [--second on] [--reread on] [--out <folder>] [--port 5191]   (or TRAMPOVISION_BASE=<folder>)',
+    'usage: base-eval --base <folder> [--ids v001,v002] [--count n] [--max seconds] [--engine rtmpose] [--second on] [--reread auto|on|off] [--out <folder>] [--port 5191]   (or TRAMPOVISION_BASE=<folder>)',
   );
   process.exit(2);
 }
@@ -56,9 +58,10 @@ if (second !== 'on' && second !== 'off') {
   console.error('[base-eval] --second on|off');
   process.exit(2);
 }
-const reread = flag('--reread') ?? 'off';
-if (reread !== 'on' && reread !== 'off') {
-  console.error('[base-eval] --reread on|off');
+// The app's default (`auto`): the flights are reread with rtmpose-humanart only (src/analysis/flightReread.ts).
+const reread = flag('--reread') ?? 'auto';
+if (!(FLIGHT_REREAD as readonly string[]).includes(reread)) {
+  console.error('[base-eval] --reread auto|on|off');
   process.exit(2);
 }
 const port = flag('--port') ? Number(flag('--port')) : 5191;
@@ -98,7 +101,7 @@ const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, e
 // One folder per run, in local time and with the commit: two runs of one day (two versions of the code) stay side by side.
 const now = new Date();
 const day = now.toLocaleDateString('sv-SE'); // AAAA-MM-JJ
-const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}${engine === 'mediapipe' ? '' : `_${engine}`}${second === 'on' ? '_second' : ''}${reread === 'on' ? '_reread' : ''}`;
+const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}${engine === 'mediapipe' ? '' : `_${engine}`}${second === 'on' ? '_second' : ''}${rereadsFlights(reread as FlightRereadSetting, engine as PoseEngineId) ? '_reread' : ''}`;
 const outDir = flag('--out') ? resolve(flag('--out')!) : join(resolve(baseDir), 'base', 'resultats', run);
 mkdirSync(outDir, { recursive: true });
 const work = mkdtempSync(join(tmpdir(), 'trampovision-base-'));
