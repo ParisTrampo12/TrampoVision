@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchJumps, planCounts, planNotation, type NewClip, type OnlineJump } from './notationPlan';
+import { matchJumps, planCounts, planNotation, trustedReference, type NewClip, type OnlineJump } from './notationPlan';
 
 const clip = (videoId: string, apexS: number): NewClip => ({ videoId, apexS, file: `${videoId}-${apexS}.mp4` });
 const jump = (videoId: string, apexS: number, notes = 0): OnlineJump => ({ videoId, apexS, notes });
@@ -12,7 +12,7 @@ describe('matchJumps', () => {
 });
 
 describe('planNotation', () => {
-  const reference = new Map([['a', [{ debut_s: 0.5, fin_s: 1.5 }]]]);
+  const reference = new Map([['a', { flights: [{ debut_s: 0.5, fin_s: 1.5 }] }]]);
 
   it('never removes a rated jump, and does not add the same jump again', () => {
     const plan = planNotation([jump('a', 5, 2)], [clip('a', 5.1)], reference);
@@ -45,12 +45,26 @@ describe('planNotation', () => {
     const plan = planNotation(
       [jump('v-old', 1, 1), jump('v-old', 9)],
       [clip('v-new', 1.1), clip('v-new', 3)],
-      new Map([['v001', [{ debut_s: 2.5, fin_s: 3.5 }]]]),
+      new Map([['v001', { flights: [{ debut_s: 2.5, fin_s: 3.5 }] }]]),
       { alias },
     );
     expect(plan.skippedForRated).toHaveLength(1);
     expect(plan.add.map((c) => [c.videoId, c.apexS, c.file])).toEqual([['v-old', 3, 'v-new-3.mp4']]);
     expect(plan.remove.map((r) => [r.videoId, r.apexS])).toEqual([['v-old', 9]]);
+  });
+
+  it('does not judge a jump past the end of the reference', () => {
+    const ref = new Map([['a', { flights: [{ debut_s: 0.5, fin_s: 1.5 }], untilS: 3 }]]);
+    const plan = planNotation([jump('a', 2), jump('a', 4)], [], ref);
+    expect(plan.remove.map((r) => r.apexS)).toEqual([2]);
+    expect(plan.keep.map((k) => [k.apexS, k.why])).toEqual([[4, 'no-reference']]);
+  });
+
+  it('never adds back a jump removed earlier', () => {
+    const plan = planNotation([{ ...jump('a', 4), retire: true }], [clip('a', 4.1), clip('a', 6)], reference);
+    expect(plan.skippedForRemoved.map((c) => c.apexS)).toEqual([4.1]);
+    expect(plan.add.map((c) => c.apexS)).toEqual([6]);
+    expect(planCounts([{ ...jump('a', 4), retire: true }], plan).before.jumps).toBe(0);
   });
 
   it('counts the page before and after', () => {
@@ -62,5 +76,15 @@ describe('planNotation', () => {
       added: 1,
       removed: 1,
     });
+  });
+});
+
+describe('trustedReference', () => {
+  it('trusts a reference only when it saw the jumper and found flights', () => {
+    const vols = [{ debut_s: 1, fin_s: 2 }];
+    expect(trustedReference({ vols, sauteur_vu: 0.8 })).toEqual({ flights: vols, untilS: null });
+    expect(trustedReference({ vols, sauteur_vu: 0.8 }, 60)?.untilS).toBe(60);
+    expect(trustedReference({ vols, sauteur_vu: 0.4 })).toBeUndefined();
+    expect(trustedReference({ vols: [], sauteur_vu: 0.9 })).toBeUndefined();
   });
 });

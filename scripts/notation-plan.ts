@@ -7,14 +7,23 @@
  * RESULTS: folders searched (recursively, comma-separated) for analyses (`<id>.pose.json`, as `make base-eval` files them),
  * old and new: they give each video id its manifest id, the stable name of the video (the ids of `make base-eval` change
  * from one run to the next). REFERENCE: the RTMPose-x reference (`<id>.vols.json`), which says whether an unrated jump not
- * found again is wrong. It prints the page before and after; with WRITE=1 it keeps the full list as `clips-tous.json`,
- * leaves in `clips.json` only the clips to add (what `notation-envoi.py <folder> --envoyer` uploads) and writes
- * `retirer.json` (what `notation-envoi.py --retirer` takes). Data stays out of the repository (the default places are under
- * eval/, ignored).
+ * found again is wrong (`trustedReference`). It prints the page before and after; with WRITE=1 it puts the clips to add in
+ * `<CLIPS>/a-envoyer/` (copies and their `clips.json`: what `notation-envoi.py <CLIPS>/a-envoyer --envoyer` uploads) and
+ * writes `<CLIPS>/retirer.json` (what `notation-envoi.py --retirer` takes); `<CLIPS>/clips.json` is left as it is.
+ * It stops when a new clip has no analysis in RESULTS, or when one video has clips of two cuts: cut each run into its own
+ * folder. Data stays out of the repository (the default places are under eval/, ignored).
  */
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { planCounts, planNotation, type Flight, type NewClip, type OnlineJump } from '../src/eval/notationPlan';
+import {
+  planCounts,
+  planNotation,
+  trustedReference,
+  type Flight,
+  type NewClip,
+  type OnlineJump,
+  type ReferenceVideo,
+} from '../src/eval/notationPlan';
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -64,18 +73,38 @@ for (const dir of results.split(',')) {
 const alias = (videoId: string) => manifestId.get(videoId) ?? videoId;
 
 const online = (JSON.parse(readFileSync(onlinePath, 'utf8')) as { clips: OnlineJump[] }).clips;
-const allPath = join(clipsDir, 'clips-tous.json');
-const listPath = join(clipsDir, 'clips.json');
-const fresh = (JSON.parse(readFileSync(existsSync(allPath) ? allPath : listPath, 'utf8')) as { clips: NewClip[] })
-  .clips;
+const fresh = (JSON.parse(readFileSync(join(clipsDir, 'clips.json'), 'utf8')) as { clips: NewClip[] }).clips;
 
-const reference = new Map<string, Flight[]>();
+// Every new clip must be known by its manifest id, and one video must come from one cut only.
+const noAnalysis = [...new Set(fresh.map((n) => n.videoId).filter((v) => !manifestId.has(v)))];
+if (noAnalysis.length) {
+  console.error(`No analysis in RESULTS for the new clips of ${noAnalysis.join(', ')}: add the folder of their run.`);
+  process.exit(1);
+}
+const cuts = new Map<string, Set<string>>();
+for (const n of fresh) cuts.set(alias(n.videoId), (cuts.get(alias(n.videoId)) ?? new Set()).add(n.videoId));
+const mixed = [...cuts].filter(([, ids]) => ids.size > 1).map(([id]) => id);
+if (mixed.length) {
+  console.error(`Clips of two cuts for ${mixed.join(', ')} in ${clipsDir}: cut each run into its own folder.`);
+  process.exit(1);
+}
+
+const reference = new Map<string, ReferenceVideo>();
 if (referenceDir) {
+  let untrusted = 0;
   for (const name of readdirSync(referenceDir)) {
     if (!name.endsWith('.vols.json')) continue;
-    const { vols } = JSON.parse(readFileSync(join(referenceDir, name), 'utf8')) as { vols: Flight[] };
-    reference.set(name.replace(/\.vols\.json$/, ''), vols);
+    const id = name.replace(/\.vols\.json$/, '');
+    const vols = JSON.parse(readFileSync(join(referenceDir, name), 'utf8')) as { vols?: Flight[]; sauteur_vu?: number };
+    const refPath = join(referenceDir, `${id}.reference.json`);
+    const maxS = existsSync(refPath)
+      ? (JSON.parse(readFileSync(refPath, 'utf8')) as { max_s?: number | null }).max_s
+      : null;
+    const ref = trustedReference(vols, maxS);
+    if (ref) reference.set(id, ref);
+    else untrusted++;
   }
+  if (untrusted) console.warn(`${untrusted} reference(s) not trusted (no flight, or jumper seen under half the time).`);
 }
 
 const unknown = [...new Set(online.map((o) => o.videoId).filter((v) => !manifestId.has(v)))];
@@ -88,15 +117,22 @@ const why = Object.fromEntries(
     plan.keep.filter((k) => k.why === w).length,
   ]),
 );
-console.log(JSON.stringify({ ...counts, kept: why, skippedForRated: plan.skippedForRated.length }, null, 2));
+const summary = {
+  ...counts,
+  kept: why,
+  skippedForRated: plan.skippedForRated.length,
+  skippedForRemoved: plan.skippedForRemoved.length,
+  videosAdded: [...new Set(plan.add.map((c) => alias(c.videoId)))].sort(),
+};
+console.log(JSON.stringify(summary, null, 2));
 if (write) {
-  if (!existsSync(allPath)) writeFileSync(allPath, JSON.stringify({ clips: fresh }, null, 2) + '\n');
-  writeFileSync(listPath, JSON.stringify({ clips: plan.add }, null, 2) + '\n');
+  const sendDir = join(clipsDir, 'a-envoyer');
+  mkdirSync(sendDir, { recursive: true });
+  for (const c of plan.add) copyFileSync(join(clipsDir, c.file), join(sendDir, c.file));
+  writeFileSync(join(sendDir, 'clips.json'), JSON.stringify({ clips: plan.add }, null, 2) + '\n');
   writeFileSync(
     join(clipsDir, 'retirer.json'),
     JSON.stringify({ retirer: plan.remove.map(({ videoId, apexS }) => ({ videoId, apexS })) }, null, 2) + '\n',
   );
-  console.log(
-    `Written: ${listPath} (${plan.add.length} to add), retirer.json (${plan.remove.length}), clips-tous.json.`,
-  );
+  console.log(`Written: ${sendDir} (${plan.add.length} clip(s) to add), retirer.json (${plan.remove.length}).`);
 } else console.log('Nothing written (WRITE=1 to write).');
