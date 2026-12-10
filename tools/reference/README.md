@@ -115,7 +115,8 @@ make banc JEU=<jeu.json> OUT=<dossier>     # rejuge les analyses déjà dans <do
 
 `ENGINE` lance d'abord l'appli (`make base-eval`, un clip à la fois, résultats dans `<dossier>/<partie>/`), puis `banc.py`
 écrit `score.json` et `score.md` (score, composantes par partie, détail par vidéo, secondes de calcul par seconde de vidéo).
-`REREAD=on` ou `off` force ou coupe la relecture des vols (ci-dessous) ; sans, le défaut de l'appli. `CONTRE` ajoute l'écart avec un passage précédent.
+`REREAD=on` ou `off` force ou coupe la relecture des vols (ci-dessous) ; sans, le défaut de l'appli. Sans `ENGINE` (analyses rejugées),
+`score.json` porte `"relecture": null` : le banc ne sait pas comment elles ont été faites. `CONTRE` ajoute l'écart avec un passage précédent.
 
 **Le jeu** est un fichier JSON **hors du dépôt** (les ids et les chemins des bases sont des données internes). Par partie
 (base du club, base Trampoline-AQA…) : `nom`, `base` (le dossier qui contient `base/manifeste.csv`), `reference` (le dossier

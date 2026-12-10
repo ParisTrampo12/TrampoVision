@@ -251,10 +251,15 @@ def lire_temps(dossier: Path) -> tuple[float, float]:
     return sum(float(l["analyse_s"]) for l in lignes), sum(float(l["video_s"]) for l in lignes)
 
 
-def relit_les_vols(moteur: str | None, relecture: str | None) -> bool:
-    """Si l'appli relit les vols : forcé par --relecture, sinon son défaut (rereadsFlights, src/analysis/flightReread.ts)."""
+def relit_les_vols(moteur: str | None, relecture: str | None) -> bool | None:
+    """Si l'appli relit les vols : forcé par --relecture, sinon son défaut (rereadsFlights, src/analysis/flightReread.ts).
+
+    Sans --moteur ni --relecture (analyses déjà faites, rejugées), on ne sait pas : None, et non False.
+    """
     if relecture:
         return relecture == "on"
+    if not moteur:
+        return None
     return moteur == "rtmpose-humanart"
 
 

@@ -195,7 +195,8 @@ class RelectureParDefaut(unittest.TestCase):
         # Même règle que rereadsFlights (src/analysis/flightReread.ts) : relecture par défaut avec rtmpose-humanart seulement.
         self.assertTrue(relit_les_vols("rtmpose-humanart", None))
         self.assertFalse(relit_les_vols("mediapipe", None))
-        self.assertFalse(relit_les_vols(None, None))
+        # Analyses rejugées sans --moteur : on ne sait pas comment elles ont été faites.
+        self.assertIsNone(relit_les_vols(None, None))
 
     def test_forcee_ou_coupee(self):
         self.assertFalse(relit_les_vols("rtmpose-humanart", "off"))
