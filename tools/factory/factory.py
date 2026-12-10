@@ -12,7 +12,8 @@ porte un bloc de réglages :
 `branche` est la branche du dépôt qui porte le code à essayer (`main` si absente) ; `moteur` et `relecture` sont ceux de
 `make banc` (rtmpose-humanart et oui si absents). L'expérience est prête quand la branche existe sur GitHub. La nuit,
 tools/factory/nuit.ps1 la passe au banc (tools/reference/banc.py) contre le dernier retenu, puis ce script décide et écrit
-une ligne de score dans l'issue. La factory ne fusionne rien : l'issue passe en `statut:à-valider`.
+une ligne de score dans l'issue : l'écart avec le dernier retenu (qui décide) et avec la version en prod (config `prod`, le
+progrès réel). La factory ne fusionne rien : l'issue passe en `statut:à-valider`.
 
     python factory.py file --config <config.json>                 la prochaine expérience prête (JSON), ou rien
     python factory.py debut --config <config.json> --issue N        l'issue passe en statut:en-cours
@@ -102,16 +103,58 @@ def decider(nouveau: dict, contre: dict | None, gain_min: float = GAIN_MIN, recu
     return {"retenue": not reculs and ecart >= gain_min - 1e-9, "ecart": ecart, "reculs": reculs, "raison": raison}
 
 
+def contre_prod(nouveau: dict, prod: dict | None) -> dict | None:
+    """L'écart avec la version en prod (décision du 10/12, #13 : le moteur par défaut de l'appli, mediapipe), mesurée sur le même
+    jeu : le progrès réel, à côté de l'écart avec le dernier retenu qui, lui, décide. Sans mesure de la prod, None ; sur un autre
+    jeu, pas d'écart (deux juges différents)."""
+    if not isinstance(prod, dict) or not isinstance(prod.get("score"), (int, float)):
+        return None
+    comparable = prod.get("jeu") == nouveau.get("jeu")
+    return {
+        "score": prod["score"],
+        "composantes": prod.get("composantes") or {},
+        "ecart": round(nouveau["score"] - prod["score"], 1) if comparable else None,
+        "jeu": prod.get("jeu"),
+    }
+
+
+def resume(resultat: dict) -> str:
+    """Une ligne pour le compte rendu de la nuit : le score, contre le dernier retenu (le verdict) et contre la prod (le progrès réel)."""
+    if resultat.get("echec"):
+        return f"échec : {resultat['echec']}"
+    if resultat.get("hors_experience"):
+        return f"repasse la nuit suivante : {resultat['hors_experience']}"
+    s, c, d, p = resultat["score"], resultat.get("contre"), resultat["decision"], resultat.get("prod")
+    texte = f"{s['score']}/100"
+    texte += f", {d['ecart']:+.1f} contre le dernier retenu ({c['score']})" if c else ""
+    texte += f" : {'retenue' if d['retenue'] else 'non retenue'} ({d['raison']})"
+    if p:
+        texte += f" ; {p['ecart']:+.1f} contre la prod ({p['score']})" if p["ecart"] is not None else f" ; prod mesurée sur un autre jeu ({p['jeu']})"
+    return texte
+
+
 def ligne_score(resultat: dict) -> str:
     """Le commentaire du matin dans l'issue : score, écart, composantes, verdict. Rien que des agrégats : ni id de vidéo, ni
     chemin, ni nom (le fork est public)."""
-    s, c, d = resultat["score"], resultat.get("contre"), resultat["decision"]
+    s, c, d, p = resultat["score"], resultat.get("contre"), resultat["decision"], resultat.get("prod")
     verdict = "**retenue**" if d["retenue"] else "non retenue"
     texte = [
         f"**Factory, nuit du {resultat['nuit']}** : score **{s['score']}/100**"
         + (f" contre {c['score']} (dernier retenu{', #' + str(c['issue']) if c.get('issue') else ''}), écart {d['ecart']:+.1f}" if c else "")
         + f" : {verdict} ({d['raison']}).",
         "",
+    ]
+    if p:
+        texte += [
+            (
+                f"Contre la version en prod (mediapipe, {p['score']}/100 sur le même jeu) : **{p['ecart']:+.1f}**, le progrès réel ;"
+                " le verdict, lui, se prend contre le dernier retenu (+2 points au moins, pour ne pas reculer)."
+            )
+            if p["ecart"] is not None
+            else f"Version en prod mesurée sur un autre jeu ({p['jeu']}) : pas d'écart."
+        ]
+        texte += [""]
+    texte += [
         f"Commit `{resultat['commit'][:7]}`, moteur {resultat['moteur']}" + (" + relecture des vols" if resultat["relecture"] else "")
         + f", {s['analysees']}/{s['videos']} vidéos analysées"
         + (f", {s['calcul_par_s_video']} s de calcul par s de vidéo" if s.get("calcul_par_s_video") else "")
@@ -119,13 +162,17 @@ def ligne_score(resultat: dict) -> str:
         + (f", mémoire {resultat['memoire_go']} Go au plus" if resultat.get("memoire_go") else "")
         + ".",
         "",
-        "| composante | mesure | dernier retenu |",
-        "|---|---|---|",
+        "| composante | mesure | dernier retenu |" + (" prod |" if p else ""),
+        "|---|---|---|" + ("---|" if p else ""),
     ]
     avant = (c or {}).get("composantes") or {}
+    enprod = (p or {}).get("composantes") or {}
     for cle in dict.fromkeys([*s["composantes"], *avant]):
         apres = s["composantes"].get(cle)
-        texte.append(f"| {cle} | {'' if apres is None else f'{apres:.3f}'} | {'' if cle not in avant else f'{avant[cle]:.3f}'} |")
+        ligne = f"| {cle} | {'' if apres is None else f'{apres:.3f}'} | {'' if cle not in avant else f'{avant[cle]:.3f}'} |"
+        if p:
+            ligne += f" {'' if cle not in enprod else f'{enprod[cle]:.3f}'} |"
+        texte.append(ligne)
     if resultat.get("hors_lignee"):
         texte += ["", "Attention : ce commit ne contient pas le dernier retenu ; l'écart mêle les deux changements."]
     texte += ["", "La factory ne fusionne rien : à valider (`statut:à-valider`). Détail par vidéo hors du dépôt."]
@@ -270,7 +317,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
             gh("issue", "edit", str(a.issue), "-R", config["depot"], "--remove-label", LABEL_EN_COURS)
         except RuntimeError as e:
             print(f"[factory] issue {a.issue} : {e}", file=sys.stderr, flush=True)
-        print(json.dumps({"issue": a.issue, "hors_experience": hors}, ensure_ascii=False))
+        print(json.dumps({"issue": a.issue, "hors_experience": hors, "resume": resume(resultat)}, ensure_ascii=False))
         return
     if not score_json.exists():
         resultat["echec"] = f"{getattr(a, 'cause', None) or 'pas de score'}, deux nuits de suite (voir le journal de la nuit)"
@@ -281,6 +328,14 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
             {"score": contre["score"], "composantes": contre["composantes"], "issue": champ.get("issue")} if contre else None
         )
         resultat["decision"] = decider(score, contre)
+        # La version en prod (config « prod ») : un repère affiché, jamais un critère de décision.
+        try:
+            prod = lire_json(Path(config["prod"]), None) if config.get("prod") else None
+        except (OSError, ValueError) as e:
+            # Un repère illisible ne coûte pas la nuit : la ligne de score part sans lui.
+            print(f"[factory] prod illisible : {e}", file=sys.stderr, flush=True)
+            prod = None
+        resultat["prod"] = contre_prod(score, prod)
         resultat["hors_lignee"] = bool(champ and champ.get("commit") and not a.contient_champion)
         if resultat["decision"]["retenue"]:
             ecrire_json(donnees / "champion.json", {"score_json": str(score_json), "commit": a.commit, "issue": a.issue})
@@ -291,7 +346,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     a_rapporter = lire_json(donnees / "a-rapporter.json", [])
     a_rapporter.append(str(a.sortie / "resultat.json"))
     ecrire_json(donnees / "a-rapporter.json", a_rapporter)
-    print(json.dumps({k: resultat.get(k) for k in ("issue", "decision", "echec")}, ensure_ascii=False))
+    print(json.dumps({**{k: resultat.get(k) for k in ("issue", "decision", "echec")}, "resume": resume(resultat)}, ensure_ascii=False))
 
 
 def cmd_rapport(config: dict) -> None:

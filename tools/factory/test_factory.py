@@ -125,6 +125,26 @@ class LigneScore(unittest.TestCase):
     def test_avertit_hors_lignee(self):
         self.assertIn("ne contient pas le dernier retenu", factory.ligne_score(self.resultat(hors_lignee=True)))
 
+    def test_contre_la_prod(self):
+        prod = factory.contre_prod(score(57.1), {**score(29.2), "jeu": None})
+        texte = factory.ligne_score(self.resultat(prod=prod))
+        self.assertIn("**+27.9**", texte)
+        self.assertIn("| composante | mesure | dernier retenu | prod |", texte)
+        self.assertIn("| tours | 0.450 | 0.450 | 0.450 |", texte)
+        self.assertIn("+27.9 contre la prod (29.2)", factory.resume(self.resultat(prod=prod)))
+        self.assertIn("+2.0 contre le dernier retenu (55.1)", factory.resume(self.resultat(prod=prod)))
+
+    def test_prod_sur_un_autre_jeu_sans_ecart(self):
+        prod = factory.contre_prod({**score(57.1), "jeu": "b"}, {**score(29.2), "jeu": "a"})
+        self.assertIsNone(prod["ecart"])
+        self.assertIn("autre jeu", factory.ligne_score(self.resultat(prod=prod)))
+        self.assertIn("autre jeu", factory.resume(self.resultat(prod=prod)))
+
+    def test_sans_prod_rien_ne_change(self):
+        self.assertIsNone(factory.contre_prod(score(57.1), None))
+        texte = factory.ligne_score(self.resultat(prod=None))
+        self.assertNotIn("prod", texte)
+
     def test_rien_de_prive(self):
         # Le fork est public : ni chemin, ni id de vidéo dans le commentaire.
         texte = factory.ligne_score(self.resultat(sortie="C:\\donnees\\nuit"))
@@ -175,6 +195,27 @@ class Etat(unittest.TestCase):
         self.assertFalse(r["decision"]["retenue"])
         self.assertTrue(r["hors_lignee"])
         self.assertEqual(factory.champion(self.config)["issue"], 14)
+
+    def test_prod_affichee_jamais_decisive(self):
+        prod = self.dossier / "prod.json"
+        prod.write_text(json.dumps(score(29.2)), encoding="utf-8")
+        self.config["prod"] = str(prod)
+        sortie = self.fin(56.0, 14, "fff")
+        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertEqual(r["prod"]["ecart"], 26.8)
+        # +26,8 sur la prod mais +0,9 sur le dernier retenu : non retenue.
+        self.assertFalse(r["decision"]["retenue"])
+
+    def test_prod_illisible_ne_bloque_pas(self):
+        for contenu in ("pas du json", json.dumps({"autre": 1})):
+            with self.subTest(contenu=contenu):
+                prod = self.dossier / "prod.json"
+                prod.write_text(contenu, encoding="utf-8")
+                self.config["prod"] = str(prod)
+                with mock.patch("sys.stderr"):
+                    sortie = self.fin(56.0, 14, f"g{len(contenu)}")
+                r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+                self.assertIsNone(r["prod"])
 
     def test_sans_score_repasse_une_fois_puis_echec(self):
         sortie = self.fin(0, 14, "ccc", ecrire=False)

@@ -40,9 +40,12 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
    recule de plus de 0,05. Une expérience retenue devient le dernier retenu, contre lequel les suivantes sont jugées.
 8. Recommence tant qu'une autre expérience tient avant 7 h (une passe humanart prend environ 2 h : deux par nuit au plus).
 9. `factory.py rapport` écrit dans chaque issue la ligne de score (score, écart, composantes, verdict, durée, mémoire ; jamais
-   d'id de vidéo ni de chemin : le fork est public) et la passe en `statut:à-valider`. Un commentaire qui échoue (réseau) est
+   d'id de vidéo ni de chemin : le fork est public) et la passe en `statut:à-valider`. Deux écarts y figurent : contre le
+   **dernier retenu**, qui décide (règle des 2 points, pour ne pas reculer), et contre la **version en prod** (`prod` de la
+   configuration), qui donne le progrès réel sans jamais décider. Un commentaire qui échoue (réseau) est
    repris la nuit suivante.
-10. Écrit le compte rendu de la nuit, `nuit-<date>.md` (passées au banc, en attente et pourquoi), hors du dépôt.
+10. Écrit le compte rendu de la nuit, `nuit-<date>.md` (passées au banc avec leurs deux écarts, en attente et pourquoi), hors du
+    dépôt.
 
 Un banc sans score (poste occupé ou mal monté, banc arrêté à 7 h 30, code en échec) repasse la nuit suivante ; à la deuxième
 fois sur le même commit, il est rapporté comme échec et n'est plus relancé. Un nouveau commit sur la branche (ou retirer
@@ -60,11 +63,16 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
   "jeu": "<le jeu figé daté du banc, .json>",
   "python": "<python du venv de tools/reference/requirements.txt>",
   "champion_initial": "<score.json du dernier passage retenu avant la factory>",
+  "prod": "<score.json de la version en prod sur le même jeu, facultatif>",
   "fin": "07:00",
   "duree_min": 150,
   "charge_max": 40
 }
 ```
+
+`prod` : le point de départ de la factory (décision du 10/12, #13) : la version en prod, moteur par défaut de l'appli
+(`mediapipe`, sans relecture), mesurée sur le jeu de la factory. Sur le jeu `banc-2026-12-10-sauteurs` : **29,2/100**. Sur un
+autre jeu, l'écart n'est pas affiché.
 
 Facultatifs : `arbre` (l'arbre de travail des expériences, par défaut `.claude/worktrees/experience` du clone) et
 `motif_occupe` (l'expression des processus qui comptent comme calcul lourd).
@@ -83,7 +91,8 @@ créer un fichier `arret` dans le dossier des données ; le supprimer pour repre
 
 **Changer de jeu** (un jeu corrigé est un nouveau jeu daté, règle du banc) : mettre le nouveau jeu dans `jeu`, rejuger sur lui
 les analyses du dernier retenu (`make banc JEU=<nouveau jeu> OUT=<copie des analyses>`), mettre ce `score.json` dans
-`champion_initial` et retirer `champion.json`. Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
+`champion_initial` et retirer `champion.json` ; de même pour la prod (`make banc JEU=<nouveau jeu> OUT=<copie des analyses
+mediapipe>`, dans `prod`). Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
 retenue (« pas comparable ») : deux juges différents, l'écart ne dirait rien du code.
 
 Fichiers d'état (dans `donnees`) : `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),

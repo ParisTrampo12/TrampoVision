@@ -203,7 +203,9 @@ while ($true) {
     New-Item -ItemType Directory -Force (Join-Path $C.copie $nom) | Out-Null
     Copy-Item (Join-Path $sortie '*') (Join-Path $C.copie $nom) -Include score.md, score.json, resultat.json -ErrorAction SilentlyContinue
   }
-  $passees += "- #$($suivante.issue) $($suivante.titre) : $decision"
+  # Le résumé de factory.py fin : contre le dernier retenu (le verdict) et contre la prod (le progrès réel).
+  $resume = try { ([string]($decision | Select-Object -Last 1) | ConvertFrom-Json).resume } catch { $null }
+  $passees += "- #$($suivante.issue) $($suivante.titre) : $($resume ?? $decision)"
   # Un banc sans score (poste, créneau, code) : la suite attend la nuit suivante.
   if (-not (Test-Path (Join-Path $sortie 'score.json'))) { break }
 }
