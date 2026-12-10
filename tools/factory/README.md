@@ -29,7 +29,8 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
 
 1. Met à jour les outils de la factory (`git pull` du clone réservé, sur `main`).
 2. Prend la première expérience prête (par numéro d'issue) qui n'est pas déjà passée au banc sur le même commit.
-3. La lance seulement si elle peut finir avant 7 h (durée prévue : la plus longue mesurée, 150 min au moins).
+3. La lance seulement si elle peut finir avant 7 h (durée prévue : médiane des cinq derniers bancs réussis, 150 min au
+   moins).
 4. Attend qu'aucun calcul lourd ne tourne : pas de processus connu (`reference.py`, `base-eval`, `sports2d`, photo-cull…) et
    un processeur sous 40 % (la factory photo tourne dans WSL : seule la charge la voit), deux fois à 2 min d'écart.
 5. Met le commit de l'expérience dans l'arbre de travail de la factory (`npm ci` si `package-lock.json` a changé) et lance le
@@ -43,8 +44,9 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
    repris la nuit suivante.
 10. Écrit le compte rendu de la nuit, `nuit-<date>.md` (passées au banc, en attente et pourquoi), hors du dépôt.
 
-Un banc en échec est rapporté comme tel et n'est pas relancé sur le même commit ; un nouveau commit sur la branche (ou
-retirer `statut:à-valider`) le remet en file. Le banc est arrêté s'il dépasse 7 h 30.
+Un banc sans score (poste occupé ou mal monté, banc arrêté à 7 h 30, code en échec) repasse la nuit suivante ; à la deuxième
+fois sur le même commit, il est rapporté comme échec et n'est plus relancé. Un nouveau commit sur la branche (ou retirer
+`statut:à-valider`) remet l'expérience en file. Sans le score du dernier retenu, rien ne se lance.
 
 ## Installer (serveur)
 
@@ -80,6 +82,7 @@ connecté avec un compte qui peut commenter et étiqueter les issues du dépôt.
 créer un fichier `arret` dans le dossier des données ; le supprimer pour reprendre. Journal : `nuit.log` du même dossier.
 
 Fichiers d'état (dans `donnees`) : `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
-`a-rapporter.json` (lignes pas encore écrites), `duree.json` (la plus longue durée mesurée).
+`essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees.json` (durées des
+bancs réussis).
 
 Tests : `make factory-test` (bibliothèque standard seule, en intégration continue).

@@ -226,9 +226,9 @@ def cmd_debut(config: dict, issue: int) -> None:
 
 def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     """Décide, met à jour le dernier retenu et range le résultat pour le rapport du matin. Un banc sans score.json (échec du
-    code) est rangé aussi : le rapport le dit, et l'expérience n'est pas relancée sur le même commit. Une cause qui ne tient
-    pas à l'expérience (`--hors-experience` : créneau dépassé, banc non lancé, dernier retenu illisible) n'est ni rapportée
-    ni retenue contre elle : l'expérience repasse une autre nuit."""
+    code ou du poste) repasse une fois la nuit suivante ; à la deuxième sur le même commit, il est rangé comme échec : le rapport
+    le dit, et l'expérience n'est pas relancée sur ce commit. Jusque-là (et quand le dernier retenu est illisible), rien n'est
+    rapporté ni retenu contre elle."""
     donnees = config["donnees"]
     score_json = a.sortie / "score.json"
     champ = champion(config)
@@ -237,6 +237,18 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     if champ and contre is None and not hors:
         # Sans le dernier retenu, la mesure serait retenue d'office (« première mesure ») : jamais.
         hors = f"dernier retenu illisible ({Path(champ['score_json']).name})"
+    elif not score_json.exists():
+        # Un banc sans score peut venir du poste (base absente, port pris, créneau dépassé) autant que du code : la première
+        # fois, l'expérience repasse la nuit suivante ; la deuxième sur le même commit, c'est un échec rapporté.
+        essais = lire_json(donnees / "essais.json", {})
+        cle = f"{a.issue}@{a.commit}"
+        essais[cle] = essais.get(cle, 0) + 1
+        ecrire_json(donnees / "essais.json", essais)
+        if essais[cle] < 2:
+            hors = hors or "le banc n'a pas écrit de score"
+        else:
+            hors = None
+            a.cause = a.hors_experience or "le banc n'a pas écrit de score"
     resultat = {
         "issue": a.issue,
         "commit": a.commit,
@@ -257,7 +269,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         print(json.dumps({"issue": a.issue, "hors_experience": hors}, ensure_ascii=False))
         return
     if not score_json.exists():
-        resultat["echec"] = "le banc n'a pas écrit de score (voir le journal de la nuit)"
+        resultat["echec"] = f"{getattr(a, 'cause', None) or 'pas de score'}, deux nuits de suite (voir le journal de la nuit)"
     else:
         score = json.loads(score_json.read_text(encoding="utf-8"))
         resultat["score"] = {k: score[k] for k in ("score", "composantes", "videos", "analysees", "calcul_par_s_video")}

@@ -169,10 +169,16 @@ class Etat(unittest.TestCase):
         self.assertTrue(r["hors_lignee"])
         self.assertEqual(factory.champion(self.config)["issue"], 14)
 
-    def test_echec_range_sans_score(self):
+    def test_sans_score_repasse_une_fois_puis_echec(self):
         sortie = self.fin(0, 14, "ccc", ecrire=False)
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-        self.assertIn("echec", r)
+        self.assertIn("hors_experience", r)
+        self.assertFalse((self.config["donnees"] / "faits.json").exists())
+        (sortie / "resultat.json").unlink()
+        sortie.rename(sortie.with_name("banc-14-ccc-1"))
+        sortie = self.fin(0, 14, "ccc", ecrire=False)
+        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertIn("deux nuits", r["echec"])
         faits = json.loads((self.config["donnees"] / "faits.json").read_text(encoding="utf-8"))
         self.assertIn("14@ccc", faits)
 

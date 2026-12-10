@@ -71,12 +71,16 @@ function MemoireUtiliseeGo {
   $os = Get-CimInstance Win32_OperatingSystem
   ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB
 }
+function Durees {
+  $f = Join-Path $Donnees 'durees.json'
+  if (Test-Path $f) { @((Get-Content $f -Raw | ConvertFrom-Json)) } else { @() }
+}
 function Duree {
-  # La durée prévue d'une expérience : la plus longue mesurée, au moins celle de la configuration.
-  $mesure = 0
-  $f = Join-Path $Donnees 'duree.json'
-  if (Test-Path $f) { $mesure = [int](Get-Content $f -Raw | ConvertFrom-Json).minutes }
-  [math]::Max([int]($C.duree_min ?? 150), $mesure)
+  # La durée prévue d'une expérience : la médiane des cinq derniers bancs réussis, au moins celle de la configuration.
+  # Un banc coupé n'y entre pas : il ne doit pas fermer la porte aux nuits suivantes.
+  $d = @(Durees | Select-Object -Last 5 | Sort-Object)
+  $mediane = if ($d.Count) { [int]$d[[int][math]::Floor(($d.Count - 1) / 2)] } else { 0 }
+  [math]::Max([int]($C.duree_min ?? 150), $mediane)
 }
 function PreparerArbre([string]$Commit) {
   $arbre = $Arbre
@@ -190,17 +194,16 @@ while ($true) {
   if ($horsExp) { $finArgs += @('--hors-experience', $horsExp) }
   try { $decision = Factory fin @finArgs } catch { Note "#$($suivante.issue) : décision impossible ($_)"; break }
   Note "#$($suivante.issue) finie en $minutes min, mémoire +$memoire Go : $decision"
-  # Une durée mesurée, ou celle d'un banc coupé : la prévision ne retente pas une expérience qui ne tient pas dans la nuit.
-  if ((Test-Path (Join-Path $sortie 'score.json')) -or $horsExp -like 'banc arrêté*') {
-    @{ minutes = [math]::Max($minutes, (Duree)) } | ConvertTo-Json | Set-Content (Join-Path $Donnees 'duree.json')
+  if (Test-Path (Join-Path $sortie 'score.json')) {
+    ConvertTo-Json -InputObject @(@(Durees) + $minutes | Select-Object -Last 20) | Set-Content (Join-Path $Donnees 'durees.json')
   }
   if ($C.copie) {
     New-Item -ItemType Directory -Force (Join-Path $C.copie $nom) | Out-Null
     Copy-Item (Join-Path $sortie '*') (Join-Path $C.copie $nom) -Include score.md, score.json, resultat.json -ErrorAction SilentlyContinue
   }
   $passees += "- #$($suivante.issue) $($suivante.titre) : $decision"
-  # Une cause hors de l'expérience (créneau, poste) ne se règle pas dans la nuit : la suite attend la nuit suivante.
-  if ($horsExp) { break }
+  # Un banc sans score (poste, créneau, code) : la suite attend la nuit suivante.
+  if (-not (Test-Path (Join-Path $sortie 'score.json'))) { break }
 }
 try { Factory rapport | Out-Null } catch { Note "rapport en retard (repris la nuit suivante) : $_" }
 
