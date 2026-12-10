@@ -263,8 +263,9 @@ def relit_les_vols(moteur: str | None, relecture: str | None) -> bool | None:
     return moteur == "rtmpose-humanart"
 
 
-def analyser(partie: dict, dossier: Path, moteur: str, relecture: str | None, port: int) -> None:
-    """Lance make base-eval (scripts/base-eval.ts) sur les ids de la partie, résultats dans `dossier`."""
+def analyser(partie: dict, dossier: Path, moteur: str, relecture: str | None, port: int, racine: Path = RACINE) -> None:
+    """Lance make base-eval (scripts/base-eval.ts de `racine`, ce dépôt par défaut) sur les ids de la partie, résultats dans
+    `dossier`."""
     npx = shutil.which("npx") or shutil.which("npx.cmd")
     if not npx:
         sys.exit("npx introuvable (Node.js)")
@@ -280,7 +281,7 @@ def analyser(partie: dict, dossier: Path, moteur: str, relecture: str | None, po
     (dossier / "temps.csv").unlink(missing_ok=True)
     print(f"[banc] {partie['nom']} : analyse de {len(partie['ids'])} vidéo(s) par l'appli ({moteur})", flush=True)
     # Un clip en échec ne fait pas échouer le banc (il est compté sans analyse) ; une analyse qui n'a rien produit, si.
-    fin = subprocess.run(commande, cwd=RACINE, check=False)
+    fin = subprocess.run(commande, cwd=racine, check=False)
     if not (dossier / "temps.csv").exists():
         sys.exit(f"[banc] {partie['nom']} : make base-eval a échoué (code {fin.returncode}) sans rien analyser")
 
@@ -382,13 +383,19 @@ def main() -> None:
     p.add_argument("--contre", type=Path, help="score.json d'un passage précédent, pour l'écart")
     p.add_argument("--regle", default="rotation", choices=("rotation", "hauteur"), help="règle de la première figure (compteur.py)")
     p.add_argument("--port", type=int, default=5192)
+    p.add_argument(
+        "--racine",
+        type=Path,
+        default=RACINE,
+        help="avec --moteur : le dépôt dont l'appli est analysée (la factory : le code de l'expérience, jugé par ce banc-ci)",
+    )
     a = p.parse_args()
     jeu = lire_jeu(a.jeu)
     a.sortie = a.sortie.resolve()
     a.sortie.mkdir(parents=True, exist_ok=True)
     if a.moteur:
         for partie in jeu["parties"]:
-            analyser(partie, a.sortie / partie["nom"], a.moteur, a.relecture, a.port)
+            analyser(partie, a.sortie / partie["nom"], a.moteur, a.relecture, a.port, a.racine.resolve())
     resultat = juger(jeu, a.sortie, a.regle)
     resultat["moteur"] = a.moteur or ""
     resultat["relecture"] = relit_les_vols(a.moteur, a.relecture)

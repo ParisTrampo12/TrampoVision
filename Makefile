@@ -140,6 +140,13 @@ banc: ## One score of an app engine on a frozen set of videos (tools/reference/b
 reference-test: ## Unit tests of the reference analysis (needs numpy)
 	$(PYTHON) -m unittest discover -s tools/reference
 
+factory-test: ## Unit tests of the nightly experiment factory (tools/factory, stdlib only)
+	$(PYTHON) -m unittest discover -s tools/factory
+
+factory-night: ## One night of the experiment factory, by hand (tools/factory/README.md): CONFIG= [ESSAI=1]
+	$(call require,CONFIG,make factory-night CONFIG=<factory config .json outside the repo> [ESSAI=1]  (see tools/factory/README.md))
+	pwsh -NoProfile -File tools/factory/nuit.ps1 -Config "$(CONFIG)" $(if $(ESSAI),-Essai)
+
 eval-competition: node_modules ## Synthetic check of fast skills (doubles, triples, a pose model that fails): [ROUTINES=80] [FPS=30,25] [PLAIN=1]
 	npx vite-node scripts/competition.ts $(if $(ROUTINES),--routines $(ROUTINES)) $(if $(FPS),--fps $(FPS)) $(if $(PLAIN),--plain)
 
