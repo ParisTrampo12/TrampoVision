@@ -1,6 +1,10 @@
 """Tests de la factory : bloc de réglages, règle de décision, file, ligne de score, état hors du dépôt (stdlib seule)."""
 
 import json
+import os
+import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import factory  # noqa: E402
+import suivi  # noqa: E402
 
 BASE = {"suivi": 0.70, "pas_autre": 0.88, "vols": 0.76, "tours": 0.45, "figures": 0.27, "temps_vol": 0.17}
 
@@ -152,9 +157,15 @@ class LigneScore(unittest.TestCase):
         self.assertNotRegex(texte, r"\b[va]\d{3}\b")
 
 
+def effacer(dossier: Path) -> None:
+    # Les objets git sont en lecture seule sous Windows.
+    shutil.rmtree(dossier, onerror=lambda f, p, _: (os.chmod(p, stat.S_IWRITE), f(p)))
+
+
 class Etat(unittest.TestCase):
     def setUp(self):
         self.dossier = Path(tempfile.mkdtemp())
+        self.addCleanup(effacer, self.dossier)
         initial = self.dossier / "initial.json"
         initial.write_text(json.dumps(score(55.1)), encoding="utf-8")
         cfg = self.dossier / "config.json"
@@ -163,13 +174,14 @@ class Etat(unittest.TestCase):
         )
         self.config = factory.lire_config(cfg)
 
-    def fin(self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None) -> Path:
+    def fin(self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None) -> Path:
         sortie = self.dossier / f"banc-{issue_n}-{commit}"
         sortie.mkdir()
         if ecrire:
-            (sortie / "score.json").write_text(json.dumps(score(points)), encoding="utf-8")
+            (sortie / "score.json").write_text(json.dumps({**score(points), **(jeu or {})}), encoding="utf-8")
         a = Namespace(
             issue=issue_n,
+            titre=f"essai {issue_n}",
             sortie=sortie,
             commit=commit,
             nuit="2026-12-11",
@@ -281,6 +293,183 @@ class Etat(unittest.TestCase):
         self.assertEqual(len(restants), 1)
         self.assertIn("banc-15-bbb", restants[0])
         self.assertIn(("issue", "edit", "14", "-R", "o/r", "--add-label", "statut:à-valider", "--remove-label", "statut:en-cours"), appels)
+
+
+
+JEU = {"jeu": "banc-2026-12-10-sauteurs", "poids": {"suivi": 0.2, "vols": 0.25}}
+
+
+class Suivi(unittest.TestCase):
+    """Le suivi au format photo-factory (#20) : plus haut = mieux, rien de local, jamais dans le fork public."""
+
+    def test_probleme_le_jeu_et_ses_poids(self):
+        self.assertEqual(suivi.probleme({**score(50), **JEU}), suivi.probleme({**score(60), **JEU}))
+        self.assertNotEqual(suivi.probleme(JEU), suivi.probleme({**JEU, "jeu": "banc-2027-01-05"}))
+        self.assertNotEqual(suivi.probleme(JEU), suivi.probleme({**JEU, "poids": {"suivi": 0.3, "vols": 0.25}}))
+        self.assertRegex(suivi.probleme(JEU), r"^[0-9a-f]{12}$")
+
+    def test_classement_plus_haut_en_tete(self):
+        h = suivi.probleme(JEU)
+        mesures = [
+            suivi.mesure("prod", "mediapipe", "prod", {**score(29.2), **JEU}, "2026-12-10T10:00:00Z"),
+            suivi.mesure("#15", "3e8852e", "choix | sauteur", {**score(55.0), **JEU}, "2026-12-11T03:00:00Z"),
+            suivi.mesure("retenu", "rtmpose-humanart", "départ", {**score(52.4), **JEU}, "2026-12-10T11:00:00Z"),
+            suivi.mesure("#9", "abcdef0", "autre jeu", {**score(70.0), "jeu": "ancien", "poids": {}}, "2026-12-01T00:00:00Z"),
+            suivi.echec("#16", "1234567", "cassée", "2026-12-11T05:00:00Z", "pas de score"),
+        ]
+        md = suivi.leaderboard(mesures, h)
+        self.assertIn(f"problem `{h}`. Higher is better", md)
+        self.assertIn("1 score lines at other hashes not shown", md)
+        lignes = [l for l in md.splitlines() if l.startswith("| ") and l[2].isdigit()]
+        self.assertEqual([l.split(" | ")[1] for l in lignes], ["#15/3e8852e", "retenu/rtmpose-humanart", "prod/mediapipe"])
+        self.assertIn("choix / sauteur", lignes[0])  # un « | » du titre ne casse pas le tableau
+        # Le collecteur de la page lit ces colonnes-là.
+        entete = next(l for l in md.splitlines() if l.startswith("| #"))
+        for col in ("#", "model", "what", "value", "at"):
+            self.assertIn(f" {col} |", entete)
+
+    def test_aucun_chemin_local(self):
+        for texte in (r"banc non lancé : C:\trampovision-data\banc\x.json absent", "lu dans /home/x/jeu.json", r"\\nas\partage\v.mp4"):
+            with self.subTest(texte=texte):
+                propre = suivi.sans_chemin(texte)
+                self.assertIn("<chemin>", propre)
+                self.assertNotRegex(propre, r"trampovision-data|/home/|nas")
+        self.assertEqual(suivi.sans_chemin("gain +2.5 points, 17/17 vidéos"), "gain +2.5 points, 17/17 vidéos")
+        # Un dossier avec une espace (nom d'utilisateur) est masqué en entier ; une URL n'est pas un chemin.
+        self.assertEqual(suivi.sans_chemin(r"banc non lancé : C:\Users\Jean Dupont\x.json absent"), "banc non lancé : <chemin>")
+        self.assertEqual(suivi.sans_chemin("voir https://github.com/o/r/issues/1"), "voir https://github.com/o/r/issues/1")
+
+
+class Publication(unittest.TestCase):
+    fin = Etat.fin  # pas de sous-classe : les tests d'Etat ne repassent pas avec ce jeu
+
+    def setUp(self):
+        Etat.setUp(self)
+        Path(self.config["champion_initial"]).write_text(json.dumps({**score(52.4), **JEU}), encoding="utf-8")
+        prod = self.dossier / "prod.json"
+        prod.write_text(json.dumps({**score(29.2), **JEU}), encoding="utf-8")
+        self.config["prod"] = str(prod)
+
+    def fin_jeu(self, points: float, issue_n: int, commit: str) -> Path:
+        return self.fin(points, issue_n, commit, jeu=JEU)
+
+    def test_reperes_et_dernier_retenu(self):
+        fichiers = factory.fichiers_suivi(self.config)
+        md = fichiers["tester/leaderboard.md"]
+        self.assertIn(f"problem `{suivi.probleme(JEU)}`", md)
+        self.assertIn("| 1 | retenu/rtmpose-humanart | dernier retenu avant la factory (rtmpose-humanart + relecture) : dernier retenu | 52.4 |", md)
+        self.assertIn("| 2 | prod/mediapipe |", md)
+        self.assertEqual(len(fichiers["tester/scores.jsonl"].splitlines()), 2)
+        self.assertIsNone(fichiers["clock/stopped"])
+
+    def test_experience_retenue_et_journal(self):
+        self.fin_jeu(58.0, 14, "a" * 40)
+        self.fin_jeu(57.0, 15, "b" * 40)
+        fichiers = factory.fichiers_suivi(self.config)
+        md = fichiers["tester/leaderboard.md"]
+        self.assertIn("| 1 | #14/aaaaaaa | essai 14 : dernier retenu | 58 |", md)
+        self.assertIn("| 2 | #15/bbbbbbb | essai 15 | 57 |", md)
+        self.assertIn("retenu avant la factory", md)
+        self.assertNotIn("avant la factory (rtmpose-humanart + relecture) : dernier retenu", md)
+        journal = [json.loads(l) for l in fichiers["clock/log.jsonl"].splitlines()]
+        self.assertEqual([(j["run"], j["experiment"], j["outcome"]) for j in journal], [("banc", "#14", "retenue"), ("banc", "#15", "non retenue")])
+        self.assertEqual(journal[0]["duration_s"], 6000)
+        tout = "".join(v or "" for v in fichiers.values())
+        self.assertNotIn(str(self.dossier), tout)
+        self.assertNotIn(str(self.dossier).replace("\\", "\\\\"), tout)
+
+    def test_banc_qui_repasse_au_journal(self):
+        self.fin(0, 14, "ccc", ecrire=False, hors=r"banc non lancé : C:\x\y.json")
+        journal = factory.fichiers_suivi(self.config)["clock/log.jsonl"]
+        self.assertIn('"outcome": "repasse"', journal)
+        self.assertNotIn(r"C:\\x", journal)
+
+    def test_arret_publie_stopped(self):
+        (self.config["donnees"] / "arret").write_text("", encoding="utf-8")
+        self.assertIn("suspendue", factory.fichiers_suivi(self.config)["clock/stopped"])
+
+    def test_jamais_dans_le_fork_public(self):
+        for depot in ("O/R", "https://github.com/o/r.git", "o/r.git"):
+            with self.subTest(depot=depot), self.assertRaises(SystemExit):
+                self.config["publication"] = depot
+                factory.cmd_publier(self.config, Namespace(nuit_debut=None, bilan=None, sans_pousser=False))
+
+    def publication(self) -> tuple[Path, Path]:
+        """Un dépôt « distant » nu et son clone, comme le clone de publication du serveur."""
+        origine = self.dossier / "origine.git"
+        subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=main", str(origine)], check=True)
+        clone = self.dossier / "clone"
+        subprocess.run(["git", "clone", "--quiet", str(origine), str(clone)], check=True, capture_output=True)
+        # L'origine du clone dit le dépôt : on la nomme comme sur GitHub, en gardant le dossier local derrière.
+        subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin", "https://github.com/o/trampovision-factory.git"], check=True)
+        subprocess.run(["git", "-C", str(clone), "config", f"url.{origine.as_posix()}.insteadOf", "https://github.com/o/trampovision-factory.git"], check=True)
+        self.config.update({"publication": "o/trampovision-factory", "publication_clone": str(clone)})
+        return origine, clone
+
+    def publier(self, prive: bool = True, **a) -> None:
+        identite = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        args = Namespace(**{"nuit_debut": None, "bilan": None, "sans_pousser": False, **a})
+        gh = lambda *x, **k: json.dumps({"isPrivate": prive})  # noqa: E731
+        with mock.patch.dict(os.environ, identite), mock.patch.object(factory, "gh", gh), mock.patch("builtins.print"):
+            factory.cmd_publier(self.config, args)
+
+    def test_depot_public_refuse(self):
+        origine, _ = self.publication()
+        with self.assertRaises(SystemExit):
+            self.publier(prive=False)
+        self.assertEqual(subprocess.run(["git", "-C", str(origine), "branch"], capture_output=True, text=True).stdout, "")
+
+    def test_clone_d_un_autre_depot_refuse(self):
+        self.publication()
+        self.config["publication"] = "o/autre"
+        with self.assertRaises(SystemExit):
+            self.publier()
+
+    def test_essai_ne_note_pas_de_nuit(self):
+        self.publication()
+        self.publier(nuit_debut="2026-12-11T01:00:00+01:00", bilan="essai", sans_pousser=True)
+        self.assertFalse((self.config["donnees"] / factory.JOURNAL).exists())
+
+    def test_clone_sale_repris(self):
+        origine, clone = self.publication()
+        self.publier(bilan="premier")
+        (clone / "tester" / "leaderboard.md").write_text("abîmé", encoding="utf-8")
+        (clone / "reste.txt").write_text("x", encoding="utf-8")
+        subprocess.run(["git", "-C", str(clone), "add", "-A"], check=True)
+        self.publier(bilan="second")
+        arbre = subprocess.run(["git", "-C", str(origine), "ls-tree", "-r", "--name-only", "main"], capture_output=True, text=True, check=True)
+        self.assertNotIn("reste.txt", arbre.stdout)
+        self.assertIn("problem `", (clone / "tester" / "leaderboard.md").read_text(encoding="utf-8"))
+
+    def test_nuit_notee_meme_si_github_injoignable(self):
+        self.publication()
+
+        def gh(*x, **k):
+            raise RuntimeError("réseau")
+
+        a = Namespace(nuit_debut="2026-12-11T01:00:00+01:00", bilan="nuit", sans_pousser=False)
+        with mock.patch.object(factory, "gh", gh), self.assertRaises(RuntimeError):
+            factory.cmd_publier(self.config, a)
+        journal = (self.config["donnees"] / factory.JOURNAL).read_text(encoding="utf-8")
+        self.assertIn('"run": "nuit"', journal)
+
+    def test_commande_qui_ne_repond_pas(self):
+        with self.assertRaises(TimeoutError):
+            factory.lancer([sys.executable, "-c", "import time; time.sleep(30)"], delai=1)
+        code, sortie, _ = factory.lancer([sys.executable, "-c", "print(input())"], entree="ok")
+        self.assertEqual((code, sortie.strip()), (0, "ok"))
+
+    def test_publie_et_pousse(self):
+        origine, clone = self.publication()
+        self.publier(nuit_debut="2026-12-11T01:00:00+01:00", bilan="nuit du 2026-12-11 : 0 passée(s)")
+        # Un second passage sans changement ne fait pas de commit vide.
+        self.publier()
+        log = subprocess.run(["git", "-C", str(origine), "log", "--format=%s", "main"], capture_output=True, text=True, encoding="utf-8", check=True)
+        self.assertEqual(log.stdout.splitlines(), ["Suivi : nuit du 2026-12-11 : 0 passée(s)"])
+        arbre = subprocess.run(["git", "-C", str(origine), "ls-tree", "-r", "--name-only", "main"], capture_output=True, text=True, check=True)
+        self.assertEqual(sorted(arbre.stdout.split()), ["README.md", "clock/log.jsonl", "tester/leaderboard.md", "tester/scores.jsonl"])
+        nuit = json.loads((clone / "clock" / "log.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual((nuit["run"], nuit["at"]), ("nuit", "2026-12-11T00:00:00Z"))
 
 
 if __name__ == "__main__":

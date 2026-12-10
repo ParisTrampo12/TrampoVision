@@ -25,6 +25,7 @@ $Factory = Join-Path $PSScriptRoot 'factory.py'
 $Clone = Split-Path (Split-Path $PSScriptRoot)
 $Arbre = $C.arbre ?? (Join-Path $Clone '.claude\worktrees\experience')
 $Nuit = Get-Date -Format 'yyyy-MM-dd'
+$DebutNuit = Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'
 $Fin = [datetime]::ParseExact("$Nuit $($C.fin ?? '07:00')", 'yyyy-MM-dd HH:mm', $null)
 if ($Fin -lt (Get-Date)) { $Fin = $Fin.AddDays(1) }
 $ChargeMax = [int]($C.charge_max ?? 40)
@@ -141,13 +142,24 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
 
 # --- la nuit -------------------------------------------------------------------------------------------------------------
 
-if (Test-Path (Join-Path $Donnees 'arret')) { Note 'factory suspendue (fichier arret)'; return }
+function Publier {
+  # Le suivi au format photo-factory, dans le dépôt privé de la config (« publication », #20) : un échec (réseau) ne coûte pas
+  # la nuit, le passage suivant republie tout.
+  try { Factory publier @args | Out-Null } catch { Note "suivi non publié : $_" }
+}
+
+if (Test-Path (Join-Path $Donnees 'arret')) {
+  Note 'factory suspendue (fichier arret)'
+  if (-not $Essai) { Publier --bilan 'factory suspendue' }
+  return
+}
 # Les outils de la factory suivent main : nuit.ps1 changé sert la nuit suivante, factory.py et banc.py tout de suite.
 if (-not $Essai) { git -C $Clone pull --quiet --ff-only *>> $Journal }
 Note "nuit du $Nuit : début (fin du créneau $($Fin.ToString('HH:mm')), essai : $([bool]$Essai))"
 if ($Essai) {
   Note "file : $(Factory file)"
   Note "poste : $(Occupe ?? 'libre') ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go"
+  try { Note "suivi : $(Factory publier --sans-pousser)" } catch { Note "suivi : $_" }
   return
 }
 try { Factory rapport | Out-Null } catch { Note "rapport en retard : $_" }
@@ -189,7 +201,7 @@ while ($true) {
     $horsExp = "banc non lancé : $_"
   }
   $minutes = [int]((Get-Date) - $debut).TotalMinutes
-  $finArgs = @('--issue', $suivante.issue, '--sortie', $sortie, '--commit', $suivante.commit, '--moteur', $suivante.moteur, '--duree-min', $minutes, '--nuit', $Nuit)
+  $finArgs = @('--issue', $suivante.issue, "--titre=$($suivante.titre)", '--sortie', $sortie, '--commit', $suivante.commit, '--moteur', $suivante.moteur, '--duree-min', $minutes, '--nuit', $Nuit)
   if ($suivante.relecture) { $finArgs += '--relecture' }
   if ($contient) { $finArgs += '--contient-champion' }
   if ($null -ne $memoire) { $finArgs += @('--memoire-go', $memoire) }
@@ -206,6 +218,7 @@ while ($true) {
   # Le résumé de factory.py fin : contre le dernier retenu (le verdict) et contre la prod (le progrès réel).
   $resume = try { ([string]($decision | Select-Object -Last 1) | ConvertFrom-Json).resume } catch { $null }
   $passees += "- #$($suivante.issue) $($suivante.titre) : $($resume ?? $decision)"
+  Publier --bilan "#$($suivante.issue) passée au banc"
   # Un banc sans score (poste, créneau, code) : la suite attend la nuit suivante.
   if (-not (Test-Path (Join-Path $sortie 'score.json'))) { break }
 }
@@ -219,4 +232,5 @@ $cr += if ($attente) { $attente | ForEach-Object { "- #$($_.issue) $($_.titre) :
 $fichier = Join-Path $Donnees "nuit-$Nuit.md"
 $cr | Set-Content -Encoding utf8 $fichier
 if ($C.copie) { Copy-Item $fichier $C.copie }
+Publier --nuit-debut $DebutNuit --bilan "nuit du $Nuit : $($passees.Count) passée(s) au banc, $($attente.Count) en attente"
 Note "nuit du $Nuit : fin"

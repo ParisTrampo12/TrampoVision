@@ -19,6 +19,8 @@ progrès réel). La factory ne fusionne rien : l'issue passe en `statut:à-valid
     python factory.py debut --config <config.json> --issue N        l'issue passe en statut:en-cours
     python factory.py fin --config <config.json> --issue N --sortie <dossier> --commit <sha> [--memoire-go X] [--duree-min M]
     python factory.py rapport --config <config.json>              écrit dans les issues les lignes pas encore écrites
+    python factory.py publier --config <config.json> [--nuit-debut ISO --bilan TEXTE] [--sans-pousser]
+                                                                  le suivi au format photo-factory, dans le dépôt PRIVÉ (#20)
 
 La configuration et tous les résultats sont hors du dépôt (fork public) : voir tools/factory/README.md.
 """
@@ -27,11 +29,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import suivi  # noqa: E402
 
 # Règle de la décision du 10/12 (ParisTrampo12/TrampoVision#13) : une expérience est retenue si elle gagne au moins 2 points
 # sur le dernier retenu, sans qu'aucune composante recule de plus de 0,05. Moins de 2 points ne départagent pas deux versions
@@ -210,11 +217,43 @@ def champion(config: dict) -> dict | None:
     return etat
 
 
+# En tâche planifiée, personne ne répond à une demande d'identifiants : git et gh échouent au lieu d'attendre, et une commande
+# ne dure jamais plus de 5 min.
+SANS_INVITE = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GH_PROMPT_DISABLED": "1"}
+DELAI_S = 300
+
+
+def lancer(cmd: list[str], entree: str | None = None, delai: int = DELAI_S) -> tuple[int, str, str]:
+    """(code, sortie, erreurs) d'une commande, sorties dans des fichiers et non des tubes : un petit-enfant resté en vie
+    (git-remote-https, gestionnaire d'identifiants) ne peut pas bloquer la lecture. Au-delà du délai, tout l'arbre de
+    processus est tué et TimeoutError est levée."""
+    with tempfile.TemporaryFile() as e, tempfile.TemporaryFile() as o, tempfile.TemporaryFile() as r:
+        if entree is not None:
+            e.write(entree.encode("utf-8"))
+            e.seek(0)
+        p = subprocess.Popen(cmd, stdin=e if entree is not None else subprocess.DEVNULL, stdout=o, stderr=r, env={**os.environ, **SANS_INVITE})
+        try:
+            p.wait(timeout=delai)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+            p.kill()
+            p.wait()
+            raise TimeoutError(f"pas de réponse en {delai} s") from None
+        o.seek(0)
+        r.seek(0)
+        return p.returncode, o.read().decode("utf-8", "replace"), r.read().decode("utf-8", "replace")
+
+
 def gh(*args: str, entree: str | None = None) -> str:
-    fin = subprocess.run(["gh", *args], input=entree, capture_output=True, text=True, encoding="utf-8", check=False)
-    if fin.returncode:
-        raise RuntimeError(f"gh {args[0]} {args[1] if len(args) > 1 else ''} : {fin.stderr.strip()}")
-    return fin.stdout
+    quoi = f"gh {args[0]} {args[1] if len(args) > 1 else ''}"
+    try:
+        code, sortie, erreurs = lancer(["gh", *args], entree)
+    except TimeoutError as e:
+        raise RuntimeError(f"{quoi} : {e}") from None
+    if code:
+        raise RuntimeError(f"{quoi} : {erreurs.strip()}")
+    return sortie
 
 
 def branche_existe(depot: str, branche: str) -> str | None:
@@ -300,9 +339,12 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         else:
             hors = None
             a.cause = a.hors_experience or "le banc n'a pas écrit de score"
+    maintenant = datetime.now(timezone.utc)
     resultat = {
         "issue": a.issue,
+        "titre": a.titre,
         "commit": a.commit,
+        "at": suivi.iso(maintenant),
         "nuit": a.nuit or datetime.now().strftime("%Y-%m-%d"),
         "sortie": str(a.sortie),
         "duree_min": a.duree_min,
@@ -313,6 +355,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     if hors:
         resultat["hors_experience"] = hors
         ecrire_json(a.sortie / "resultat.json", resultat)
+        noter_journal(donnees, suivi.journal_banc(resultat, a.titre or f"#{a.issue}", resume(resultat), maintenant))
         try:
             gh("issue", "edit", str(a.issue), "-R", config["depot"], "--remove-label", LABEL_EN_COURS)
         except RuntimeError as e:
@@ -340,6 +383,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         if resultat["decision"]["retenue"]:
             ecrire_json(donnees / "champion.json", {"score_json": str(score_json), "commit": a.commit, "issue": a.issue})
     ecrire_json(a.sortie / "resultat.json", resultat)
+    noter_journal(donnees, suivi.journal_banc(resultat, a.titre or f"#{a.issue}", resume(resultat), maintenant))
     faits = lire_json(donnees / "faits.json", {})
     faits[f"{a.issue}@{a.commit}"] = str(a.sortie)
     ecrire_json(donnees / "faits.json", faits)
@@ -381,9 +425,190 @@ def cmd_rapport(config: dict) -> None:
     ecrire_json(donnees / "a-rapporter.json", restants)
 
 
+# --- suivi au format photo-factory (#20) -------------------------------------------------------------------------------
+
+JOURNAL = "journal.jsonl"  # dans les données : le journal des bancs et des nuits, publié en clock/log.jsonl
+JOURNAL_MAX = 500
+
+
+def noter_journal(donnees: Path, entree: dict) -> None:
+    chemin = donnees / JOURNAL
+    with open(chemin, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entree, ensure_ascii=False) + "\n")
+    lignes = chemin.read_text(encoding="utf-8").splitlines()
+    if len(lignes) > 2 * JOURNAL_MAX:  # seule la fin est publiée : le journal ne grossit pas sans fin
+        tmp = chemin.with_suffix(".tmp")
+        tmp.write_text("".join(l + "\n" for l in lignes[-JOURNAL_MAX:]), encoding="utf-8")
+        tmp.replace(chemin)
+
+
+def date_fichier(chemin: Path) -> str:
+    return suivi.iso(datetime.fromtimestamp(chemin.stat().st_mtime, timezone.utc))
+
+
+def mesures_suivi(config: dict) -> tuple[list[dict], str | None]:
+    """Toutes les mesures à publier et le hash du problème courant (celui du dernier retenu). Les repères (prod, dernier
+    retenu avant la factory) en font partie, pour situer les expériences sur la page."""
+    donnees = config["donnees"]
+    champ = champion(config)
+    mesures, courant = [], None
+    reperes = [
+        ("champion_initial", "retenu", "rtmpose-humanart", "dernier retenu avant la factory (rtmpose-humanart + relecture)"),
+        ("prod", "prod", "mediapipe", "version en prod (mediapipe, sans relecture)"),
+    ]
+    for cle, experience, modele, quoi in reperes:
+        chemin = Path(config[cle]) if config.get(cle) else None
+        try:
+            score = lire_json(chemin, None) if chemin else None
+        except (OSError, ValueError) as e:
+            # Un repère illisible ne coûte pas la publication : il manque au classement, c'est tout.
+            print(f"[factory] {cle} illisible : {e}", file=sys.stderr, flush=True)
+            continue
+        if not isinstance(score, dict) or not isinstance(score.get("score"), (int, float)):
+            continue
+        if cle == "champion_initial" and champ and champ.get("issue"):
+            quoi = quoi.replace("dernier retenu avant", "retenu avant")
+        elif cle == "champion_initial":
+            quoi += " : dernier retenu"
+            courant = suivi.probleme(score)
+        mesures.append(suivi.mesure(experience, modele, quoi, score, date_fichier(chemin)))
+    for sortie in lire_json(donnees / "faits.json", {}).values():
+        chemin = Path(sortie) / "resultat.json"
+        try:
+            resultat = lire_json(chemin, None)
+            score_json = lire_json(Path(sortie) / "score.json", None) or {}
+        except (OSError, ValueError) as e:
+            # Un fichier abîmé ne bloque pas toute la publication : cette mesure manque, les autres partent.
+            print(f"[factory] {Path(sortie).name} illisible : {e}", file=sys.stderr, flush=True)
+            continue
+        if not resultat:
+            continue
+        experience, modele = f"#{resultat['issue']}", str(resultat.get("commit") or "")[:7]
+        quoi = resultat.get("titre") or f"expérience #{resultat['issue']}"
+        at = resultat.get("at") or date_fichier(chemin)
+        if resultat.get("echec"):
+            mesures.append(suivi.echec(experience, modele, quoi, at, resultat["echec"]))
+            continue
+        score = {**resultat["score"], "jeu": score_json.get("jeu"), "poids": score_json.get("poids")}
+        if champ and champ.get("issue") == resultat["issue"] and champ.get("commit") == resultat.get("commit"):
+            quoi += " : dernier retenu"
+            courant = suivi.probleme(score)
+        mesures.append(suivi.mesure(experience, modele, quoi, score, at))
+    if courant is None:
+        # Sans dernier retenu connu : le problème de la mesure la plus récente (une expérience plutôt qu'un repère).
+        recentes = sorted((m for m in mesures if m.get("problem")), key=lambda m: (m["experiment"].startswith("#"), str(m.get("at") or "")))
+        courant = recentes[-1]["problem"] if recentes else None
+    return mesures, courant
+
+
+def fichiers_suivi(config: dict) -> dict[str, str | None]:
+    """Le contenu de chaque fichier du dépôt de suivi (None : le fichier doit être absent)."""
+    donnees = config["donnees"]
+    mesures, courant = mesures_suivi(config)
+    journal = (donnees / JOURNAL).read_text(encoding="utf-8").splitlines()[-JOURNAL_MAX:] if (donnees / JOURNAL).exists() else []
+    arret = donnees / "arret"
+    return {
+        "tester/leaderboard.md": suivi.leaderboard(mesures, courant or ""),
+        "tester/scores.jsonl": suivi.scores_jsonl(mesures),
+        "clock/log.jsonl": "".join(l + "\n" for l in journal if l.strip()),
+        "clock/stopped": f"factory suspendue depuis le {date_fichier(arret)} (fichier arret)\n" if arret.exists() else None,
+        "README.md": (
+            "# Suivi de la factory TrampoVision\n\n"
+            "Écrit par la factory du serveur (tools/factory du dépôt TrampoVision), ne pas modifier à la main.\n"
+            "Format de photo-factory ; score du banc sur 100, **plus haut = mieux**.\n"
+        ),
+    }
+
+
+def git(*args: str, tolere: bool = False) -> str:
+    """git sans invite ni attente sans fin ; `tolere` : un code de retour non nul rend "" au lieu de lever."""
+    quoi = " ".join(args[2:4] if args[0] == "-C" else args[:2])  # le message ne porte pas le chemin du clone
+    try:
+        code, sortie, erreurs = lancer(["git", *args])
+    except TimeoutError as e:
+        raise RuntimeError(f"git {quoi} : {e}") from None
+    if code and tolere:
+        return ""
+    if code:
+        raise RuntimeError(f"git {quoi} : {erreurs.strip()}")
+    return sortie
+
+
+def nom_depot(texte: str) -> str:
+    """« Proprio/nom » d'un dépôt GitHub, quelle que soit la forme (URL https, .git, casse)."""
+    t = texte.strip().removesuffix("/").removesuffix(".git")
+    return re.sub(r"^(?:https://github\.com/|git@github\.com:)", "", t, flags=re.I).lower()
+
+
+def verifier_prive(depot: str) -> None:
+    """Le suivi ne part que vers un dépôt privé : jamais le fork public, jamais le dépôt d'Erwann."""
+    try:
+        prive = json.loads(gh("repo", "view", depot, "--json", "isPrivate"))["isPrivate"]
+    except (RuntimeError, ValueError, KeyError) as e:
+        raise RuntimeError(f"publication : visibilité de {depot} inconnue ({e})") from None
+    if prive is not True:
+        sys.exit(f"publication : {depot} n'est pas privé, rien n'est poussé")
+
+
+def cmd_publier(config: dict, a: argparse.Namespace) -> None:
+    """Réécrit tout le suivi depuis l'état des données (rien n'est perdu si un passage échoue : le suivant republie tout),
+    dans un clone du dépôt privé de suivi (config « publication »), puis le pousse. La factory en est le seul rédacteur."""
+    depot = config.get("publication")
+    if not depot:
+        print("[factory] pas de publication (config « publication » absente)")
+        return
+    if nom_depot(depot) == nom_depot(config["depot"]):
+        sys.exit("publication : jamais dans le dépôt de la factory (fork public)")
+    donnees = config["donnees"]
+    if a.nuit_debut and not a.sans_pousser:
+        # Noté avant tout appel réseau : une publication manquée (GitHub injoignable) est rattrapée par la suivante.
+        debut = datetime.fromisoformat(a.nuit_debut)
+        debut = debut if debut.tzinfo else debut.astimezone()  # sans fuseau : l'heure locale du serveur
+        noter_journal(donnees, suivi.journal_nuit(debut, datetime.now(timezone.utc), a.bilan or ""))
+    clone = Path(config.get("publication_clone") or donnees / "publication")
+    c = str(clone)
+    if not (clone / ".git").exists():
+        git("clone", "--quiet", f"https://github.com/{depot}.git", c)
+    # Le clone doit pointer sur ce dépôt-là (un clone d'un autre dépôt ne sert jamais), et ce dépôt doit être privé.
+    origine = git("-C", c, "config", "--get", "remote.origin.url").strip()
+    if nom_depot(origine) != nom_depot(depot):
+        sys.exit(f"publication : le clone {clone.name} pointe sur {nom_depot(origine)}, pas sur {depot}")
+    verifier_prive(depot)
+    fichiers = fichiers_suivi(config)
+    # Tout le contenu est régénéré : on repart de la version publiée, sans fusion ni reste d'un passage interrompu (un dépôt
+    # neuf n'a pas encore de main).
+    git("-C", c, "fetch", "--quiet", "origin")
+    if git("-C", c, "ls-remote", "--heads", "origin", "main").strip():
+        git("-C", c, "checkout", "--quiet", "--force", "-B", "main", "origin/main")
+    else:
+        git("-C", c, "checkout", "--quiet", "--force", "-B", "main")
+        if git("-C", c, "rev-parse", "--verify", "--quiet", "HEAD", tolere=True).strip():
+            # main local d'un passage qui n'a pas pu pousser : on refait tout depuis rien.
+            git("-C", c, "update-ref", "-d", "HEAD")
+    git("-C", c, "reset", "--quiet")
+    git("-C", c, "clean", "-fdq")
+    for nom, contenu in fichiers.items():
+        chemin = clone / nom
+        if contenu is None:
+            chemin.unlink(missing_ok=True)
+            continue
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_text(contenu, encoding="utf-8", newline="\n")
+    git("-C", c, "add", "-A")
+    if not git("-C", c, "status", "--porcelain").strip():
+        print("[factory] suivi déjà à jour")
+        return
+    if a.sans_pousser:
+        print(git("-C", c, "diff", "--cached", "--stat"))
+        return
+    git("-C", c, "commit", "--quiet", "-m", f"Suivi : {a.bilan or 'mise à jour'}"[:200])
+    git("-C", c, "push", "--quiet", "origin", "HEAD:main")
+    print(f"[factory] suivi publié dans {depot}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("commande", choices=("file", "debut", "fin", "rapport"))
+    p.add_argument("commande", choices=("file", "debut", "fin", "rapport", "publier"))
     p.add_argument("--config", type=Path, required=True, help="la configuration de la factory (JSON hors du dépôt)")
     p.add_argument("--issue", type=int)
     p.add_argument("--sortie", type=Path, help="fin : le dossier du banc de l'expérience")
@@ -395,6 +620,10 @@ def main() -> None:
     p.add_argument("--duree-min", type=int)
     p.add_argument("--hors-experience", help="fin : une cause qui ne tient pas au code de l'expérience (elle repassera)")
     p.add_argument("--nuit", help="fin : la date de la nuit (AAAA-MM-JJ), aujourd'hui sinon")
+    p.add_argument("--titre", help="fin : le titre de l'issue (nom de l'expérience dans le suivi)")
+    p.add_argument("--nuit-debut", help="publier : début de la nuit (ISO 8601), pour l'entrée de nuit du journal")
+    p.add_argument("--bilan", help="publier : une ligne de bilan (journal, message du commit)")
+    p.add_argument("--sans-pousser", action="store_true", help="publier : montre ce qui changerait, sans rien pousser")
     a = p.parse_args()
     config = lire_config(a.config)
     if a.commande == "file":
@@ -405,6 +634,8 @@ def main() -> None:
         if not (a.issue and a.sortie and a.commit):
             sys.exit("fin : --issue, --sortie et --commit")
         cmd_fin(config, a)
+    elif a.commande == "publier":
+        cmd_publier(config, a)
     else:
         cmd_rapport(config)
 

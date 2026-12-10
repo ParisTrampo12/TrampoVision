@@ -46,6 +46,27 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
    repris la nuit suivante.
 10. Écrit le compte rendu de la nuit, `nuit-<date>.md` (passées au banc avec leurs deux écarts, en attente et pourquoi), hors du
     dépôt.
+11. Publie le suivi (après chaque expérience et en fin de nuit, voir plus bas).
+
+## Le suivi (`factory.py publier`, #20)
+
+Le suivi de la factory est publié au format de photo-factory, pour la page Factory du tableau de bord, dans un dépôt **privé**
+(`publication` de la configuration), **jamais dans ce fork public** : le script refuse le dépôt de la factory, tout dépôt que
+`gh` ne voit pas privé et un clone qui pointe ailleurs. La factory en est le
+seul rédacteur : chaque passage réécrit tout depuis l'état des données, si bien qu'une publication manquée (réseau) est rattrapée
+par la suivante.
+
+| fichier                 | contenu                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `tester/leaderboard.md` | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids)      |
+| `tester/scores.jsonl`   | une ligne par mesure : expériences (`#<issue>/<commit>`), prod (`prod/mediapipe`), départ (`retenu/…`)    |
+| `clock/log.jsonl`       | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début |
+| `clock/stopped`         | présent quand le fichier `arret` des données existe                                                       |
+
+Ici le score est sur 100 et **plus haut = mieux** (la factory photo mesure une erreur : plus bas = mieux). Le dernier retenu est
+marqué « dernier retenu » dans `what`. Seuls des scores, des titres d'issues, des commits et des dates sortent : ni vidéo, ni
+image, ni nom, ni chemin (un chemin dans un message d'erreur est remplacé par `<chemin>`). En essai (`nuit.ps1 -Essai`), la
+publication montre ce qui changerait sans rien pousser. git ne demande jamais d'identifiants (il échoue, et la nuit continue) et n'attend jamais plus de 5 min.
 
 Un banc sans score (poste occupé ou mal monté, banc arrêté à 7 h 30, code en échec) repasse la nuit suivante ; à la deuxième
 fois sur le même commit, il est rapporté comme échec et n'est plus relancé. Un nouveau commit sur la branche (ou retirer
@@ -66,7 +87,8 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
   "prod": "<score.json de la version en prod sur le même jeu, facultatif>",
   "fin": "07:00",
   "duree_min": 150,
-  "charge_max": 40
+  "charge_max": 40,
+  "publication": "ParisTrampo12/trampovision-factory"
 }
 ```
 
@@ -74,8 +96,9 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
 (`mediapipe`, sans relecture), mesurée sur le jeu de la factory. Sur le jeu `banc-2026-12-10-sauteurs` : **29,2/100**. Sur un
 autre jeu, l'écart n'est pas affiché.
 
-Facultatifs : `arbre` (l'arbre de travail des expériences, par défaut `.claude/worktrees/experience` du clone) et
-`motif_occupe` (l'expression des processus qui comptent comme calcul lourd).
+Facultatifs : `arbre` (l'arbre de travail des expériences, par défaut `.claude/worktrees/experience` du clone),
+`motif_occupe` (l'expression des processus qui comptent comme calcul lourd), `publication` (le dépôt privé du suivi ; sans lui,
+rien n'est publié) et `publication_clone` (son clone, par défaut `publication` dans les données).
 
 ```powershell
 git clone https://github.com/ParisTrampo12/TrampoVision.git <clone réservé à la factory>
@@ -97,6 +120,6 @@ retenue (« pas comparable ») : deux juges différents, l'écart ne dirait rien
 
 Fichiers d'état (dans `donnees`) : `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
 `essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees.json` (durées des
-bancs réussis).
+bancs réussis), `journal.jsonl` (bancs et nuits, publié en `clock/log.jsonl`), `publication/` (le clone du dépôt de suivi).
 
 Tests : `make factory-test` (bibliothèque standard seule, en intégration continue).
