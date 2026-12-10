@@ -198,6 +198,10 @@ def candidates(issues: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def cmd_file(config: dict) -> None:
+    champ = champion(config)
+    if champ and not Path(champ["score_json"]).exists():
+        # Rien ne se lance sans le dernier retenu : la mesure serait jugée contre rien.
+        sys.exit(f"dernier retenu introuvable : {champ['score_json']}")
     sortie = json.loads(
         gh("issue", "list", "-R", config["depot"], "--state", "open", "--label", LABEL_FILE, "--limit", "100", "--json", "number,title,body,labels")
     )
@@ -221,12 +225,18 @@ def cmd_debut(config: dict, issue: int) -> None:
 
 
 def cmd_fin(config: dict, a: argparse.Namespace) -> None:
-    """Décide, met à jour le dernier retenu et range le résultat pour le rapport du matin. Un banc sans score.json (échec)
-    est rangé aussi : le rapport le dit, et l'expérience n'est pas relancée sur le même commit."""
+    """Décide, met à jour le dernier retenu et range le résultat pour le rapport du matin. Un banc sans score.json (échec du
+    code) est rangé aussi : le rapport le dit, et l'expérience n'est pas relancée sur le même commit. Une cause qui ne tient
+    pas à l'expérience (`--hors-experience` : créneau dépassé, banc non lancé, dernier retenu illisible) n'est ni rapportée
+    ni retenue contre elle : l'expérience repasse une autre nuit."""
     donnees = config["donnees"]
     score_json = a.sortie / "score.json"
     champ = champion(config)
     contre = lire_json(Path(champ["score_json"]), None) if champ else None
+    hors = a.hors_experience
+    if champ and contre is None and not hors:
+        # Sans le dernier retenu, la mesure serait retenue d'office (« première mesure ») : jamais.
+        hors = f"dernier retenu illisible ({Path(champ['score_json']).name})"
     resultat = {
         "issue": a.issue,
         "commit": a.commit,
@@ -237,6 +247,15 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         "moteur": a.moteur,
         "relecture": a.relecture,
     }
+    if hors:
+        resultat["hors_experience"] = hors
+        ecrire_json(a.sortie / "resultat.json", resultat)
+        try:
+            gh("issue", "edit", str(a.issue), "-R", config["depot"], "--remove-label", LABEL_EN_COURS)
+        except RuntimeError as e:
+            print(f"[factory] issue {a.issue} : {e}", file=sys.stderr, flush=True)
+        print(json.dumps({"issue": a.issue, "hors_experience": hors}, ensure_ascii=False))
+        return
     if not score_json.exists():
         resultat["echec"] = "le banc n'a pas écrit de score (voir le journal de la nuit)"
     else:
@@ -276,7 +295,11 @@ def cmd_rapport(config: dict) -> None:
         else:
             corps = ligne_score(resultat)
         try:
-            gh("issue", "comment", str(resultat["issue"]), "-R", config["depot"], "--body-file", "-", entree=corps)
+            # Le commentaire n'est écrit qu'une fois : si seul le label échoue, le passage suivant ne refait que le label.
+            if not resultat.get("commente"):
+                gh("issue", "comment", str(resultat["issue"]), "-R", config["depot"], "--body-file", "-", entree=corps)
+                resultat["commente"] = True
+                ecrire_json(Path(chemin), resultat)
             gh(
                 "issue", "edit", str(resultat["issue"]), "-R", config["depot"],
                 "--add-label", LABEL_A_VALIDER, "--remove-label", LABEL_EN_COURS,
@@ -299,6 +322,7 @@ def main() -> None:
     p.add_argument("--contient-champion", action="store_true", help="fin : le commit contient celui du dernier retenu")
     p.add_argument("--memoire-go", type=float)
     p.add_argument("--duree-min", type=int)
+    p.add_argument("--hors-experience", help="fin : une cause qui ne tient pas au code de l'expérience (elle repassera)")
     p.add_argument("--nuit", help="fin : la date de la nuit (AAAA-MM-JJ), aujourd'hui sinon")
     a = p.parse_args()
     config = lire_config(a.config)

@@ -32,7 +32,8 @@ $Motif = $C.motif_occupe ?? 'reference\.py|base-eval|banc\.py|pose-eval|precompu
 function Note($m) {
   $ligne = "$(Get-Date -Format s) $m"
   $ligne | Add-Content -Encoding utf8 $Journal
-  Write-Output $ligne
+  # Write-Host, pas Write-Output : une fonction qui note ne doit pas renvoyer la ligne avec sa valeur.
+  Write-Host $ligne
 }
 function Factory {
   $sortie = & $Py -X utf8 $Factory @args --config $Config 2>&1
@@ -80,6 +81,7 @@ function Duree {
 function PreparerArbre([string]$Commit) {
   $arbre = $Arbre
   if (-not (Test-Path (Join-Path $arbre '.git'))) {
+    git -C $Clone worktree prune  # un arbre supprimé à la main mais encore inscrit bloquerait l'ajout
     git -C $Clone worktree add --detach $arbre | Out-Null
     if ($LASTEXITCODE) { throw "git worktree add $arbre" }
   }
@@ -91,19 +93,22 @@ function PreparerArbre([string]$Commit) {
   $f = Join-Path $Donnees 'package-lock.hash'
   if (-not (Test-Path (Join-Path $arbre 'node_modules')) -or -not (Test-Path $f) -or (Get-Content $f) -ne $empreinte) {
     Note "npm ci dans l'arbre de la factory"
+    # npm ci vide node_modules d'abord : sans empreinte, un échec à mi-chemin est refait au passage suivant.
+    Remove-Item $f -ErrorAction SilentlyContinue
     Push-Location $arbre
     try {
       npm ci *>> $Journal
       if ($LASTEXITCODE) { throw 'npm ci' }
       npm i --no-save playwright-core *>> $Journal
+      if ($LASTEXITCODE) { throw 'npm i playwright-core' }
     } finally { Pop-Location }
     $empreinte | Set-Content $f
   }
   $arbre
 }
 function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
-  # banc.py dans l'arbre de la factory (le code de l'expérience), contre le dernier retenu. Renvoie la mémoire prise en plus
-  # au plus (Go), mesurée chaque minute ; au-delà de la limite, le banc est arrêté.
+  # Le banc contre le dernier retenu. Renvoie la mémoire prise en plus au plus (Go, relevée chaque minute) et, si le banc a
+  # été arrêté à la limite, la cause : elle tient au créneau, pas au code de l'expérience.
   $champ = Join-Path $Donnees 'champion.json'
   $contre = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json } else { $C.champion_initial }
   # Le juge est celui de ce dépôt (main, à jour) ; seule l'appli analysée vient de l'expérience (--racine).
@@ -113,6 +118,7 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
   New-Item -ItemType Directory -Force $Sortie | Out-Null
   $base = MemoireUtiliseeGo
   $max = 0
+  $coupe = $null
   $p = Start-Process -FilePath $Py -ArgumentList ($argsBanc | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) `
     -WorkingDirectory $PSScriptRoot -RedirectStandardOutput "$Sortie.log" -RedirectStandardError "$Sortie.err" -NoNewWindow -PassThru
   while (-not $p.WaitForExit(60000)) {
@@ -120,10 +126,11 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
     if ((Get-Date) -gt $Limite) {
       Note "banc arrêté : créneau dépassé"
       taskkill /T /F /PID $p.Id *> $null
+      $coupe = "banc arrêté à $($Limite.ToString('HH:mm')), créneau dépassé"
       break
     }
   }
-  [math]::Round($max, 1)
+  @{ memoire = [math]::Round($max, 1); coupe = $coupe }
 }
 
 # --- la nuit -------------------------------------------------------------------------------------------------------------
@@ -141,7 +148,7 @@ try { Factory rapport | Out-Null } catch { Note "rapport en retard : $_" }
 $passees = @()
 $attente = @()
 while ($true) {
-  $suivante = (Factory file) | ConvertFrom-Json
+  try { $suivante = (Factory file) | ConvertFrom-Json } catch { Note "file illisible : $_"; break }
   $attente = @($suivante.attente)
   if (-not $suivante.issue) { Note 'plus d''expérience prête'; break }
   $duree = Duree
@@ -152,6 +159,7 @@ while ($true) {
   Note "#$($suivante.issue) ($($suivante.titre)) : commit $($suivante.commit.Substring(0, 7)), moteur $($suivante.moteur), relecture $($suivante.relecture)"
   $debut = Get-Date
   $memoire = $null
+  $horsExp = $null
   $contient = $false
   try {
     $arbre = PreparerArbre $suivante.commit
@@ -166,20 +174,33 @@ while ($true) {
     if ($commitChamp) { git -C $arbre merge-base --is-ancestor $commitChamp $suivante.commit; $contient = -not $LASTEXITCODE }
   }
   try { Factory debut --issue $suivante.issue | Out-Null } catch { Note "label en-cours : $_" }
-  try { $memoire = Banc $suivante $sortie $Fin.AddMinutes(30) } catch { Note "#$($suivante.issue) : $_" }
+  try {
+    $banc = Banc $suivante $sortie $Fin.AddMinutes(30)
+    $memoire = $banc.memoire
+    $horsExp = $banc.coupe
+  } catch {
+    Note "#$($suivante.issue) : $_"
+    $horsExp = "banc non lancé : $_"
+  }
   $minutes = [int]((Get-Date) - $debut).TotalMinutes
   $finArgs = @('--issue', $suivante.issue, '--sortie', $sortie, '--commit', $suivante.commit, '--moteur', $suivante.moteur, '--duree-min', $minutes, '--nuit', $Nuit)
   if ($suivante.relecture) { $finArgs += '--relecture' }
   if ($contient) { $finArgs += '--contient-champion' }
   if ($null -ne $memoire) { $finArgs += @('--memoire-go', $memoire) }
-  $decision = Factory fin @finArgs
+  if ($horsExp) { $finArgs += @('--hors-experience', $horsExp) }
+  try { $decision = Factory fin @finArgs } catch { Note "#$($suivante.issue) : décision impossible ($_)"; break }
   Note "#$($suivante.issue) finie en $minutes min, mémoire +$memoire Go : $decision"
-  if (Test-Path (Join-Path $sortie 'score.json')) { @{ minutes = [math]::Max($minutes, (Duree)) } | ConvertTo-Json | Set-Content (Join-Path $Donnees 'duree.json') }
+  # Une durée mesurée, ou celle d'un banc coupé : la prévision ne retente pas une expérience qui ne tient pas dans la nuit.
+  if ((Test-Path (Join-Path $sortie 'score.json')) -or $horsExp -like 'banc arrêté*') {
+    @{ minutes = [math]::Max($minutes, (Duree)) } | ConvertTo-Json | Set-Content (Join-Path $Donnees 'duree.json')
+  }
   if ($C.copie) {
     New-Item -ItemType Directory -Force (Join-Path $C.copie $nom) | Out-Null
     Copy-Item (Join-Path $sortie '*') (Join-Path $C.copie $nom) -Include score.md, score.json, resultat.json -ErrorAction SilentlyContinue
   }
   $passees += "- #$($suivante.issue) $($suivante.titre) : $decision"
+  # Une cause hors de l'expérience (créneau, poste) ne se règle pas dans la nuit : la suite attend la nuit suivante.
+  if ($horsExp) { break }
 }
 try { Factory rapport | Out-Null } catch { Note "rapport en retard (repris la nuit suivante) : $_" }
 

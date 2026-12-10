@@ -136,7 +136,7 @@ class Etat(unittest.TestCase):
         )
         self.config = factory.lire_config(cfg)
 
-    def fin(self, points: float, issue_n: int, commit: str, ecrire: bool = True) -> Path:
+    def fin(self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None) -> Path:
         sortie = self.dossier / f"banc-{issue_n}-{commit}"
         sortie.mkdir()
         if ecrire:
@@ -151,8 +151,9 @@ class Etat(unittest.TestCase):
             moteur="rtmpose-humanart",
             relecture=True,
             contient_champion=False,
+            hors_experience=hors,
         )
-        with mock.patch("builtins.print"):
+        with mock.patch("builtins.print"), mock.patch.object(factory, "gh", lambda *a, **k: ""):
             factory.cmd_fin(self.config, a)
         return sortie
 
@@ -174,6 +175,40 @@ class Etat(unittest.TestCase):
         self.assertIn("echec", r)
         faits = json.loads((self.config["donnees"] / "faits.json").read_text(encoding="utf-8"))
         self.assertIn("14@ccc", faits)
+
+    def test_cause_hors_experience_ni_rapportee_ni_faite(self):
+        sortie = self.fin(0, 14, "ddd", ecrire=False, hors="banc arrêté à 07:30, créneau dépassé")
+        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertIn("créneau", r["hors_experience"])
+        self.assertFalse((self.config["donnees"] / "faits.json").exists())
+        self.assertFalse((self.config["donnees"] / "a-rapporter.json").exists())
+
+    def test_dernier_retenu_illisible_jamais_retenu(self):
+        Path(self.config["champion_initial"]).unlink()
+        sortie = self.fin(40.0, 14, "eee")
+        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertIn("illisible", r["hors_experience"])
+        self.assertFalse((self.config["donnees"] / "champion.json").exists())
+        with mock.patch("builtins.print"), self.assertRaises(SystemExit):
+            factory.cmd_file(self.config)
+
+    def test_commentaire_ecrit_une_seule_fois(self):
+        self.fin(58.0, 14, "aaa")
+        commentaires = []
+
+        def gh(*args, entree=None):
+            if args[1] == "comment":
+                commentaires.append(args)
+            elif args[1] == "edit" and len(commentaires) == 1 and not getattr(gh, "repris", False):
+                gh.repris = True
+                raise RuntimeError("label refusé")
+            return ""
+
+        with mock.patch.object(factory, "gh", gh), mock.patch("builtins.print"):
+            factory.cmd_rapport(self.config)
+            factory.cmd_rapport(self.config)
+        self.assertEqual(len(commentaires), 1)
+        self.assertEqual(json.loads((self.config["donnees"] / "a-rapporter.json").read_text(encoding="utf-8")), [])
 
     def test_rapport_garde_ce_qui_echoue(self):
         self.fin(58.0, 14, "aaa")
