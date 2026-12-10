@@ -1,0 +1,123 @@
+/**
+ * Replacing the clips of the PT12 jump rating page after a new cut (website issue #181), without losing a rating.
+ *
+ * Inputs: the jumps online (`python outils/notation-envoi.py --clips` in the website repo: videoId, apexS, number of ratings),
+ * the new clips (`clips.json` of `make notation-clips`) and, when there is one, a reference of the flights per video (the
+ * RTMPose-x reference of tools/reference, `<id>.vols.json`).
+ * Rules:
+ * - a jump online that has a rating is always kept; a new clip of the same jump (same video, apex within `toleranceS`) is
+ *   then not added, so the jump is not shown twice;
+ * - a jump online without rating that the new cut also finds is kept as it is (it is not wrong);
+ * - a new clip that matches no jump online is added;
+ * - a jump online without rating that the new cut does not find is removed only when it is wrong: the reference has the
+ *   video and none of its flights holds the apex. Without a reference for the video, or when the apex is in a reference
+ *   flight (the new cut may have missed a real jump), it stays.
+ * The site removes a jump only if it still has no rating at that moment, and hides it without deleting anything.
+ *
+ * Video ids: `make base-eval` hashes the H.264 copy it makes, which differs from one run to the next, so the same video can
+ * have another id in the new cut. `alias` gives each id the video's stable name (the manifest id, v001…): jumps are compared
+ * and the reference looked up by it, and a new clip of a video already online takes the id it has online, so a video keeps
+ * one id on the page and in its exports.
+ */
+
+export interface OnlineJump {
+  videoId: string;
+  apexS: number;
+  jumpId?: number | null;
+  notes: number;
+}
+
+export interface NewClip {
+  videoId: string;
+  apexS: number;
+  jumpId?: number;
+  file: string;
+  [key: string]: unknown;
+}
+
+export interface Flight {
+  debut_s: number;
+  fin_s: number;
+}
+
+export interface NotationPlan {
+  /** New clips to upload. */
+  add: NewClip[];
+  /** Jumps online to remove (no rating, not found again, outside every reference flight). */
+  remove: OnlineJump[];
+  /** Jumps online kept, with why. */
+  keep: (OnlineJump & { why: 'rated' | 'found-again' | 'in-reference-flight' | 'no-reference' })[];
+  /** New clips not added because a rated jump online is the same jump. */
+  skippedForRated: NewClip[];
+}
+
+/** Pairs each jump online with at most one new clip of the same video, the nearest apexes first, within `toleranceS`. */
+export function matchJumps(online: OnlineJump[], fresh: NewClip[], toleranceS: number): Map<number, number> {
+  const pairs: { i: number; j: number; d: number }[] = [];
+  online.forEach((o, i) =>
+    fresh.forEach((n, j) => {
+      const d = Math.abs(o.apexS - n.apexS);
+      if (o.videoId === n.videoId && d <= toleranceS) pairs.push({ i, j, d });
+    }),
+  );
+  pairs.sort((a, b) => a.d - b.d);
+  const byOnline = new Map<number, number>();
+  const usedFresh = new Set<number>();
+  for (const p of pairs) {
+    if (byOnline.has(p.i) || usedFresh.has(p.j)) continue;
+    byOnline.set(p.i, p.j);
+    usedFresh.add(p.j);
+  }
+  return byOnline;
+}
+
+export function planNotation(
+  online: OnlineJump[],
+  fresh: NewClip[],
+  reference: Map<string, Flight[]>,
+  {
+    toleranceS = 0.35,
+    flightMarginS = 0.15,
+    alias = (videoId: string) => videoId,
+  }: { toleranceS?: number; flightMarginS?: number; alias?: (videoId: string) => string } = {},
+): NotationPlan {
+  const onlineId = new Map(online.map((o) => [alias(o.videoId), o.videoId]));
+  const match = matchJumps(
+    online.map((o) => ({ ...o, videoId: alias(o.videoId) })),
+    fresh.map((n) => ({ ...n, videoId: alias(n.videoId) })),
+    toleranceS,
+  );
+  const matchedFresh = new Set(match.values());
+  const plan: NotationPlan = { add: [], remove: [], keep: [], skippedForRated: [] };
+  online.forEach((o, i) => {
+    const j = match.get(i);
+    if (o.notes > 0) {
+      plan.keep.push({ ...o, why: 'rated' });
+      if (j !== undefined) plan.skippedForRated.push(fresh[j]);
+    } else if (j !== undefined) {
+      plan.keep.push({ ...o, why: 'found-again' });
+    } else {
+      const flights = reference.get(alias(o.videoId));
+      if (!flights) plan.keep.push({ ...o, why: 'no-reference' });
+      else if (flights.some((f) => o.apexS >= f.debut_s - flightMarginS && o.apexS <= f.fin_s + flightMarginS))
+        plan.keep.push({ ...o, why: 'in-reference-flight' });
+      else plan.remove.push(o);
+    }
+  });
+  plan.add = fresh
+    .filter((_, j) => !matchedFresh.has(j))
+    .map((n) => ({ ...n, videoId: onlineId.get(alias(n.videoId)) ?? n.videoId }));
+  return plan;
+}
+
+/** Jumps and videos on the page, before and after the plan. */
+export function planCounts(online: OnlineJump[], plan: NotationPlan) {
+  const videos = (list: { videoId: string }[]) => new Set(list.map((c) => c.videoId)).size;
+  const after = [...plan.keep, ...plan.add];
+  return {
+    before: { jumps: online.length, videos: videos(online), rated: online.filter((o) => o.notes > 0).length },
+    after: { jumps: after.length, videos: videos(after) },
+    added: plan.add.length,
+    removed: plan.remove.length,
+  };
+}
