@@ -81,6 +81,11 @@ Le clone est réservé à la factory : les sessions de travail n'y touchent pas 
 connecté avec un compte qui peut commenter et étiqueter les issues du dépôt. Pour suspendre la factory sans la désinstaller,
 créer un fichier `arret` dans le dossier des données ; le supprimer pour reprendre. Journal : `nuit.log` du même dossier.
 
+**Changer de jeu** (un jeu corrigé est un nouveau jeu daté, règle du banc) : mettre le nouveau jeu dans `jeu`, rejuger sur lui
+les analyses du dernier retenu (`make banc JEU=<nouveau jeu> OUT=<copie des analyses>`), mettre ce `score.json` dans
+`champion_initial` et retirer `champion.json`. Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
+retenue (« pas comparable ») : deux juges différents, l'écart ne dirait rien du code.
+
 Fichiers d'état (dans `donnees`) : `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
 `essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees.json` (durées des
 bancs réussis).

@@ -73,6 +73,13 @@ class Decider(unittest.TestCase):
     def test_premiere_mesure(self):
         self.assertTrue(factory.decider(score(30.0), None)["retenue"])
 
+    def test_jeu_different_pas_comparable(self):
+        nouveau, contre = score(60.0), score(55.1)
+        nouveau["jeu"], contre["jeu"] = "banc-2026-12-10-sauteurs", "banc-2026-12-10"
+        d = factory.decider(nouveau, contre)
+        self.assertFalse(d["retenue"])
+        self.assertIn("pas comparable", d["raison"])
+
 
 class File(unittest.TestCase):
     def test_tri_et_filtre(self):

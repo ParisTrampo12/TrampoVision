@@ -82,6 +82,10 @@ def decider(nouveau: dict, contre: dict | None, gain_min: float = GAIN_MIN, recu
     if contre is None:
         return {"retenue": True, "ecart": None, "reculs": [], "raison": "première mesure"}
     ecart = round(nouveau["score"] - contre["score"], 1)
+    if contre.get("jeu") != nouveau.get("jeu"):
+        # Deux juges différents : l'écart ne dit rien du code. Changer de jeu, c'est changer aussi le dernier retenu.
+        raison = f"jugé sur le jeu {nouveau.get('jeu')}, le dernier retenu sur {contre.get('jeu')} : pas comparable"
+        return {"retenue": False, "ecart": ecart, "reculs": [], "raison": raison}
     reculs = []
     for cle, avant in (contre.get("composantes") or {}).items():
         apres = (nouveau.get("composantes") or {}).get(cle)
