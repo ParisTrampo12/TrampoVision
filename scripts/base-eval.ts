@@ -6,6 +6,8 @@
  *   make base-eval BASE=<folder> IDS=v012,v300          these clips
  *   make base-eval BASE=<folder> COUNT=3 MAX=20         3 clips, their first 20 s only
  *   make base-eval BASE=<folder> ENGINE=rtmpose          with another pose model (src/pose/engines.ts); SECOND=on adds the second look
+ *   make base-eval BASE=<folder> ENGINE=rtmpose-humanart REREAD=on   reads the jumper again during the flights at the clip's rate
+ *   make base-eval BASE=<folder> OUT=<folder>            the results in this folder instead of a new one under resultats/ (banc.py)
  * Each clip is re-encoded to H.264 in a temporary folder (deleted afterwards), opened in the real app in a headless Chromium
  * (advanced mode, Export > Save analysis), as scripts/precompute-samples.mjs does. Nothing leaves the machine: the app runs
  * without the review service and the asset host, and the browser refuses every request that is not to the local server.
@@ -29,7 +31,7 @@ const flag = (name: string) => {
 const baseDir = flag('--base') ?? process.env.TRAMPOVISION_BASE;
 if (!baseDir) {
   console.error(
-    'usage: base-eval --base <folder> [--ids v001,v002] [--count n] [--max seconds] [--engine rtmpose] [--second on] [--port 5191]   (or TRAMPOVISION_BASE=<folder>)',
+    'usage: base-eval --base <folder> [--ids v001,v002] [--count n] [--max seconds] [--engine rtmpose] [--second on] [--reread on] [--out <folder>] [--port 5191]   (or TRAMPOVISION_BASE=<folder>)',
   );
   process.exit(2);
 }
@@ -52,6 +54,11 @@ if (!(POSE_ENGINES as readonly string[]).includes(engine)) {
 const second = flag('--second') ?? 'off';
 if (second !== 'on' && second !== 'off') {
   console.error('[base-eval] --second on|off');
+  process.exit(2);
+}
+const reread = flag('--reread') ?? 'off';
+if (reread !== 'on' && reread !== 'off') {
+  console.error('[base-eval] --reread on|off');
   process.exit(2);
 }
 const port = flag('--port') ? Number(flag('--port')) : 5191;
@@ -91,8 +98,8 @@ const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, e
 // One folder per run, in local time and with the commit: two runs of one day (two versions of the code) stay side by side.
 const now = new Date();
 const day = now.toLocaleDateString('sv-SE'); // AAAA-MM-JJ
-const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}${engine === 'mediapipe' ? '' : `_${engine}`}${second === 'on' ? '_second' : ''}`;
-const outDir = join(resolve(baseDir), 'base', 'resultats', run);
+const run = `${day}_${now.toLocaleTimeString('sv-SE').replace(/:/g, '')}${commit ? `_${commit}` : ''}${engine === 'mediapipe' ? '' : `_${engine}`}${second === 'on' ? '_second' : ''}${reread === 'on' ? '_reread' : ''}`;
+const outDir = flag('--out') ? resolve(flag('--out')!) : join(resolve(baseDir), 'base', 'resultats', run);
 mkdirSync(outDir, { recursive: true });
 const work = mkdtempSync(join(tmpdir(), 'trampovision-base-'));
 /** The seconds of video the analysis sees: the clip's length, or MAX when shorter; empty when the manifest does not say. */
@@ -201,14 +208,15 @@ for (const clip of clips) {
   start = performance.now();
   try {
     await page.addInitScript(
-      ([engine, second]) => {
+      ([engine, second, reread]) => {
         localStorage.setItem('trampovision.language', 'en');
         localStorage.setItem('trampovision.advanced', 'on');
         localStorage.setItem('trampovision.reviewSync', 'off');
         localStorage.setItem('trampovision.engine', engine);
         localStorage.setItem('trampovision.second', second);
+        localStorage.setItem('trampovision.flightReread', reread);
       },
-      [engine, second],
+      [engine, second, reread],
     );
     await page.goto(origin);
     await page.locator('input[type=file]:not([capture])').first().setInputFiles(mp4);

@@ -8,8 +8,18 @@ import { bodySignature, createPixelReader } from '../pose/appearance';
 import { MultiAthleteTracker } from '../pose/selectAthlete';
 import type { EstimatorOptions, Keypoint, PoseEstimator, PoseEstimatorFactory, WorldPoint } from '../pose/types';
 import { disposeVideo, frameSeekTime, loadVideo, seekTo } from '../video/frames';
+import { boxAt, flightWindows, inSpans, jumperSeries } from './flightReread';
 import { analysisStride } from './stride';
-import { inGym, linkTracks, pickByTouch, pickJumpers, smoothCamera, type Seen, type Track } from './jumperTracks';
+import {
+  inGym,
+  linkTracks,
+  pickByTouch,
+  pickJumpers,
+  smoothCamera,
+  type PersonBox,
+  type Seen,
+  type Track,
+} from './jumperTracks';
 import type { PoseTrack } from './types';
 
 /** People detected per frame, at least: the tracker needs to see the others to ignore them. */
@@ -42,6 +52,11 @@ export interface ExtractOptions extends EstimatorOptions {
   createEstimator?: PoseEstimatorFactory;
   /** With an engine that chooses the jumper over the clip: everyone it followed, for "touch the athlete" (`touchedTrack`). */
   onChoice?: (choice: TrackChoice) => void;
+  /**
+   * Experimental (issue #10): with an engine that chooses the jumper over the clip, read the chosen jumper again during the flights at
+   * the clip's own rate (`stride`), on its box from the first reading, without the detector (flightReread.ts).
+   */
+  flightReread?: boolean;
 }
 
 /** Everyone followed over the clip by an engine that `picksByTracks`, in the gym's places, and what it takes to make a track of one. */
@@ -151,8 +166,10 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
         backend: `${backend.engine} (${backend.delegate})`,
       };
       opts.onChoice?.(choice);
-      const picked = pickJumpers(choice.tracks, null, height, fps, athletes);
-      return orderLeftFirst(picked, original).map((jumper) => toPoseTrack(choice, jumper));
+      const picked = orderLeftFirst(pickJumpers(choice.tracks, null, height, fps, athletes), original);
+      if (opts.flightReread && stride > Math.max(opts.stride, analysisStride(opts.sourceFps)) && picked.length)
+        return await rereadFlights(video, estimator, choice, picked, stride, opts);
+      return picked.map((jumper) => toPoseTrack(choice, jumper));
     }
     const times: number[] = [];
     const frames: (Keypoint[] | null)[][] = Array.from({ length: athletes }, () => []);
@@ -199,6 +216,68 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
   } finally {
     estimator.dispose();
   }
+}
+
+/**
+ * The chosen jumpers read again at the clip's own rate (`opts.stride`, 30 a second at most) during their flights, on their boxes from the first reading
+ * (flightReread.ts); between the flights, the first reading's frames where they fall on the new times, nothing elsewhere (the gaps are
+ * bridged by the analysis, as short as the first reading's step).
+ */
+async function rereadFlights(
+  video: HTMLVideoElement,
+  estimator: BoxPoseEstimator,
+  choice: TrackChoice,
+  jumpers: Track[],
+  firstStride: number,
+  opts: ExtractOptions,
+): Promise<PoseTrack[]> {
+  const { videoWidth: width, videoHeight: height, duration } = video;
+  // The clip's own rate, up to the app's (30 a second): a 120 fps film is not read frame by frame.
+  const stride = Math.max(opts.stride, analysisStride(opts.sourceFps));
+  const first = jumpers.map((j) => toPoseTrack(choice, j).frames);
+  const series = jumpers.map((j) => jumperSeries(j.seen, choice.original, choice.times));
+  const spans = series.map((s) => flightWindows(choice.times, s.hips, s.boxHeights));
+  const total = Math.max(1, Math.floor((duration * opts.sourceFps) / stride));
+  const times: number[] = [];
+  const frames: (Keypoint[] | null)[][] = jumpers.map(() => []);
+  opts.onProgress?.(0, total);
+  for (let k = 0; k < total; k++) {
+    if (opts.signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
+    const frame = k * stride;
+    const t = frame / opts.sourceFps;
+    times.push(t);
+    // The first reading's frame at this very frame of the clip, if it read one (matched by frame number, not by time).
+    const i = frame % firstStride === 0 ? frame / firstStride : -1;
+    const toRead: { a: number; box: PersonBox }[] = [];
+    jumpers.forEach((_, a) => {
+      const kept = i >= 0 && i < first[a].length ? first[a][i] : null;
+      frames[a].push(kept);
+      // In a flight, a frame the first reading did not give (between two of its frames, or where it lost the jumper) is read.
+      const box = !kept && inSpans(spans[a], t) ? boxAt(series[a].sightings, t, width, height) : null;
+      if (box) toRead.push({ a, box });
+    });
+    if (toRead.length) {
+      await seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3));
+      const poses = await estimator.detectInBoxes(
+        video,
+        toRead.map((r) => ({ ...r.box, score: 1 })),
+      );
+      toRead.forEach((r, n) => {
+        frames[r.a][k] = poses[n].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility }));
+      });
+    }
+    opts.onProgress?.(k + 1, total);
+  }
+  return frames.map((jumperFrames) => ({
+    width,
+    height,
+    fps: opts.sourceFps / stride,
+    sourceFps: opts.sourceFps,
+    times,
+    frames: jumperFrames,
+    world: times.map(() => null),
+    backend: `${choice.backend}, flights reread`,
+  }));
 }
 
 const isBoxEstimator = (e: PoseEstimator): e is BoxPoseEstimator => 'findPeople' in e && 'detectInBoxes' in e;

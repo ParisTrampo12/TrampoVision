@@ -1,0 +1,176 @@
+"""Tests du banc d'essai, sur des données synthétiques (ni modèle ni vidéo) : python -m unittest discover tools/reference."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from banc import POIDS, composantes, ecrire_md, juger_video, lire_appli, lire_jeu, score, suivi
+
+
+def image_ref(t: float, boite=(100, 100, 200, 300)) -> dict:
+    return {"t": t, "personnes": [{"boite": list(boite), "points": [[0, 0, 1]] * 17}]}
+
+
+def frame(t: float, hanches: tuple[float, float] | None) -> dict:
+    joints = [[0, 0, 0, 0]] * 33
+    if hanches is not None:
+        joints = [[hanches[0], hanches[1], 0.9, 1]] * 33
+    return {"t": t, "detected": hanches is not None, "joints": joints}
+
+
+def saut(debut: float, fin: float, tours: float = 0.0) -> dict:
+    return {"complete": True, "takeoffTimeS": debut, "landingTimeS": fin, "flightTimeS": fin - debut, "turns": tours}
+
+
+def ecrire_appli(dossier: Path, nom: str, frames: list[dict], jumps: list[dict], fps: float = 10.0, autres: list | None = None) -> Path:
+    chemin = dossier / f"{nom}.pose.json"
+    serie = {"source": {"fps": fps}, "frames": frames, "jumps": jumps}
+    if autres:
+        serie["athletes"] = [{"source": {"fps": fps}, "frames": f, "jumps": j} for f, j in autres]
+    chemin.write_text(json.dumps(serie), encoding="utf-8")
+    return chemin
+
+
+class Jeu(unittest.TestCase):
+    def ecrire(self, jeu: dict) -> Path:
+        d = Path(tempfile.mkdtemp())
+        chemin = d / "jeu.json"
+        chemin.write_text(json.dumps(jeu), encoding="utf-8")
+        return chemin
+
+    def test_refuse_un_id_juge_et_de_reglage(self):
+        jeu = {"parties": [{"nom": "club", "base": "b", "reference": "r", "ids": ["v1", "v2"], "reglage": ["v2"]}]}
+        with self.assertRaises(SystemExit):
+            lire_jeu(self.ecrire(jeu))
+
+    def test_refuse_une_partie_incomplete(self):
+        with self.assertRaises(SystemExit):
+            lire_jeu(self.ecrire({"parties": [{"nom": "club", "base": "b", "ids": ["v1"]}]}))
+
+    def test_accepte_un_jeu_correct_chemins_depuis_le_jeu(self):
+        jeu = {"parties": [{"nom": "club", "base": "b", "reference": "r", "ids": ["v1"], "reglage": ["v2"]}]}
+        chemin = self.ecrire(jeu)
+        partie = lire_jeu(chemin)["parties"][0]
+        self.assertEqual(partie["ids"], ["v1"])
+        self.assertEqual(Path(partie["base"]), (chemin.parent / "b").resolve())
+
+
+class Suivi(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.ref = {"images": [image_ref(i / 10) for i in range(10)]}
+        self.choix = {"sauteur": [0] * 10, "vols": []}
+
+    def test_meme_personne_autre_et_personne(self):
+        # 5 instants dans la boîte, 3 ailleurs, 2 sans personne.
+        frames = [frame(i / 10, (150, 200) if i < 5 else (500, 200) if i < 8 else None) for i in range(10)]
+        appli = lire_appli(ecrire_appli(self.d, "a", frames, []))[0]
+        s = suivi(self.ref, self.choix, appli)
+        self.assertEqual(s["instants"], 10)
+        self.assertAlmostEqual(s["suivi"], 0.5)
+        self.assertAlmostEqual(s["autre"], 0.3)
+
+    def test_cadences_differentes(self):
+        # L'appli à 25/3 i/s : chaque instant de la référence trouve l'image la plus proche à une demi-image près.
+        frames = [frame(i * 0.12, (150, 200)) for i in range(7)]
+        appli = lire_appli(ecrire_appli(self.d, "b", frames, [], fps=25 / 3))[0]
+        s = suivi(self.ref, self.choix, appli)
+        self.assertEqual(s["instants"], 8)  # 0,8 s est après la fin de l'appli (0,72 s) plus une demi-image
+        self.assertAlmostEqual(s["suivi"], 1.0)
+
+    def test_instants_sans_sauteur_de_reference_ignores(self):
+        frames = [frame(i / 10, (500, 200)) for i in range(10)]
+        appli = lire_appli(ecrire_appli(self.d, "c", frames, []))[0]
+        choix = {"sauteur": [None] * 10, "vols": []}
+        self.assertEqual(suivi(self.ref, choix, appli)["instants"], 0)
+
+    def test_trous_de_la_relecture_hors_des_vols(self):
+        # Relecture à 25 i/s : hors des vols, seules les images de la première lecture (toutes les 0,12 s) ont un sauteur.
+        frames = [frame(k * 0.04, (150, 200) if k % 3 == 0 else None) for k in range(23)]
+        appli = lire_appli(ecrire_appli(self.d, "d", frames, [], fps=25))[0]
+        s = suivi(self.ref, self.choix, appli)
+        self.assertEqual(s["instants"], 10)
+        self.assertAlmostEqual(s["suivi"], 1.0)
+
+
+class Juger(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.ref = {"images": [image_ref(i / 10) for i in range(60)]}
+        vols = [{"debut_s": a, "fin_s": a + 1.0, "duree_s": 1.0, "tours": t} for a, t in ((0.5, 0.0), (2.0, 1.0), (3.5, 1.0))]
+        self.choix = {"sauteur": [0] * 60, "vols": vols}
+
+    def test_vols_tours_et_etiquettes(self):
+        frames = [frame(i / 10, (150, 200)) for i in range(60)]
+        # Trouve le 1er et le 2e vol (bons tours), rate le 3e, un vol en trop ; deux figures (2e et vol en trop).
+        jumps = [saut(0.5, 1.5), saut(2.0, 3.0, 1.0), saut(4.8, 5.8, 1.5)]
+        appli = lire_appli(ecrire_appli(self.d, "a", frames, jumps))
+        ligne = juger_video({"id": "a1", "nb_actions": "3", "temps_vol": "3,0"}, self.ref, self.choix, appli, "rotation")
+        self.assertEqual((ligne["ref_vols"], ligne["vols_trouves"], ligne["vols_en_trop"]), (3, 2, 1))
+        self.assertEqual((ligne["ref_tournants"], ligne["tournants_trouves"]), (2, 1))
+        self.assertEqual(ligne["figures"], 2)
+        self.assertAlmostEqual(ligne["figures_note"], 1 - 1 / 3, places=3)
+        self.assertAlmostEqual(ligne["temps_vol_note"], 1 - 1 / 3, places=3)
+
+    def test_sans_etiquettes_ni_analyse(self):
+        frames = [frame(i / 10, (150, 200)) for i in range(60)]
+        appli = lire_appli(ecrire_appli(self.d, "b", frames, []))
+        ligne = juger_video({"id": "v1"}, self.ref, self.choix, appli, "rotation")
+        self.assertNotIn("figures_note", ligne)
+        self.assertEqual(juger_video({"id": "v2"}, self.ref, self.choix, None, "rotation")["statut"], "pas d'analyse de l'appli")
+
+    def test_vols_coupes_a_la_fin_de_l_appli(self):
+        # Analyse limitée aux 2 premières secondes (MAX=) : seuls les vols de la référence finis avant comptent.
+        frames = [frame(i / 10, (150, 200)) for i in range(20)]
+        appli = lire_appli(ecrire_appli(self.d, "c", frames, [saut(0.5, 1.5)]))
+        ligne = juger_video({"id": "v3"}, self.ref, self.choix, appli, "rotation")
+        self.assertEqual((ligne["ref_vols"], ligne["vols_trouves"]), (1, 1))
+
+    def test_plusieurs_athletes_juge_le_sauteur_de_la_reference(self):
+        # Le premier athlète de l'appli est ailleurs ; le second est le sauteur de la référence et trouve ses vols.
+        ailleurs = [frame(i / 10, (500, 200)) for i in range(60)]
+        sauteur = [frame(i / 10, (150, 200)) for i in range(60)]
+        appli = lire_appli(ecrire_appli(self.d, "d", ailleurs, [], autres=[(sauteur, [saut(0.5, 1.5)])]))
+        ligne = juger_video({"id": "v4"}, self.ref, self.choix, appli, "rotation")
+        self.assertEqual((ligne["athletes"], ligne["suivi"], ligne["vols_trouves"]), (2, 1.0, 1))
+
+
+class Score(unittest.TestCase):
+    def test_composantes_et_score(self):
+        lignes = [
+            {"statut": "ok", "instants": 10, "suivi": 0.8, "autre": 0.1, "ref_vols": 4, "vols_trouves": 3, "vols_en_trop": 1,
+             "ref_tournants": 2, "tournants_trouves": 1, "figures_note": 0.9, "temps_vol_note": 0.7},
+            {"statut": "ok", "instants": 10, "suivi": 0.6, "autre": 0.3, "ref_vols": 4, "vols_trouves": 3, "vols_en_trop": 1,
+             "ref_tournants": 0, "tournants_trouves": 0},
+            {"statut": "pas d'analyse de l'appli"},
+        ]
+        c = composantes(lignes)
+        self.assertAlmostEqual(c["suivi"], 0.7)
+        self.assertAlmostEqual(c["pas_autre"], 0.8)
+        self.assertAlmostEqual(c["vols"], 0.75)
+        self.assertAlmostEqual(c["tours"], 0.5)
+        self.assertAlmostEqual(c["figures"], 0.9)
+        attendu = 100 * sum(c[k] * w for k, w in POIDS.items()) / sum(POIDS.values())
+        self.assertAlmostEqual(score(c), round(attendu, 1))
+
+    def test_composante_absente_retiree(self):
+        # Sans étiquettes (base du club seule) : le score est la moyenne pondérée des quatre autres.
+        c = {"suivi": 1.0, "pas_autre": 1.0, "vols": 1.0, "tours": 0.0}
+        self.assertAlmostEqual(score(c), round(100 * 0.55 / 0.70, 1))
+        self.assertEqual(score({}), 0.0)
+
+    def test_resume_ecrit(self):
+        d = Path(tempfile.mkdtemp())
+        resultat = {
+            "jeu": "essai", "score": 50.0, "composantes": {"vols": 0.5}, "videos": 1, "analysees": 1, "calcul_par_s_video": 2.0,
+            "parties": [{"nom": "club", "composantes": {"vols": 0.5}, "score": 50.0, "lignes": [{"id": "v1", "statut": "ok"}]}],
+        }
+        ecrire_md(resultat, d / "score.md", {"score": 40.0, "composantes": {"vols": 0.4}}, "essai")
+        texte = (d / "score.md").read_text(encoding="utf-8")
+        self.assertIn("**Score : 50.0/100** (avant : 40.0, écart +10.0)", texte)
+        self.assertIn("0.500 (+0.100)", texte)
+
+
+if __name__ == "__main__":
+    unittest.main()

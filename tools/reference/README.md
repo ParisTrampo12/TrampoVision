@@ -102,3 +102,61 @@ python tools/reference/compteur.py --base <dossier>/base --ids a128,a061 --app <
 ```
 
 Tests : `python -m unittest discover tools/reference`.
+
+## Banc d'essai : un seul score, sur un jeu figé
+
+Un juge stable avant toute boucle d'expérimentation : la même commande, sur les mêmes vidéos, donne un score sur 100 et ses
+composantes, pour comparer deux versions du code ou deux moteurs.
+
+```sh
+make banc JEU=<jeu.json> OUT=<dossier> ENGINE=rtmpose-humanart [REREAD=1] [CONTRE=<dossier précédent>/score.json] [PYTHON=venv/Scripts/python]
+make banc JEU=<jeu.json> OUT=<dossier>     # rejuge les analyses déjà dans <dossier>, sans relancer l'appli
+```
+
+`ENGINE` lance d'abord l'appli (`make base-eval`, un clip à la fois, résultats dans `<dossier>/<partie>/`), puis `banc.py`
+écrit `score.json` et `score.md` (score, composantes par partie, détail par vidéo, secondes de calcul par seconde de vidéo).
+`REREAD=1` active la relecture des vols (ci-dessous). `CONTRE` ajoute l'écart avec un passage précédent.
+
+**Le jeu** est un fichier JSON **hors du dépôt** (les ids et les chemins des bases sont des données internes). Par partie
+(base du club, base Trampoline-AQA…) : `nom`, `base` (le dossier qui contient `base/manifeste.csv`), `reference` (le dossier
+des `<id>.reference.json` de `make reference`, calculés une fois), `cadence` (le `RATE` de cette référence), `max_s` (secondes
+analysées au plus par vidéo, facultatif), `ids` (vidéos jugées) et `reglage` (vidéos qui servent à régler le moteur : le banc
+refuse un id dans les deux listes). Les chemins se lisent depuis le dossier du jeu. La référence se calcule sur les vidéos entières
+(sans `MAX`) : `max_s` coupe l'analyse de l'appli, et le banc ne juge que les vols de la référence finis avant. Un jeu ne
+change plus une fois figé : un autre jeu porte un autre nom. Quand l'appli garde plusieurs athlètes, celui qui est le plus
+souvent le sauteur de la référence est jugé.
+
+**Les composantes** (de 0 à 1, plus haut = mieux) et leur poids :
+
+| composante           | mesure                                                                                                                     | poids |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------- | ----- |
+| suivi                | part des instants où la référence voit le sauteur et où l'appli a les hanches dans sa boîte (moyenne par vidéo)            | 0,20  |
+| pas d'autre personne | 1 − part de ces instants où l'appli a les hanches ailleurs                                                                 | 0,10  |
+| vols                 | F1 des vols de l'appli contre ceux de la référence (même vol : recouvrement de la moitié du plus court), sommés sur le jeu | 0,25  |
+| tours                | vols tournants de la référence (au moins un demi-tour) trouvés avec le bon nombre de tours, à un quart près                | 0,15  |
+| figures              | 1 − écart relatif entre les figures comptées (`compteur.py`) et `nb_actions` (vidéos étiquetées)                           | 0,15  |
+| temps de vol         | 1 − écart relatif entre la somme des vols des figures et `temps_vol` (vidéos étiquetées)                                   | 0,15  |
+
+Score = 100 × moyenne pondérée des composantes mesurées ; une composante sans mesure (jeu sans vidéo étiquetée, sans vol
+tournant) est retirée et les autres gardent leurs proportions. Pourquoi ces poids :
+
+- les **vols** sont l'unité de tout ce que l'appli rend (nombre de sauts, temps de vol, figures) : le poids le plus fort, et un
+  F1 pour qu'un moteur ne gagne ni en trouvant tout deux fois ni en ne rendant que les vols sûrs ;
+- le **suivi** est la condition de tout le reste, mais ses défauts se voient déjà dans les vols : un poids moyen ; **suivre une
+  autre personne** est l'échec le pire (des résultats faux, présentés comme justes) : une composante à part ;
+- **figures** et **temps de vol** viennent d'étiquettes officielles (juges, appareil de mesure) et non d'un autre modèle : 0,30 à
+  elles deux, pour que le score ne récompense pas seulement la ressemblance avec la référence ;
+- les **tours** comptent, mais la référence les mesure en 2D à 8 images par seconde, à un quart de tour près : un poids
+  moindre. Les vrilles ne sont pas mesurées (il faudrait la 3D) : la composante parle des rotations du tronc (saltos).
+
+Limites : la référence n'est pas la vérité (voir plus haut) ; un jeu de quelques dizaines de vidéos laisse quelques points de
+bruit sur le score : un écart de moins de 2 points ne départage pas deux versions. Les temps sont ceux du CPU du serveur, sans
+écran ; pas ceux d'un téléphone.
+
+## Relecture des vols (essai)
+
+Le moteur `rtmpose-humanart` lit le clip à 10 images par seconde au plus (`TRACKS_FPS`, `src/analysis/extractPoseTrack.ts`) :
+assez pour choisir le sauteur, trop peu pour les rotations rapides. Avec la relecture (`localStorage`
+`trampovision.flightReread` = `on`, `make base-eval REREAD=on`, `make banc REREAD=1`), une fois le sauteur choisi, les images
+de ses vols sont relues à la cadence de l'analyse de l'appli (celle du clip jusqu'à 30 i/s), sur sa boîte de la première
+lecture, sans le détecteur (`src/analysis/flightReread.ts`). Pas de réglage dans la page : un essai, à juger sur le banc.
