@@ -73,9 +73,9 @@ describe('planNotation', () => {
     expect(plan.remove.map((r) => r.apexS)).toEqual([]);
     expect(plan.keep.map((k) => k.why)).toEqual(['no-reference', 'no-reference']);
     const all = trustedReference(
-      { vols: [{ debut_s: 0.5, fin_s: 1.5 }], sauteur_vu: 1, sauteur: [0, 0, 0] },
+      { vols: [{ debut_s: 0.5, fin_s: 1.5 }], sauteur_vu: 1, sauteur: [0, 0, 0, 0] },
       null,
-      [1.5, 2, 2.5],
+      [1.5, 2, 2.5, 5],
     )!;
     expect(planNotation([jump('a', 2)], [], new Map([['a', all]])).remove).toHaveLength(1);
   });
@@ -104,6 +104,8 @@ describe('trustedReference', () => {
     const vols = [{ debut_s: 1, fin_s: 2 }];
     expect(trustedReference({ vols, sauteur_vu: 0.8 })).toEqual({ flights: vols, untilS: null });
     expect(trustedReference({ vols, sauteur_vu: 0.8 }, 60)?.untilS).toBe(60);
+    expect(trustedReference({ vols, sauteur_vu: 0.8, sauteur: [0, 0] }, null, [0, 29.9])?.untilS).toBe(29.9);
+    expect(trustedReference({ vols, sauteur_vu: 0.8, sauteur: [0, 0] }, 20, [0, 29.9])?.untilS).toBe(20);
     expect(trustedReference({ vols, sauteur_vu: 0.4 })).toBeUndefined();
     expect(trustedReference({ vols: [], sauteur_vu: 0.9 })).toBeUndefined();
   });

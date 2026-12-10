@@ -45,7 +45,7 @@ export interface Flight {
   fin_s: number;
 }
 
-/** The flights of a video's reference, and where it stops (`max_s` of the reference; null: the whole video). */
+/** The flights of a video's reference, and where it stops (its last image, or `max_s`; null: unknown, the whole video). */
 export interface ReferenceVideo {
   flights: Flight[];
   untilS?: number | null;
@@ -65,7 +65,9 @@ export function trustedReference(
     times && vols.sauteur && times.length === vols.sauteur.length
       ? times.map((t, i) => ({ t, seen: vols.sauteur![i] != null }))
       : undefined;
-  return { flights: vols.vols, untilS: maxS ?? null, ...(seen ? { seen } : {}) };
+  // Where the reference stops: its last image, or max_s if it was cut before (a flight cut by the end is not found).
+  const ends = [maxS, times?.at(-1)].filter((t): t is number => typeof t === 'number');
+  return { flights: vols.vols, untilS: ends.length ? Math.min(...ends) : null, ...(seen ? { seen } : {}) };
 }
 
 /** True when the reference saw the jumper on every one of its images within `halfS` of `t` (and has some there). */

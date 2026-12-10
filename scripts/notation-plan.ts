@@ -126,7 +126,7 @@ if (referenceDir) {
     );
 }
 
-const unknown = [...new Set(online.filter((o) => !o.retire && !manifestId.has(o.videoId)).map((o) => o.videoId))];
+const unknown = [...new Set(online.filter((o) => !manifestId.has(o.videoId)).map((o) => o.videoId))];
 if (unknown.length) {
   console.error(
     `No analysis in RESULTS for ${unknown.length} video(s) online (${unknown.join(', ')}): add their old run.`,
