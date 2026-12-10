@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from banc import POIDS, composantes, ecrire_md, juger_video, lire_appli, lire_jeu, relit_les_vols, score, suivi
+from banc import POIDS, composantes, ecrire_md, fichier_reference, juger_video, lire_appli, lire_jeu, relit_les_vols, score, suivi
 
 
 def image_ref(t: float, boite=(100, 100, 200, 300)) -> dict:
@@ -54,6 +54,18 @@ class Jeu(unittest.TestCase):
         partie = lire_jeu(chemin)["parties"][0]
         self.assertEqual(partie["ids"], ["v1"])
         self.assertEqual(Path(partie["base"]), (chemin.parent / "b").resolve())
+
+    def test_reference_a_part_pour_le_reglage(self):
+        jeu = {"parties": [{"nom": "aqa", "base": "b", "reference": "r", "reference_reglage": "rr", "ids": ["a1"], "reglage": ["a2"]}]}
+        chemin = self.ecrire(jeu)
+        partie = lire_jeu(chemin)["parties"][0]
+        self.assertEqual(fichier_reference(partie, "a1"), (chemin.parent / "r").resolve() / "a1.reference.json")
+        self.assertEqual(fichier_reference(partie, "a2"), (chemin.parent / "rr").resolve() / "a2.reference.json")
+
+    def test_sans_reference_a_part_le_reglage_lit_reference(self):
+        jeu = {"parties": [{"nom": "club", "base": "b", "reference": "r", "ids": ["v1"], "reglage": ["v2"]}]}
+        partie = lire_jeu(self.ecrire(jeu))["parties"][0]
+        self.assertEqual(fichier_reference(partie, "v2").parent, Path(partie["reference"]))
 
     def partie(self, sauteurs) -> dict:
         return {"parties": [{"nom": "aqa", "base": "b", "reference": "r", "ids": ["a1"], "reglage": ["a2"], "sauteurs": sauteurs}]}

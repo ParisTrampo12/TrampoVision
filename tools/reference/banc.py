@@ -79,9 +79,17 @@ def lire_jeu(chemin: Path) -> dict:
         sys.exit("jeu : aucune partie")
     # Les chemins du jeu sont pris depuis le dossier du jeu : base-eval tourne depuis la racine du dépôt, le banc d'ailleurs.
     for partie in jeu["parties"]:
-        for cle in ("base", "reference"):
-            partie[cle] = str((chemin.parent / partie[cle]).resolve())
+        for cle in ("base", "reference", "reference_reglage"):
+            if partie.get(cle):
+                partie[cle] = str((chemin.parent / partie[cle]).resolve())
     return jeu
+
+
+def fichier_reference(partie: dict, i: str) -> Path:
+    """Le `<id>.reference.json` d'une vidéo du jeu : `reference_reglage` (facultatif) pour une vidéo de réglage dont la
+    référence a été calculée à part, `reference` sinon. Le banc ne juge que les vidéos jugées : il ne lit que `reference`."""
+    reglage = partie.get("reference_reglage") if i in (partie.get("reglage") or []) else None
+    return Path(reglage or partie["reference"]) / f"{i}.reference.json"
 
 
 def verifier_sauteurs(partie: dict) -> None:

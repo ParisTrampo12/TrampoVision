@@ -122,7 +122,8 @@ make banc JEU=<jeu.json> OUT=<dossier>     # rejuge les analyses déjà dans <do
 (base du club, base Trampoline-AQA…) : `nom`, `base` (le dossier qui contient `base/manifeste.csv`), `reference` (le dossier
 des `<id>.reference.json` de `make reference`, calculés une fois), `cadence` (le `RATE` de cette référence), `max_s` (secondes
 analysées au plus par vidéo, facultatif), `ids` (vidéos jugées) et `reglage` (vidéos qui servent à régler le moteur : le banc
-refuse un id dans les deux listes). Les chemins se lisent depuis le dossier du jeu. La référence se calcule sur les vidéos entières
+refuse un id dans les deux listes). `reference_reglage` (facultatif) : un autre dossier de références pour les vidéos de
+réglage seules, quand elles ont été calculées à part ; le banc ne le lit pas (il ne juge que `ids`), les planches oui. Les chemins se lisent depuis le dossier du jeu. La référence se calcule sur les vidéos entières
 (sans `MAX`) : `max_s` coupe l'analyse de l'appli, et le banc ne juge que les vols de la référence finis avant. Un jeu ne
 change plus une fois figé : un autre jeu porte un autre nom. Quand l'appli garde plusieurs athlètes, celui qui est le plus
 souvent le sauteur de la référence est jugé.

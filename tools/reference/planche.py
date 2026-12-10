@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from banc import CADENCE_REFERENCE, lire_jeu
+from banc import CADENCE_REFERENCE, fichier_reference, lire_jeu
 
 ROUGE = (40, 40, 230)
 GRIS = (170, 170, 170)
@@ -211,7 +211,7 @@ def main() -> None:
         cadence = float(partie.get("cadence") or CADENCE_REFERENCE)
         manifeste = {l["id"]: l for l in lire_manifeste(Path(partie["base"]), ids)}
         for i in ids:
-            ref = lire_cache(Path(partie["reference"]) / f"{i}.reference.json", cadence, None)
+            ref = lire_cache(fichier_reference(partie, i), cadence, None)
             if ref is None:
                 print(f"[planche] {partie['nom']} {i} : pas de référence à {cadence:g} i/s", flush=True)
                 continue
