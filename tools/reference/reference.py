@@ -20,6 +20,7 @@ import argparse
 import csv
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -36,12 +37,17 @@ from analyse import (
     angle_tronc,
     centre_hanches,
     choisir_par_toucher,
+    choisir_par_touchers,
     choisir_sauteur,
     corriger_camera,
     lisser_camera,
     ecart_points,
+    exclure,
+    personne_touchee,
+    piste_touchee,
     suivre,
     trouver_vols,
+    zone_exclue,
 )
 
 ONNX = "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
@@ -197,12 +203,16 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None,
     }
 
 
-def deduire(ref: dict, toucher: tuple[float, tuple[float, float]] | None = None) -> dict:
-    """Le sauteur et ses vols, à partir de ce que le modèle a trouvé : rejouable sans le modèle, à chaque lancement.
+def preparer(ref: dict, indication: dict | None = None):
+    """Les pistes de la référence, sans les personnes écartées par `indication["exclure"]` (voir `deduire`) : instants,
+    index gardés par image, mouvement de la caméra, personnes gardées par image (coordonnées du gymnase), pistes."""
+    indication = indication or {}
+    instants = [im["t"] for im in ref["images"]]
 
-    `toucher` : (instant en s, point en pixels de l'image) où l'on a touché l'athlète ; le sauteur est alors la personne touchée,
-    et non celle que choisit le score de piste (repli sur le score si personne n'est là)."""
-    images = [
+    def image_de(t: float) -> int:
+        return min(range(len(instants)), key=lambda k: abs(instants[k] - t))
+
+    brutes = [
         [
             Personne(
                 np.array(p["boite"], float), np.array(p["points"], float)[:, :2], np.array(p["points"], float)[:, 2]
@@ -211,14 +221,64 @@ def deduire(ref: dict, toucher: tuple[float, tuple[float, float]] | None = None)
         ]
         for im in ref["images"]
     ]
-    # Suivi et vols dans les coordonnées du gymnase (mouvement de la caméra retiré) ; les index restent ceux de l'image.
+    # Tout se fait dans les coordonnées du gymnase (mouvement de la caméra retiré), exclusions comprises : un juge assis ne
+    # bouge pas dans le gymnase, mais glisse dans l'image quand la caméra suit le sauteur. Les index restent ceux de l'image.
     camera = lisser_camera([tuple(im["camera"]) for im in ref["images"]], 0.15 * float(ref["hauteur"] or 1000))
-    images = corriger_camera(images, camera)
+    gymnase = corriger_camera(brutes, camera)
+    zones = []
+    for z in indication.get("exclure") or []:
+        i = image_de(float(z["t"]))
+        personne = personne_touchee(gymnase[i], (float(z["x"]) - camera[i][0], float(z["y"]) - camera[i][1]))
+        if personne is None:
+            raise ValueError(f"personne à exclure : {z} ne tombe sur aucune personne de la référence")
+        zones.append(zone_exclue(personne, float(z.get("de", -math.inf)), float(z.get("a", math.inf))))
+    # `gardees[i]` : index, dans l'image de la référence, des personnes gardées (le choix rendu garde ces index-là).
+    gardees = exclure(gymnase, instants, zones)
+    images = [[personnes[k] for k in g] for personnes, g in zip(gymnase, gardees)]
     pistes = suivre(images)
+    return instants, gardees, camera, images, pistes
+
+
+def deduire(
+    ref: dict, toucher: tuple[float, tuple[float, float]] | None = None, indication: dict | None = None
+) -> dict:
+    """Le sauteur et ses vols, à partir de ce que le modèle a trouvé : rejouable sans le modèle, à chaque lancement.
+
+    `toucher` : (instant en s, point en pixels de l'image) où l'on a touché l'athlète ; le sauteur est alors la personne touchée,
+    et non celle que choisit le score de piste (repli sur le score si personne n'est là).
+    `indication` : la correction à la main, vérifiée sur planche (« sauteurs » du jeu du banc, planche.py), avec deux clés
+    facultatives :
+    - `exclure` : des personnes à écarter, [{"t", "x", "y", "de", "a"}] : la personne touchée en (x, y) de l'image à t s, et
+      toute personne qui a les hanches au même endroit entre `de` et `a` s (toute la vidéo par défaut) ; voir `analyse.exclure` ;
+    - `sauteur` : le sauteur, [{"t", "x", "y", "de", "a"}], un point par morceau de sa piste (`choisir_par_touchers`), dont
+      seules les images entre `de` et `a` s sont gardées (toute la piste par défaut : bornes pour une piste qui part ensuite
+      sur une autre personne) ; sans, le choix automatique, fait sans les personnes écartées.
+    Elle prime sur `toucher`. Un point qui ne tombe sur personne arrête tout : une correction vérifiée ne se perd pas en silence."""
+    indication = indication or {}
+    instants, gardees, camera, images, pistes = preparer(ref, indication)
+
+    def image_de(t: float) -> int:
+        return min(range(len(instants)), key=lambda k: abs(instants[k] - t))
+
     sauteur = None
-    if toucher is not None:
+    if indication.get("sauteur"):
+        touches = []
+        for point in indication["sauteur"]:
+            i = image_de(float(point["t"]))
+            xy = (float(point["x"]) - camera[i][0], float(point["y"]) - camera[i][1])
+            debut = image_de(float(point["de"])) if "de" in point else 0
+            fin = image_de(float(point["a"])) if "a" in point else len(instants) - 1
+            touches.append((i, xy, debut, fin))
+        for pt, (i, xy, debut, fin) in zip(indication["sauteur"], touches):
+            piste = piste_touchee(pistes, i, xy)
+            if piste is None:
+                raise ValueError(f"sauteur indiqué : {pt} ne tombe sur aucune personne gardée de la référence")
+            if not any(debut <= j <= fin for j in piste.personnes):
+                raise ValueError(f"sauteur indiqué : {pt} ne garde aucune image de sa piste (de, a)")
+        sauteur = choisir_par_touchers(pistes, touches)
+    elif toucher is not None:
         t_touche, point = toucher
-        i = min(range(len(images)), key=lambda k: abs(ref["images"][k]["t"] - t_touche))
+        i = image_de(t_touche)
         # Le point est dans l'image ; les personnes sont dans les coordonnées du gymnase (caméra retirée).
         sauteur = choisir_par_toucher(pistes, i, (point[0] - camera[i][0], point[1] - camera[i][1]))
     if sauteur is None:
@@ -228,7 +288,7 @@ def deduire(ref: dict, toucher: tuple[float, tuple[float, float]] | None = None)
     if sauteur is not None:
         indices = sorted(sauteur.personnes)
         for i in indices:
-            choix[i] = next(k for k, p in enumerate(images[i]) if p is sauteur.personnes[i])
+            choix[i] = gardees[i][next(k for k, p in enumerate(images[i]) if p is sauteur.personnes[i])]
         t = np.array([ref["images"][i]["t"] for i in indices])
         y = np.array([centre_hanches(sauteur.personnes[i])[1] for i in indices])
         angles = np.array([angle_tronc(sauteur.personnes[i].points) for i in indices])

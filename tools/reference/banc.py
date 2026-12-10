@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,7 @@ def lire_jeu(chemin: Path) -> dict:
         communs = sorted(set(partie["ids"]) & set(partie.get("reglage") or []))
         if communs:
             sys.exit(f"jeu : {', '.join(communs)} à la fois jugés et de réglage ({partie['nom']})")
+        verifier_sauteurs(partie)
     if not noms:
         sys.exit("jeu : aucune partie")
     # Les chemins du jeu sont pris depuis le dossier du jeu : base-eval tourne depuis la racine du dépôt, le banc d'ailleurs.
@@ -80,6 +82,44 @@ def lire_jeu(chemin: Path) -> dict:
         for cle in ("base", "reference"):
             partie[cle] = str((chemin.parent / partie[cle]).resolve())
     return jeu
+
+
+def verifier_sauteurs(partie: dict) -> None:
+    """« sauteurs » (facultatif) : la correction à la main du sauteur de la référence, vérifiée sur planche (planche.py), par
+    id de la partie (jugé ou de réglage) : {"exclure": [{"t", "x", "y", "de"?, "a"?}], "sauteur": [{"t", "x", "y", "de"?, "a"?}]},
+    l'une ou l'autre clé ou les deux (voir reference.deduire), ou {"inutilisable": "<raison>"} quand la référence ne voit pas
+    le sauteur (seules les étiquettes sont alors jugées : `juger_video`), et une « note » libre. Elle remplace le choix
+    automatique, qui suit parfois un juge, un pareur ou un spectateur (README, « Banc d'essai »)."""
+    sauteurs = partie.get("sauteurs") or {}
+    if not isinstance(sauteurs, dict):
+        sys.exit(f"jeu : « sauteurs » de {partie['nom']} n'est pas un objet id -> correction")
+    connus = set(partie["ids"]) | set(partie.get("reglage") or [])
+    for i, correction in sauteurs.items():
+        if i not in connus:
+            sys.exit(f"jeu : sauteur corrigé pour {i}, ni jugé ni de réglage ({partie['nom']})")
+        if not isinstance(correction, dict) or not set(correction) <= {"exclure", "sauteur", "inutilisable", "note"}:
+            sys.exit(f"jeu : la correction de {i} n'a que « exclure », « sauteur », « inutilisable » et « note » ({partie['nom']})")
+        if correction.get("inutilisable"):
+            if not isinstance(correction["inutilisable"], str) or correction.get("exclure") or correction.get("sauteur"):
+                sys.exit(f"jeu : « inutilisable » de {i} : une raison (texte), sans « exclure » ni « sauteur » ({partie['nom']})")
+            continue
+        if not (correction.get("exclure") or correction.get("sauteur")):
+            sys.exit(f"jeu : la correction de {i} doit avoir « exclure », « sauteur » ou « inutilisable » ({partie['nom']})")
+        for cle, champs in (("exclure", ("t", "x", "y")), ("sauteur", ("t", "x", "y"))):
+            points = correction.get(cle) or []
+            if not isinstance(points, list):
+                sys.exit(f"jeu : « {cle} » de {i} n'est pas une liste ({partie['nom']})")
+            for point in points:
+                facultatifs = ("de", "a")
+                if (
+                    not isinstance(point, dict)
+                    or any(nombre(point.get(c)) is None for c in champs)
+                    or any(c in point and nombre(point[c]) is None for c in facultatifs)
+                    or not set(point) <= set(champs) | set(facultatifs)
+                ):
+                    sys.exit(f"jeu : « {cle} » de {i} : {point} n'est pas {{{', '.join(champs + facultatifs)}}} ({partie['nom']})")
+                if nombre(point.get("de", 0)) > nombre(point.get("a", math.inf)):
+                    sys.exit(f"jeu : « {cle} » de {i} : {point} finit avant de commencer (de > a) ({partie['nom']})")
 
 
 def nombre(texte) -> float | None:
@@ -159,7 +199,13 @@ def suivi(ref: dict, choix: dict, appli: dict) -> dict:
 
 
 def juger_video(
-    ligne_manifeste: dict, ref: dict, choix: dict, athletes: list[dict] | None, regle: str, max_s: float | None = None
+    ligne_manifeste: dict,
+    ref: dict,
+    choix: dict,
+    athletes: list[dict] | None,
+    regle: str,
+    max_s: float | None = None,
+    sans_reference: bool = False,
 ) -> dict:
     """Les mesures d'une vidéo : suivi, vols et tours contre la référence (`ref`, et `choix`, son sauteur et ses vols :
     reference.deduire) ; figures et temps de vol contre les étiquettes du manifeste s'il y en a. Quand l'appli a gardé plusieurs
@@ -167,7 +213,10 @@ def juger_video(
 
     Une vidéo que l'appli n'a pas analysée (échec, délai dépassé) compte comme tout manqué : sinon un moteur qui échoue sur les
     vidéos difficiles serait mieux noté qu'un moteur qui les analyse mal. Les étiquettes (nombre de figures, temps de vol) portent
-    sur tout l'enchaînement : elles ne sont pas jugées quand l'analyse est coupée à `max_s` secondes."""
+    sur tout l'enchaînement : elles ne sont pas jugées quand l'analyse est coupée à `max_s` secondes.
+
+    `sans_reference` : la référence ne voit pas le sauteur (vérifié sur planche, « inutilisable » dans le jeu) ; le suivi, les
+    vols et les tours ne sont pas jugés (aucun instant, aucun vol de part et d'autre), seules les étiquettes le sont."""
     out: dict = {"id": ligne_manifeste["id"]}
     if athletes:
         appli = max(athletes, key=lambda a: suivi(ref, choix, a)["suivi"])
@@ -192,6 +241,18 @@ def juger_video(
         ref_tournants=bilan["tournants"],
         tournants_trouves=bilan["tournants_trouves"],
     )
+    if sans_reference:
+        out.update(
+            reference="inutilisable",
+            instants=0,
+            suivi=0.0,
+            autre=0.0,
+            ref_vols=0,
+            vols_trouves=0,
+            vols_en_trop=0,
+            ref_tournants=0,
+            tournants_trouves=0,
+        )
     nb = nombre(ligne_manifeste.get("nb_actions"))
     tv = nombre(ligne_manifeste.get("temps_vol"))
     if (nb or tv) and max_s:
@@ -286,6 +347,26 @@ def analyser(partie: dict, dossier: Path, moteur: str, relecture: str | None, po
         sys.exit(f"[banc] {partie['nom']} : make base-eval a échoué (code {fin.returncode}) sans rien analyser")
 
 
+def verifier_corrections(jeu: dict) -> None:
+    """Applique chaque correction du sauteur (« sauteurs ») à sa référence avant de lancer l'appli : un jeu dont un point ne
+    tombe sur personne est refusé tout de suite, et non après des heures d'analyse (la factory prendrait l'échec pour celui de
+    l'expérience)."""
+    from reference import deduire, lire_cache
+
+    for partie in jeu["parties"]:
+        cadence = float(partie.get("cadence") or CADENCE_REFERENCE)
+        for i, correction in (partie.get("sauteurs") or {}).items():
+            if correction.get("inutilisable") or i not in partie["ids"]:
+                continue
+            ref = lire_cache(Path(partie["reference"]) / f"{i}.reference.json", cadence, None)
+            if ref is None:
+                continue
+            try:
+                deduire(ref, indication=correction)
+            except ValueError as e:
+                sys.exit(f"[banc] {partie['nom']} {i} : {e}")
+
+
 def juger(jeu: dict, sortie: Path, regle: str) -> dict:
     from reference import deduire, lire_cache, lire_manifeste
 
@@ -303,7 +384,16 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
                 lignes.append({"id": i, "statut": f"pas de référence à {cadence:g} i/s (make reference RATE={cadence:g})"})
                 continue
             appli = lire_appli(dossier / f"{i}.pose.json")
-            lignes.append(juger_video(manifeste[i], ref, deduire(ref), appli, regle, partie.get("max_s")))
+            indication = (partie.get("sauteurs") or {}).get(i)
+            inutilisable = bool((indication or {}).get("inutilisable"))
+            try:
+                choix = {"sauteur": [None] * len(ref["images"]), "vols": []} if inutilisable else deduire(ref, indication=indication)
+            except ValueError as e:
+                sys.exit(f"[banc] {partie['nom']} {i} : {e}")
+            ligne = juger_video(manifeste[i], ref, choix, appli, regle, partie.get("max_s"), inutilisable)
+            if indication:
+                ligne["sauteur"] = "corrigé"
+            lignes.append(ligne)
         c_s, v_s = lire_temps(dossier)
         calcul += c_s
         video += v_s
@@ -313,6 +403,7 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
                 "nom": partie["nom"],
                 "videos": len(lignes),
                 "analysees": sum(1 for l in lignes if l.get("statut") == "ok"),
+                "sauteurs_corriges": sum(1 for l in lignes if l.get("sauteur") == "corrigé"),
                 "composantes": c,
                 "score": score(c),
                 "calcul_par_s_video": round(c_s / v_s, 1) if v_s else None,
@@ -393,6 +484,7 @@ def main() -> None:
     jeu = lire_jeu(a.jeu)
     a.sortie = a.sortie.resolve()
     a.sortie.mkdir(parents=True, exist_ok=True)
+    verifier_corrections(jeu)
     if a.moteur:
         for partie in jeu["parties"]:
             analyser(partie, a.sortie / partie["nom"], a.moteur, a.relecture, a.port, a.racine.resolve())

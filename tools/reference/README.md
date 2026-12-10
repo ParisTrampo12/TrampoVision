@@ -44,7 +44,7 @@ trouvés et en trop pour l'appli. L'option `--toucher` simule « touchez l'athl�
 la référence voit le sauteur pour la première fois) au lieu de celle que choisit le score de piste.
 
 Le sauteur de la référence n'est pas toujours le bon (voir les limites plus bas) : un écart sur une vidéo se regarde sur planche
-avant d'en conclure quoi que ce soit.
+(`make planche`, plus bas) avant d'en conclure quoi que ce soit.
 
 ## Ce que la référence mesure
 
@@ -126,6 +126,52 @@ refuse un id dans les deux listes). Les chemins se lisent depuis le dossier du j
 (sans `MAX`) : `max_s` coupe l'analyse de l'appli, et le banc ne juge que les vols de la référence finis avant. Un jeu ne
 change plus une fois figé : un autre jeu porte un autre nom. Quand l'appli garde plusieurs athlètes, celui qui est le plus
 souvent le sauteur de la référence est jugé.
+
+**Le sauteur de la référence, vérifié et corrigé.** Le choix automatique se trompe parfois, surtout en diffusion
+(Trampoline-AQA, issue #18) : un juge assis derrière la toile prend la piste du sauteur quand celui-ci passe devant lui et la
+garde, `joindre` colle un spectateur en tribune, une piste part sur un autre athlète au fond du gymnase. Chaque vidéo d'un jeu
+se vérifie sur planche avant de le figer :
+
+```sh
+make planche JEU=<jeu.json> OUT=<dossier hors du dépôt> [IDS=<id>] [PARTIES=aqa]
+```
+
+Une image par vidéo (`<partie>/<id>.jpg`) : 16 instants répartis sur la vidéo, ou sur ses `max_s` premières secondes (ce que juge
+le banc ; `--toute` pour toute la vidéo), le sauteur de la référence en rouge, les autres personnes en gris, chacune avec le
+numéro de sa piste (« x » : personne écartée par la correction, ou seconde boîte d'une même personne), et en bas la hauteur de
+ses hanches et ses vols : une courbe plate est une personne immobile. Les planches montrent des personnes filmées : elles restent
+sur la machine, jamais dans le dépôt.
+
+Une erreur se corrige dans le jeu, par `sauteurs` (dans la partie, par id jugé ou de réglage) :
+
+```json
+"sauteurs": {
+  "<id>": {
+    "exclure": [{ "t": 16.9, "x": 955, "y": 826 }],
+    "sauteur": [{ "t": 4.68, "x": 918, "y": 512 }, { "t": 26.04, "x": 928, "y": 320, "a": 30 }],
+    "note": "juge derrière la toile collé au sauteur"
+  },
+  "<id2>": { "inutilisable": "la référence ne voit le sauteur qu'en gros plan" }
+}
+```
+
+- `exclure` : la personne touchée au point (x, y) de l'image à `t` s, retrouvée sur chaque image entre `de` et `a` s (toute
+  la vidéo par défaut) par ses hanches, dans le gymnase (mouvement de la caméra retiré), à 0,4 de sa taille près : un juge,
+  un pareur ou un spectateur immobile. Les hanches et non la boîte : celle d'un juge assis change de taille d'une image à
+  l'autre. Une seule personne retirée par image, la plus proche : le sauteur qui touche la toile devant le juge reste, et ses
+  vols avec lui. Un point par plan de caméra (le gymnase change d'un plan à l'autre).
+- `sauteur` : un point par morceau de la piste du sauteur ; les morceaux sont réunis, puis ce qui les prolonge est joint comme
+  d'habitude. `de` et `a` ne gardent qu'une partie d'une piste qui part ensuite sur une autre personne. Sans `sauteur`, le
+  choix automatique est refait sans les personnes écartées. `python tools/reference/planche.py --jeu <jeu.json> --out <dossier> --points <id> 12,40` écrit les points qui
+  désignent les pistes 12 et 40 de la planche (les numéros de piste changent avec `exclure` : refaire la planche d'abord).
+- `inutilisable` : la référence ne voit pas le sauteur (trop petit, flou) ; aucune correction ne la rattrape. Le suivi, les
+  vols et les tours ne sont pas jugés sur cette vidéo, les étiquettes (figures, temps de vol) le sont.
+
+Un point qui ne tombe sur personne, ou une fenêtre `de`/`a` qui ne garde rien, arrête le banc avant l'analyse de l'appli :
+une correction vérifiée ne se perd pas en silence. Corriger le sauteur
+change le juge : c'est un nouveau jeu, sous un autre nom, et la mesure du dernier retenu se refait dessus (sans relancer
+l'appli : `make banc JEU=<nouveau jeu> OUT=<copie des analyses>`). `score.json` compte par partie les vidéos corrigées
+(`sauteurs_corriges`).
 
 **Les composantes** (de 0 à 1, plus haut = mieux) et leur poids :
 

@@ -387,6 +387,41 @@ def choisir_par_toucher(pistes: list[Piste], image: int, point: tuple[float, flo
     """La piste de la personne qu'on a touchée sur l'image `image` (« touchez l'athlète ») : celle dont la boîte contient le
     point, la plus petite si plusieurs, sinon la plus proche à moins d'une taille ; avec les morceaux qui la prolongent
     (`joindre`). None si personne n'est là."""
+    choisie = piste_touchee(pistes, image, point)
+    if choisie is None:
+        return None
+    return joindre(choisie, [p for p in pistes if p is not choisie])
+
+
+def choisir_par_touchers(
+    pistes: list[Piste], touches: list[tuple[int, tuple[float, float]] | tuple[int, tuple[float, float], int, int]]
+) -> Piste | None:
+    """Le sauteur indiqué à la main en plusieurs points (image, point[, première, dernière image gardées]) : les pistes touchées
+    sont réunies (le sauteur perdu à un changement de plan, ou dont la piste se fond avec celle d'un pareur, se désigne une
+    fois par morceau), réduites à leurs bornes s'il y en a (une piste qui part ensuite sur une autre personne), puis les
+    morceaux qui les prolongent sont joints (`joindre`). Quand deux pistes touchées ont la même image, la personne de la
+    première touche est gardée. None si aucune touche ne tombe sur une personne."""
+    touchees: list[Piste] = []
+    reunie: Piste | None = None
+    for touche in touches:
+        image, point = touche[0], touche[1]
+        debut, fin = (touche[2], touche[3]) if len(touche) > 2 else (-math.inf, math.inf)
+        p = piste_touchee(pistes, image, point)
+        if p is None:
+            continue
+        touchees.append(p)
+        if reunie is None:
+            reunie = Piste(p.ident, {})
+        for i, personne in p.personnes.items():
+            if debut <= i <= fin:
+                reunie.personnes.setdefault(i, personne)
+    if reunie is None or not reunie.personnes:
+        return None
+    return joindre(reunie, [p for p in pistes if all(p is not t for t in touchees)])
+
+
+def piste_touchee(pistes: list[Piste], image: int, point: tuple[float, float]) -> Piste | None:
+    """La piste (seule, sans `joindre`) de la personne touchée sur l'image `image` : voir `choisir_par_toucher`."""
     touchees = [p for p in pistes if image in p.personnes]
     if not touchees:
         return None
@@ -403,4 +438,52 @@ def choisir_par_toucher(pistes: list[Piste], image: int, point: tuple[float, flo
         choisie = min(touchees, key=lambda p: float(np.linalg.norm(p.personnes[image].centre() - np.array(point))))
         if np.linalg.norm(choisie.personnes[image].centre() - np.array(point)) > choisie.personnes[image].hauteur():
             return None
-    return joindre(choisie, [p for p in pistes if p is not choisie])
+    return choisie
+
+
+# Rayon d'exclusion autour des hanches d'une personne écartée, en hauteurs de sa boîte (au moins EXCLUSION_MIN_PX).
+EXCLUSION_RAYON = 0.4
+EXCLUSION_MIN_PX = 12.0
+
+
+def personne_touchee(personnes: list[Personne], point: tuple[float, float]) -> Personne | None:
+    """La personne touchée en `point` sur une image : la plus petite boîte qui le contient, sinon None."""
+    x, y = point
+    dedans = [p for p in personnes if p.boite[0] <= x <= p.boite[2] and p.boite[1] <= y <= p.boite[3]]
+    if not dedans:
+        return None
+    return min(dedans, key=lambda p: p.hauteur())
+
+
+def zone_exclue(personne: Personne, debut: float, fin: float) -> tuple[float, float, np.ndarray, float]:
+    """La zone qu'occupe une personne immobile, de `debut` à `fin` (s) : ses hanches et un rayon."""
+    return debut, fin, centre_hanches(personne), max(EXCLUSION_RAYON * personne.hauteur(), EXCLUSION_MIN_PX)
+
+
+def exclure(
+    images: list[list[Personne]], instants: list[float], zones: list[tuple[float, float, np.ndarray, float]]
+) -> list[list[int]]:
+    """Les index des personnes gardées sur chaque image, une fois retirée, pour chaque zone exclue (`zone_exclue`) active à
+    cet instant, la personne dont les hanches sont dans la zone et au plus près de son centre.
+
+    Sert à écarter une personne immobile (juge assis derrière la toile, pareur) que le suivi confond avec le sauteur quand il
+    passe devant elle : la piste du sauteur saute alors sur elle et y reste. Les hanches et non la boîte : la boîte d'un juge
+    assis change de taille d'une image à l'autre (table, jambes, de 60 à 450 pixels sur une même vidéo), ses hanches restent au
+    même endroit, à quelques centièmes de sa taille près. Une seule personne par zone et par image : le sauteur qui touche la
+    toile devant le juge a les hanches dans la zone lui aussi, mais plus loin du centre que le juge, et le retirer ferait perdre
+    les contacts qui bornent ses vols. Il n'est retiré que si le juge, caché par lui, n'est pas vu sur cette image."""
+    gardees = []
+    for personnes, t in zip(images, instants):
+        retirees = set()
+        for t0, t1, c, r in zones:
+            if not t0 <= t <= t1:
+                continue
+            dedans = [
+                (float(np.linalg.norm(centre_hanches(p) - c)), k)
+                for k, p in enumerate(personnes)
+                if k not in retirees and np.linalg.norm(centre_hanches(p) - c) < r
+            ]
+            if dedans:
+                retirees.add(min(dedans)[1])
+        gardees.append([k for k in range(len(personnes)) if k not in retirees])
+    return gardees

@@ -137,6 +137,11 @@ banc: ## One score of an app engine on a frozen set of videos (tools/reference/b
 	@test -z "$(ENGINE)" || test -d node_modules/playwright-core || npm i --no-save playwright-core
 	$(PYTHON) tools/reference/banc.py --jeu "$(JEU)" --sortie "$(OUT)" $(if $(ENGINE),--moteur $(ENGINE)) $(if $(REREAD),--relecture $(REREAD)) $(if $(CONTRE),--contre "$(CONTRE)")
 
+planche: ## Contact sheets of the jumper chosen by the reference, per video of a frozen set (tools/reference/planche.py): JEU= OUT= [IDS=] [PARTIES=]
+	$(call require,JEU,make planche JEU=<frozen set .json outside the repo> OUT=<folder outside the repo> [IDS=<id>,<id>] [PARTIES=aqa] [PYTHON=venv/Scripts/python]  (see tools/reference/README.md))
+	$(call require,OUT,make planche JEU=<frozen set .json> OUT=<folder outside the repo> [IDS=<id>,<id>] [PARTIES=aqa])
+	$(PYTHON) tools/reference/planche.py --jeu "$(JEU)" --out "$(OUT)" $(if $(IDS),--ids $(IDS)) $(if $(PARTIES),--parties $(PARTIES))
+
 reference-test: ## Unit tests of the reference analysis (needs numpy)
 	$(PYTHON) -m unittest discover -s tools/reference
 

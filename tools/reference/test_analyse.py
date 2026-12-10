@@ -5,7 +5,22 @@ import unittest
 
 import numpy as np
 
-from analyse import Personne, apparier_vols, retirer_doublons, bilan_vols, choisir_par_toucher, choisir_sauteur, ecart_coco, ecart_points, suivre, trouver_vols
+from analyse import (
+    Personne,
+    apparier_vols,
+    bilan_vols,
+    choisir_par_toucher,
+    choisir_par_touchers,
+    choisir_sauteur,
+    ecart_coco,
+    ecart_points,
+    exclure,
+    personne_touchee,
+    retirer_doublons,
+    suivre,
+    trouver_vols,
+    zone_exclue,
+)
 
 
 def personne(cx: float, cy: float, taille: float = 100.0, angle: float = 0.0) -> Personne:
@@ -241,3 +256,58 @@ class ChoisirParToucher(unittest.TestCase):
     def test_personne_la_ou_l_on_touche(self):
         images = [[personne(100, 500)] for _ in range(5)]
         self.assertIsNone(choisir_par_toucher(suivre(images), 2, (900, 100)))
+
+
+class CorrectionALaMain(unittest.TestCase):
+    """Le sauteur de la référence corrigé à la main (« sauteurs » du jeu du banc, issue #18)."""
+
+    def test_juge_immobile_exclu_par_ses_hanches(self):
+        # Un juge assis (hanches fixes, boîte qui change de taille) et un sauteur qui passe devant lui une image sur dix.
+        juge = [personne(500, 500, taille=60 if i % 2 else 160) for i in range(20)]
+        sauteur = [personne(500, 500) if i % 10 == 0 else personne(520, 300 - 10 * (i % 10)) for i in range(20)]
+        images = [[j, s] for j, s in zip(juge, sauteur)]
+        instants = [i / 10 for i in range(20)]
+        zone = zone_exclue(personne_touchee(images[3], (500, 500)), -math.inf, math.inf)
+        gardees = exclure(images, instants, [zone])
+        # Le juge est retiré de toutes les images, quelle que soit sa boîte ; le sauteur reste partout, même quand il touche
+        # la toile devant le juge (une seule personne retirée par zone : les contacts qui bornent ses vols restent).
+        self.assertTrue(all(0 not in g for g in gardees))
+        self.assertTrue(all(1 in g for g in gardees))
+
+    def test_sauteur_retire_seulement_si_le_juge_est_cache(self):
+        juge = personne(500, 500)
+        sauteur = personne(510, 505)
+        images = [[juge, personne(520, 200)], [sauteur]]
+        zone = zone_exclue(juge, -math.inf, math.inf)
+        self.assertEqual(exclure(images, [0.0, 0.1], [zone]), [[1], []])
+
+    def test_exclusion_bornee_dans_le_temps(self):
+        images = [[personne(500, 500)] for _ in range(10)]
+        instants = [i / 10 for i in range(10)]
+        zone = zone_exclue(images[0][0], 0.3, 0.6)
+        gardees = exclure(images, instants, [zone])
+        self.assertEqual([len(g) for g in gardees], [1, 1, 1, 0, 0, 0, 0, 1, 1, 1])
+
+    def test_personne_touchee_la_plus_petite(self):
+        grande, petite = personne(500, 500, taille=400), personne(500, 500, taille=100)
+        self.assertIs(personne_touchee([grande, petite], (500, 500)), petite)
+        self.assertIsNone(personne_touchee([petite], (900, 900)))
+
+    def test_pistes_touchees_reunies(self):
+        # Le sauteur perdu à mi-chemin (changement de plan) : deux pistes loin l'une de l'autre, désignées chacune.
+        images = [[personne(100, 500), personne(800, 200)] for _ in range(5)] + [[personne(400, 300), personne(800, 200)] for _ in range(5)]
+        pistes = suivre(images)
+        piste = choisir_par_touchers(pistes, [(2, (100, 500)), (7, (400, 300))])
+        self.assertEqual(len(piste.personnes), 10)
+        self.assertTrue(all(p.centre()[0] < 700 for p in piste.personnes.values()))
+
+    def test_bornes_d_une_piste_touchee(self):
+        # Une piste qui part sur une autre personne après l'image 5 : seules ses images 0 à 5 sont gardées.
+        images = [[personne(100, 500)] for _ in range(10)]
+        pistes = suivre(images)
+        piste = choisir_par_touchers(pistes, [(2, (100, 500), 0, 5)])
+        self.assertEqual(sorted(piste.personnes), [0, 1, 2, 3, 4, 5])
+
+    def test_touches_dans_le_vide(self):
+        images = [[personne(100, 500)] for _ in range(5)]
+        self.assertIsNone(choisir_par_touchers(suivre(images), [(2, (900, 100))]))

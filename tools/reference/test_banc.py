@@ -55,6 +55,30 @@ class Jeu(unittest.TestCase):
         self.assertEqual(partie["ids"], ["v1"])
         self.assertEqual(Path(partie["base"]), (chemin.parent / "b").resolve())
 
+    def partie(self, sauteurs) -> dict:
+        return {"parties": [{"nom": "aqa", "base": "b", "reference": "r", "ids": ["a1"], "reglage": ["a2"], "sauteurs": sauteurs}]}
+
+    def test_accepte_les_corrections_du_sauteur(self):
+        sauteurs = {
+            "a1": {"exclure": [{"t": 1.0, "x": 5, "y": 6, "de": 0, "a": 3}], "sauteur": [{"t": 2, "x": 1, "y": 2, "a": 4.5}], "note": "juge"},
+            "a2": {"inutilisable": "la référence ne voit pas le sauteur"},
+        }
+        self.assertEqual(lire_jeu(self.ecrire(self.partie(sauteurs)))["parties"][0]["sauteurs"], sauteurs)
+
+    def test_refuse_une_correction_mal_formee(self):
+        for sauteurs in (
+            {"a3": {"sauteur": [{"t": 1, "x": 1, "y": 1}]}},  # ni jugée ni de réglage
+            {"a1": {}},  # vide
+            {"a1": {"sauteur": [{"t": 1, "x": 1}]}},  # point incomplet
+            {"a1": {"sauteur": [{"t": 1, "x": 1, "y": 1, "k": 2}]}},  # clé inconnue
+            {"a1": {"inutilisable": "raison", "sauteur": [{"t": 1, "x": 1, "y": 1}]}},  # inutilisable et corrigé
+            {"a1": {"autre": 1}},
+            {"a1": [{"t": 1, "x": 1, "y": 1}]},  # ancienne forme
+            {"a1": {"exclure": [{"t": 1, "x": 1, "y": 1, "de": 5, "a": 2}]}},  # finit avant de commencer
+        ):
+            with self.subTest(sauteurs=sauteurs), self.assertRaises(SystemExit):
+                lire_jeu(self.ecrire(self.partie(sauteurs)))
+
 
 class Suivi(unittest.TestCase):
     def setUp(self):
@@ -152,6 +176,20 @@ class Juger(unittest.TestCase):
         appli = lire_appli(ecrire_appli(self.d, "d", ailleurs, [], autres=[(sauteur, [saut(0.5, 1.5)])]))
         ligne = juger_video({"id": "v4"}, self.ref, self.choix, appli, "rotation")
         self.assertEqual((ligne["athletes"], ligne["suivi"], ligne["vols_trouves"]), (2, 1.0, 1))
+
+    def test_reference_inutilisable_seules_les_etiquettes(self):
+        # La référence ne voit pas le sauteur : ni suivi, ni vols, ni tours ; les étiquettes restent jugées.
+        frames = [frame(i / 10, (150, 200)) for i in range(60)]
+        appli = lire_appli(ecrire_appli(self.d, "f", frames, [saut(0.5, 1.5), saut(2.0, 3.0, 1.0)]))
+        vide = {"sauteur": [None] * 60, "vols": []}
+        ligne = juger_video({"id": "a4", "nb_actions": "2", "temps_vol": "2,0"}, self.ref, vide, appli, "rotation", None, True)
+        self.assertEqual(ligne["reference"], "inutilisable")
+        self.assertEqual((ligne["instants"], ligne["ref_vols"], ligne["vols_en_trop"], ligne["ref_tournants"]), (0, 0, 0, 0))
+        self.assertIn("figures_note", ligne)
+        c = composantes([ligne])
+        self.assertNotIn("suivi", c)
+        self.assertNotIn("vols", c)
+        self.assertIn("temps_vol", c)
 
 
 class Score(unittest.TestCase):
