@@ -164,6 +164,12 @@ notation-clips: node_modules ## Short clips per jump for the PT12 jump rating pa
 	$(call require,VIDEO,make notation-clips FILE=eval/x.dataset.json VIDEO=clip.mp4 [OUT=dir] [DRY_RUN=1])
 	npx vite-node scripts/notation-clips.ts $(FILE) --video $(VIDEO) $(if $(OUT),--out $(OUT)) $(if $(DRY_RUN),--dry-run)
 
+notation-plan: node_modules ## Replace the rating page's clips without losing a rating (website#181): ONLINE= CLIPS= RESULTS= [REFERENCE=] [WRITE=1]
+	$(call require,ONLINE,make notation-plan ONLINE=online.json CLIPS=<folder of make notation-clips> RESULTS=<folder>[,<folder>] [REFERENCE=<folder>] [WRITE=1])
+	$(call require,CLIPS,make notation-plan ONLINE=online.json CLIPS=<folder> RESULTS=<folder> [REFERENCE=<folder>] [WRITE=1])
+	$(call require,RESULTS,make notation-plan ONLINE=online.json CLIPS=<folder> RESULTS=<folder> [REFERENCE=<folder>] [WRITE=1])
+	npx vite-node scripts/notation-plan.ts --online "$(ONLINE)" --clips "$(CLIPS)" --results "$(RESULTS)" $(if $(REFERENCE),--reference "$(REFERENCE)") $(if $(WRITE),--write)
+
 eval-jev: node_modules ## Compare Jev with the classifier (needs TYPESAFE_API_KEY): FILE= [DEBUG=1] [ALL=1]
 	$(call require,FILE,TYPESAFE_API_KEY=... make eval-jev FILE=eval/export.ndjson [DEBUG=1] [ALL=1])
 	npx vite-node scripts/jev-eval.ts $(FILE) $(if $(DEBUG),--debug) $(if $(ALL),--all)
