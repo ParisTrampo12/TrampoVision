@@ -50,6 +50,7 @@ import { fitTrackToClip } from './motion/fitTrack';
 import { receiveHandoff, type Handoff, type PageSettings } from './motion/handoff';
 import { withMotionMask } from './motion/maskedEstimator';
 import { estimatorFactory, picksByTracks, POSE_ENGINES } from './pose/engines';
+import { FLIGHT_REREAD, rereadsFlights, type FlightRereadSetting } from './analysis/flightReread';
 import { loadSample, loadSampleSeries, loadSamples, type Sample } from './video/sample';
 import { readBundle, writeBundle } from './video/bundle';
 import {
@@ -301,8 +302,9 @@ function AppView({ playhead }: { playhead: Playhead }) {
   // readings are merged (analysis/refinePose.ts). Slower, and a 200 MB model the first time.
   const [secondFlag, setSecondFlag] = useLocalStorage<'on' | 'off'>('trampovision.second', 'off', MOTION);
   const secondLook = secondFlag === 'on';
-  // Experimental, no control in the page (issue #10): set by scripts/base-eval.ts --reread on to measure it.
-  const [flightReread] = useLocalStorage<'on' | 'off'>('trampovision.flightReread', 'off', MOTION);
+  // The reread of the flights (issues #10, #12): on by default with rtmpose-humanart (`auto`), no control in the page;
+  // `off` in localStorage turns it off (scripts/base-eval.ts --reread off).
+  const [flightReread] = useLocalStorage<FlightRereadSetting>('trampovision.flightReread', 'auto', FLIGHT_REREAD);
   // The settings are a popup over the app: from the first screen as well as from an open clip.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useAbout();
@@ -977,7 +979,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
         onChoice: (choice) => {
           choiceRef.current = choice;
         },
-        flightReread: flightReread === 'on',
+        flightReread: rereadsFlights(flightReread, engineNow),
         createEstimator: live
           ? withMotionMask(estimatorFactory(engineNow), {
               // The detector keeps its one box (the zoom view and the mask were measured with it); the choice of the jumper

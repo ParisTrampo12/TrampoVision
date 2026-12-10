@@ -6,6 +6,7 @@ import {
   hipsInBox,
   inSpans,
   jumperSeries,
+  rereadsFlights,
   rereadStep,
   type Sighting,
 } from './flightReread';
@@ -134,5 +135,20 @@ describe('bridgeOutsideFlights', () => {
     const sparse = times.map((_, i) => (i === 0 || i === 12 ? pose(0, 0) : null));
     bridgeOutsideFlights(times, sparse, () => false, 0.11);
     expect(sparse.filter(Boolean)).toHaveLength(2);
+  });
+});
+
+describe('rereadsFlights', () => {
+  it('rereads by default with rtmpose-humanart only (issue #12)', () => {
+    expect(rereadsFlights('auto', 'rtmpose-humanart')).toBe(true);
+    expect(rereadsFlights('auto', 'mediapipe')).toBe(false);
+    expect(rereadsFlights('auto', 'rtmpose')).toBe(false);
+    expect(rereadsFlights('auto', undefined)).toBe(false);
+  });
+
+  it('can be turned off, or forced', () => {
+    expect(rereadsFlights('off', 'rtmpose-humanart')).toBe(false);
+    expect(rereadsFlights('on', 'rtmpose-humanart')).toBe(true);
+    expect(rereadsFlights('on', 'mediapipe')).toBe(true);
   });
 });

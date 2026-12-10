@@ -4,7 +4,7 @@ Le jeu (fichier JSON hors du dépôt : les ids et les chemins des bases sont des
 club, base Trampoline-AQA…), la base, le dossier de la référence RTMPose-x déjà calculée (`make reference`), les ids à juger,
 et ceux qui servent à régler le moteur (jamais jugés : le banc refuse un id dans les deux listes).
 
-  python banc.py --jeu <jeu.json> --sortie <dossier> --moteur rtmpose-humanart [--relecture]   analyse (make base-eval) puis score
+  python banc.py --jeu <jeu.json> --sortie <dossier> --moteur rtmpose-humanart [--relecture on|off]   analyse (make base-eval) puis score
   python banc.py --jeu <jeu.json> --sortie <dossier>                                          score des analyses déjà dans <sortie>
   python banc.py ... --contre <autre dossier>/score.json                                      et l'écart avec un score précédent
 
@@ -251,7 +251,14 @@ def lire_temps(dossier: Path) -> tuple[float, float]:
     return sum(float(l["analyse_s"]) for l in lignes), sum(float(l["video_s"]) for l in lignes)
 
 
-def analyser(partie: dict, dossier: Path, moteur: str, relecture: bool, port: int) -> None:
+def relit_les_vols(moteur: str | None, relecture: str | None) -> bool:
+    """Si l'appli relit les vols : forcé par --relecture, sinon son défaut (rereadsFlights, src/analysis/flightReread.ts)."""
+    if relecture:
+        return relecture == "on"
+    return moteur == "rtmpose-humanart"
+
+
+def analyser(partie: dict, dossier: Path, moteur: str, relecture: str | None, port: int) -> None:
     """Lance make base-eval (scripts/base-eval.ts) sur les ids de la partie, résultats dans `dossier`."""
     npx = shutil.which("npx") or shutil.which("npx.cmd")
     if not npx:
@@ -261,7 +268,7 @@ def analyser(partie: dict, dossier: Path, moteur: str, relecture: bool, port: in
     if partie.get("max_s"):
         commande += ["--max", str(partie["max_s"])]
     if relecture:
-        commande += ["--reread", "on"]
+        commande += ["--reread", relecture]
     # Les analyses d'un passage précédent dans le même dossier ne doivent pas être jugées à la place de celles-ci.
     for i in partie["ids"]:
         (dossier / f"{i}.pose.json").unlink(missing_ok=True)
@@ -362,7 +369,11 @@ def main() -> None:
     p.add_argument("--jeu", type=Path, required=True, help="le jeu figé (JSON hors du dépôt)")
     p.add_argument("--sortie", type=Path, required=True, help="dossier des analyses de l'appli et du score")
     p.add_argument("--moteur", help="lance d'abord l'appli avec ce moteur (src/pose/engines.ts) ; sinon juge ce qui est déjà dans --sortie")
-    p.add_argument("--relecture", action="store_true", help="avec --moteur : relit le sauteur pendant les vols à la cadence du clip")
+    p.add_argument(
+        "--relecture",
+        choices=("on", "off"),
+        help="avec --moteur : force la relecture des vols (on) ou la coupe (off) ; sans : le défaut de l'appli (avec rtmpose-humanart seulement)",
+    )
     p.add_argument("--contre", type=Path, help="score.json d'un passage précédent, pour l'écart")
     p.add_argument("--regle", default="rotation", choices=("rotation", "hauteur"), help="règle de la première figure (compteur.py)")
     p.add_argument("--port", type=int, default=5192)
@@ -375,14 +386,14 @@ def main() -> None:
             analyser(partie, a.sortie / partie["nom"], a.moteur, a.relecture, a.port)
     resultat = juger(jeu, a.sortie, a.regle)
     resultat["moteur"] = a.moteur or ""
-    resultat["relecture"] = a.relecture
+    resultat["relecture"] = relit_les_vols(a.moteur, a.relecture)
     contre = None
     if a.contre and a.contre.exists():
         contre = json.loads(a.contre.read_text(encoding="utf-8"))
     elif a.contre:
         print(f"[banc] {a.contre} absent : pas d'écart", flush=True)
     (a.sortie / "score.json").write_text(json.dumps(resultat, ensure_ascii=False, indent=1), encoding="utf-8")
-    titre = (a.moteur or a.sortie.name) + (" + relecture des vols" if a.relecture else "")
+    titre = (a.moteur or a.sortie.name) + (" + relecture des vols" if resultat["relecture"] else "")
     ecrire_md(resultat, a.sortie / "score.md", contre, titre)
     print(f"[banc] score {resultat['score']}/100 {json.dumps(resultat['composantes'], ensure_ascii=False)}", flush=True)
 

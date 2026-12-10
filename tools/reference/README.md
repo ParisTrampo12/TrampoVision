@@ -109,13 +109,13 @@ Un juge stable avant toute boucle d'expérimentation : la même commande, sur le
 composantes, pour comparer deux versions du code ou deux moteurs.
 
 ```sh
-make banc JEU=<jeu.json> OUT=<dossier> ENGINE=rtmpose-humanart [REREAD=1] [CONTRE=<dossier précédent>/score.json] [PYTHON=venv/Scripts/python]
+make banc JEU=<jeu.json> OUT=<dossier> ENGINE=rtmpose-humanart [REREAD=on|off] [CONTRE=<dossier précédent>/score.json] [PYTHON=venv/Scripts/python]
 make banc JEU=<jeu.json> OUT=<dossier>     # rejuge les analyses déjà dans <dossier>, sans relancer l'appli
 ```
 
 `ENGINE` lance d'abord l'appli (`make base-eval`, un clip à la fois, résultats dans `<dossier>/<partie>/`), puis `banc.py`
 écrit `score.json` et `score.md` (score, composantes par partie, détail par vidéo, secondes de calcul par seconde de vidéo).
-`REREAD=1` active la relecture des vols (ci-dessous). `CONTRE` ajoute l'écart avec un passage précédent.
+`REREAD=on` ou `off` force ou coupe la relecture des vols (ci-dessous) ; sans, le défaut de l'appli. `CONTRE` ajoute l'écart avec un passage précédent.
 
 **Le jeu** est un fichier JSON **hors du dépôt** (les ids et les chemins des bases sont des données internes). Par partie
 (base du club, base Trampoline-AQA…) : `nom`, `base` (le dossier qui contient `base/manifeste.csv`), `reference` (le dossier
@@ -155,11 +155,13 @@ bruit sur le score : un écart de moins de 2 points ne départage pas deux versi
 qu'un moteur qui échoue sur les vidéos difficiles ne soit pas mieux noté qu'un moteur qui les analyse mal. Avec `max_s`, les
 figures et le temps de vol ne sont pas jugés : les étiquettes portent sur tout l'enchaînement.
 
-## Relecture des vols (essai)
+## Relecture des vols (par défaut avec rtmpose-humanart)
 
 Le moteur `rtmpose-humanart` lit le clip à 10 images par seconde au plus (`TRACKS_FPS`, `src/analysis/extractPoseTrack.ts`) :
-assez pour choisir le sauteur, trop peu pour les rotations rapides. Avec la relecture (`localStorage`
-`trampovision.flightReread` = `on`, `make base-eval REREAD=on`, `make banc REREAD=1`), une fois le sauteur choisi, les images
+assez pour choisir le sauteur, trop peu pour les rotations rapides. Avec la relecture, active par défaut avec ce moteur depuis
+l'issue #12 (banc de l'issue #10 : 38,3 → 55,1/100 pour 8 % de calcul en plus), une fois le sauteur choisi, les images
 de ses vols sont relues à la cadence de l'analyse de l'appli (celle du clip jusqu'à 30 i/s, ou plus quand il le faut pour
 retomber sur chaque image de la première lecture : un clip à 50 i/s est relu image par image), sur sa boîte de la première
-lecture, sans le détecteur (`src/analysis/flightReread.ts`). Pas de réglage dans la page : un essai, à juger sur le banc.
+lecture, sans le détecteur (`src/analysis/flightReread.ts`). Pas de réglage dans la page. Pour la couper : `localStorage`
+`trampovision.flightReread` = `off` (`auto`, le défaut : avec `rtmpose-humanart` seulement ; `on` : la force),
+`make base-eval REREAD=off`, `make banc REREAD=off`.

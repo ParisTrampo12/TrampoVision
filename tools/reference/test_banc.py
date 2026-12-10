@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from banc import POIDS, composantes, ecrire_md, juger_video, lire_appli, lire_jeu, score, suivi
+from banc import POIDS, composantes, ecrire_md, juger_video, lire_appli, lire_jeu, relit_les_vols, score, suivi
 
 
 def image_ref(t: float, boite=(100, 100, 200, 300)) -> dict:
@@ -188,6 +188,18 @@ class Score(unittest.TestCase):
         texte = (d / "score.md").read_text(encoding="utf-8")
         self.assertIn("**Score : 50.0/100** (avant : 40.0, écart +10.0)", texte)
         self.assertIn("0.500 (+0.100)", texte)
+
+
+class RelectureParDefaut(unittest.TestCase):
+    def test_defaut_de_l_appli(self):
+        # Même règle que rereadsFlights (src/analysis/flightReread.ts) : relecture par défaut avec rtmpose-humanart seulement.
+        self.assertTrue(relit_les_vols("rtmpose-humanart", None))
+        self.assertFalse(relit_les_vols("mediapipe", None))
+        self.assertFalse(relit_les_vols(None, None))
+
+    def test_forcee_ou_coupee(self):
+        self.assertFalse(relit_les_vols("rtmpose-humanart", "off"))
+        self.assertTrue(relit_les_vols("rtmpose", "on"))
 
 
 if __name__ == "__main__":

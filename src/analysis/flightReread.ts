@@ -1,13 +1,27 @@
-import type { Keypoint } from '../pose/types';
+import type { Keypoint, PoseEngineId } from '../pose/types';
 import type { PersonBox, Seen } from './jumperTracks';
 
 /**
- * Second reading of the jumper during the flights (experimental, `ExtractOptions.flightReread`): the engine that chooses the jumper
- * over the clip reads it at 10 frames a second (`TRACKS_FPS` in extractPoseTrack.ts), too few for the rotations of a fast skill. Once
- * the jumper is chosen, the frames in between are read again during the flights only, at the clip's own rate (the app's stride), on
- * the jumper's box taken from the first reading: no detector, one person per frame. Pure functions: the model part is in
- * extractPoseTrack.ts. Measured with tools/reference/banc.py (issue #10).
+ * Second reading of the jumper during the flights (`ExtractOptions.flightReread`, on by default with rtmpose-humanart): the engine
+ * that chooses the jumper over the clip reads it at 10 frames a second (`TRACKS_FPS` in extractPoseTrack.ts), too few for the
+ * rotations of a fast skill. Once the jumper is chosen, the frames in between are read again during the flights only, at the clip's
+ * own rate (the app's stride), on the jumper's box taken from the first reading: no detector, one person per frame. Pure functions:
+ * the model part is in extractPoseTrack.ts. Measured with tools/reference/banc.py (issue #10).
  */
+
+/**
+ * The setting (`localStorage` `trampovision.flightReread`): `auto`, the default, rereads the flights with the engine that chooses
+ * the jumper over the clip (`rtmpose-humanart`, measured on the bench in issue #10: 38.3 to 55.1 out of 100 for 8 % more
+ * computing; issue #12). `off` turns it off; `on` asks it of every engine, but only the engines that choose the jumper over the
+ * clip have flights to reread (extractPoseTrack.ts).
+ */
+export const FLIGHT_REREAD = ['auto', 'on', 'off'] as const;
+export type FlightRereadSetting = (typeof FLIGHT_REREAD)[number];
+
+/** Whether the flights are reread for this engine and setting. The other engines never reread (extractPoseTrack.ts). */
+export function rereadsFlights(setting: FlightRereadSetting, engine: PoseEngineId | undefined): boolean {
+  return setting === 'on' || (setting === 'auto' && engine === 'rtmpose-humanart');
+}
 
 /** Hips higher than the bed by this share of the jumper's height: in the air. Half of what makes a flight in tools/reference. */
 const AIRBORNE_HEIGHTS = 0.15;
