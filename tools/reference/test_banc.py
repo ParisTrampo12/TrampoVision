@@ -120,6 +120,24 @@ class Juger(unittest.TestCase):
         self.assertNotIn("figures_note", ligne)
         self.assertEqual(juger_video({"id": "v2"}, self.ref, self.choix, None, "rotation")["statut"], "pas d'analyse de l'appli")
 
+    def test_sans_analyse_tout_manque(self):
+        # Une vidéo que l'appli n'a pas analysée compte : instants vus, vols et tours de la référence, étiquettes à 0.
+        ligne = juger_video({"id": "v5", "nb_actions": "3", "temps_vol": "3,0"}, self.ref, self.choix, None, "rotation")
+        self.assertEqual((ligne["instants"], ligne["suivi"], ligne["ref_vols"], ligne["vols_trouves"]), (60, 0.0, 3, 0))
+        self.assertEqual((ligne["ref_tournants"], ligne["tournants_trouves"], ligne["figures_note"]), (2, 0, 0.0))
+        c = composantes([ligne])
+        self.assertEqual((c["suivi"], c["vols"], c["tours"], c["figures"]), (0.0, 0.0, 0.0, 0.0))
+
+    def test_etiquettes_non_jugees_si_analyse_coupee(self):
+        # nb_actions et temps_vol portent sur tout l'enchaînement : pas jugés quand l'analyse s'arrête à max_s.
+        frames = [frame(i / 10, (150, 200)) for i in range(20)]
+        appli = lire_appli(ecrire_appli(self.d, "e", frames, [saut(0.5, 1.5)]))
+        ligne = juger_video({"id": "a2", "nb_actions": "3", "temps_vol": "3,0"}, self.ref, self.choix, appli, "rotation", 2.0)
+        self.assertNotIn("figures_note", ligne)
+        self.assertIn("etiquettes", ligne)
+        sans = juger_video({"id": "a3", "nb_actions": "3"}, self.ref, self.choix, None, "rotation", 2.0)
+        self.assertEqual((sans["instants"], sans["ref_vols"]), (21, 1))
+
     def test_vols_coupes_a_la_fin_de_l_appli(self):
         # Analyse limitée aux 2 premières secondes (MAX=) : seuls les vols de la référence finis avant comptent.
         frames = [frame(i / 10, (150, 200)) for i in range(20)]

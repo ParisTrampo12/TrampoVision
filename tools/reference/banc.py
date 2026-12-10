@@ -54,8 +54,9 @@ NOMS = {
 # Cadence de la référence (make reference RATE=) quand la partie du jeu ne la donne pas (« cadence ») : celle de make reference.
 CADENCE_REFERENCE = 10.0
 # Écart de temps toléré (s) entre un instant de la référence et l'image de l'appli qui lui répond : une demi-image de la première
-# lecture du moteur qui choisit le sauteur sur le clip (10 i/s au plus, 0,12 s entre deux images d'un clip à 25 i/s).
-TOLERANCE_S = 0.065
+# lecture du moteur qui choisit le sauteur sur le clip (10 i/s au plus : 0,12 s entre deux images à 25 i/s, 0,13 s à 15 i/s).
+# Pas plus : une image où les hanches sont vues ne répond pas pour un instant voisin où le sauteur est perdu.
+TOLERANCE_S = 0.075
 
 
 def lire_jeu(chemin: Path) -> dict:
@@ -157,21 +158,31 @@ def suivi(ref: dict, choix: dict, appli: dict) -> dict:
     }
 
 
-def juger_video(ligne_manifeste: dict, ref: dict, choix: dict, athletes: list[dict] | None, regle: str) -> dict:
+def juger_video(
+    ligne_manifeste: dict, ref: dict, choix: dict, athletes: list[dict] | None, regle: str, max_s: float | None = None
+) -> dict:
     """Les mesures d'une vidéo : suivi, vols et tours contre la référence (`ref`, et `choix`, son sauteur et ses vols :
     reference.deduire) ; figures et temps de vol contre les étiquettes du manifeste s'il y en a. Quand l'appli a gardé plusieurs
-    athlètes, celui qui est le plus souvent le sauteur de la référence est jugé."""
+    athlètes, celui qui est le plus souvent le sauteur de la référence est jugé.
+
+    Une vidéo que l'appli n'a pas analysée (échec, délai dépassé) compte comme tout manqué : sinon un moteur qui échoue sur les
+    vidéos difficiles serait mieux noté qu'un moteur qui les analyse mal. Les étiquettes (nombre de figures, temps de vol) portent
+    sur tout l'enchaînement : elles ne sont pas jugées quand l'analyse est coupée à `max_s` secondes."""
     out: dict = {"id": ligne_manifeste["id"]}
-    if not athletes:
+    if athletes:
+        appli = max(athletes, key=lambda a: suivi(ref, choix, a)["suivi"])
+        out["statut"] = "ok"
+        if len(athletes) > 1:
+            out["athletes"] = len(athletes)
+        fin = appli["fin_s"] + 0.05 if appli["fin_s"] > 0 else float("inf")
+        out.update(suivi(ref, choix, appli))
+    else:
+        appli = {"vols": []}
         out["statut"] = "pas d'analyse de l'appli"
-        return out
-    appli = max(athletes, key=lambda a: suivi(ref, choix, a)["suivi"])
-    out["statut"] = "ok"
-    if len(athletes) > 1:
-        out["athletes"] = len(athletes)
-    fin = appli["fin_s"] + 0.05 if appli["fin_s"] > 0 else float("inf")
+        fin = max_s if max_s else float("inf")
+        vus = sum(1 for im, k in zip(ref["images"], choix["sauteur"]) if k is not None and im["t"] <= fin)
+        out.update(instants=vus, suivi=0.0, autre=0.0)
     vols_ref = [v for v in choix["vols"] if v["fin_s"] <= fin]
-    out.update(suivi(ref, choix, appli))
     bilan = bilan_vols(vols_ref, appli["vols"])
     out.update(
         ref_vols=len(vols_ref),
@@ -183,7 +194,9 @@ def juger_video(ligne_manifeste: dict, ref: dict, choix: dict, athletes: list[di
     )
     nb = nombre(ligne_manifeste.get("nb_actions"))
     tv = nombre(ligne_manifeste.get("temps_vol"))
-    if nb or tv:
+    if (nb or tv) and max_s:
+        out["etiquettes"] = f"non jugées : analyse coupée à {max_s:g} s"
+    elif nb or tv:
         compte = compter_figures(appli["vols"], regle)
         if nb:
             out.update(nb_actions=int(nb), figures=compte["figures"], figures_note=round(max(0.0, 1 - abs(compte["figures"] - nb) / nb), 3))
@@ -194,7 +207,8 @@ def juger_video(ligne_manifeste: dict, ref: dict, choix: dict, athletes: list[di
 
 def composantes(lignes: list[dict]) -> dict:
     """Les composantes sur un ensemble de vidéos jugées : moyennes par vidéo pour les parts, sommes pour les vols (F1, tours)."""
-    ok = [l for l in lignes if l.get("statut") == "ok"]
+    # Les vidéos jugées, analysées ou non (une vidéo sans analyse compte comme tout manqué) ; pas celles sans référence.
+    ok = [l for l in lignes if "instants" in l]
     c: dict = {}
     vus = [l for l in ok if l["instants"]]
     if vus:
@@ -275,7 +289,8 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
             if ref is None:
                 lignes.append({"id": i, "statut": f"pas de référence à {cadence:g} i/s (make reference RATE={cadence:g})"})
                 continue
-            lignes.append(juger_video(manifeste[i], ref, deduire(ref), lire_appli(dossier / f"{i}.pose.json"), regle))
+            appli = lire_appli(dossier / f"{i}.pose.json")
+            lignes.append(juger_video(manifeste[i], ref, deduire(ref), appli, regle, partie.get("max_s")))
         c_s, v_s = lire_temps(dossier)
         calcul += c_s
         video += v_s

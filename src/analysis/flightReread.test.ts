@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { boxAt, flightWindows, inSpans, jumperSeries, type Sighting } from './flightReread';
+import {
+  boxAt,
+  bridgeOutsideFlights,
+  flightWindows,
+  hipsInBox,
+  inSpans,
+  jumperSeries,
+  rereadStep,
+  type Sighting,
+} from './flightReread';
 import type { Seen } from './jumperTracks';
 
 /** Hips at `y` (pixels, y down) in a box 100 px tall. */
@@ -88,5 +97,42 @@ describe('jumperSeries', () => {
     expect(series.hips).toEqual([null, 400, null]);
     expect(series.sightings).toEqual([{ t: 0.1, box: picture.box }]);
     expect(series.boxHeights).toEqual([100]);
+  });
+});
+
+describe('rereadStep', () => {
+  it('falls on every frame of the first reading', () => {
+    // 30 fps read every 3 frames, 60 fps every 6, 50 fps every 5, 100 fps every 10; the clip's own rate capped at 30 a second.
+    expect(rereadStep(1, 3)).toBe(1);
+    expect(rereadStep(2, 6)).toBe(2);
+    expect(rereadStep(2, 5)).toBe(1);
+    expect(rereadStep(3, 10)).toBe(2);
+    expect(rereadStep(4, 4)).toBe(4);
+  });
+});
+
+const pose = (x: number, y: number, visibility = 0.9) => Array.from({ length: 33 }, () => ({ x, y, visibility }));
+
+describe('hipsInBox', () => {
+  it('keeps a pose whose hips are in the box, not one whose hips are out', () => {
+    const box = { x1: 100, y1: 100, x2: 200, y2: 300 };
+    expect(hipsInBox(pose(150, 200), box)).toBe(true);
+    expect(hipsInBox(pose(250, 200), box)).toBe(false);
+  });
+});
+
+describe('bridgeOutsideFlights', () => {
+  const times = Array.from({ length: 13 }, (_, i) => i / 30);
+  it('fills the frames between two read ones outside the flights, not in them, not across a long gap', () => {
+    const frames = times.map((_, i) => (i % 3 === 0 ? pose(i * 10, 0, i === 3 ? 0.5 : 0.9) : null));
+    bridgeOutsideFlights(times, frames, (t) => t > 0.2 && t < 0.3, 0.11);
+    expect(frames[1]?.[0]).toEqual({ x: 10, y: 0, visibility: 0.5 });
+    expect(frames[2]?.[0].x).toBeCloseTo(20);
+    expect(frames[7]).toBeNull(); // in a flight
+    expect(frames[8]).toBeNull();
+    expect(frames[4]?.[0].x).toBeCloseTo(40);
+    const sparse = times.map((_, i) => (i === 0 || i === 12 ? pose(0, 0) : null));
+    bridgeOutsideFlights(times, sparse, () => false, 0.11);
+    expect(sparse.filter(Boolean)).toHaveLength(2);
   });
 });

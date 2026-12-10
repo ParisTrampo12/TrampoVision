@@ -8,7 +8,16 @@ import { bodySignature, createPixelReader } from '../pose/appearance';
 import { MultiAthleteTracker } from '../pose/selectAthlete';
 import type { EstimatorOptions, Keypoint, PoseEstimator, PoseEstimatorFactory, WorldPoint } from '../pose/types';
 import { disposeVideo, frameSeekTime, loadVideo, seekTo } from '../video/frames';
-import { boxAt, flightWindows, inSpans, jumperSeries } from './flightReread';
+import { DEFAULT_STABILIZE_OPTIONS } from './stabilize';
+import {
+  boxAt,
+  bridgeOutsideFlights,
+  flightWindows,
+  hipsInBox,
+  inSpans,
+  jumperSeries,
+  rereadStep,
+} from './flightReread';
 import { analysisStride } from './stride';
 import {
   inGym,
@@ -220,8 +229,8 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
 
 /**
  * The chosen jumpers read again at the clip's own rate (`opts.stride`, 30 a second at most) during their flights, on their boxes from the first reading
- * (flightReread.ts); between the flights, the first reading's frames where they fall on the new times, nothing elsewhere (the gaps are
- * bridged by the analysis, as short as the first reading's step).
+ * (flightReread.ts), keeping a pose only if its hips are in the box; between the flights, the first reading's frames, which fall
+ * on the new times (rereadStep), joined by straight lines over the gaps the analysis would have bridged at the first reading's rate.
  */
 async function rereadFlights(
   video: HTMLVideoElement,
@@ -232,8 +241,9 @@ async function rereadFlights(
   opts: ExtractOptions,
 ): Promise<PoseTrack[]> {
   const { videoWidth: width, videoHeight: height, duration } = video;
-  // The clip's own rate, up to the app's (30 a second): a 120 fps film is not read frame by frame.
-  const stride = Math.max(opts.stride, analysisStride(opts.sourceFps));
+  // The clip's own rate, up to the app's (30 a second): a 120 fps film is not read frame by frame; and a step that falls on every
+  // frame of the first reading (rereadStep).
+  const stride = rereadStep(Math.max(opts.stride, analysisStride(opts.sourceFps)), firstStride);
   const first = jumpers.map((j) => toPoseTrack(choice, j).frames);
   const series = jumpers.map((j) => jumperSeries(j.seen, choice.original, choice.times));
   const spans = series.map((s) => flightWindows(choice.times, s.hips, s.boxHeights));
@@ -263,11 +273,16 @@ async function rereadFlights(
         toRead.map((r) => ({ ...r.box, score: 1 })),
       );
       toRead.forEach((r, n) => {
-        frames[r.a][k] = poses[n].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility }));
+        const points = poses[n].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility }));
+        if (hipsInBox(points, r.box)) frames[r.a][k] = points;
       });
     }
     opts.onProgress?.(k + 1, total);
   }
+  // Between the flights, the gaps the analysis bridged at the first reading's rate stay bridged at the reread's (stabilize.ts).
+  const firstStep = firstStride / opts.sourceFps;
+  const maxSpanS = (Math.max(1, Math.round(DEFAULT_STABILIZE_OPTIONS.maxGapS / firstStep)) + 1) * firstStep;
+  frames.forEach((jumperFrames, a) => bridgeOutsideFlights(times, jumperFrames, (t) => inSpans(spans[a], t), maxSpanS));
   return frames.map((jumperFrames) => ({
     width,
     height,

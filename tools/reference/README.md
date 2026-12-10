@@ -151,12 +151,15 @@ tournant) est retirée et les autres gardent leurs proportions. Pourquoi ces poi
 
 Limites : la référence n'est pas la vérité (voir plus haut) ; un jeu de quelques dizaines de vidéos laisse quelques points de
 bruit sur le score : un écart de moins de 2 points ne départage pas deux versions. Les temps sont ceux du CPU du serveur, sans
-écran ; pas ceux d'un téléphone.
+écran ; pas ceux d'un téléphone. Une vidéo que l'appli n'a pas analysée (échec, délai dépassé) compte comme tout manqué, pour
+qu'un moteur qui échoue sur les vidéos difficiles ne soit pas mieux noté qu'un moteur qui les analyse mal. Avec `max_s`, les
+figures et le temps de vol ne sont pas jugés : les étiquettes portent sur tout l'enchaînement.
 
 ## Relecture des vols (essai)
 
 Le moteur `rtmpose-humanart` lit le clip à 10 images par seconde au plus (`TRACKS_FPS`, `src/analysis/extractPoseTrack.ts`) :
 assez pour choisir le sauteur, trop peu pour les rotations rapides. Avec la relecture (`localStorage`
 `trampovision.flightReread` = `on`, `make base-eval REREAD=on`, `make banc REREAD=1`), une fois le sauteur choisi, les images
-de ses vols sont relues à la cadence de l'analyse de l'appli (celle du clip jusqu'à 30 i/s), sur sa boîte de la première
+de ses vols sont relues à la cadence de l'analyse de l'appli (celle du clip jusqu'à 30 i/s, ou plus quand il le faut pour
+retomber sur chaque image de la première lecture : un clip à 50 i/s est relu image par image), sur sa boîte de la première
 lecture, sans le détecteur (`src/analysis/flightReread.ts`). Pas de réglage dans la page : un essai, à juger sur le banc.

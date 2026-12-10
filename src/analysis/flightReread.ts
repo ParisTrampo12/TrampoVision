@@ -1,3 +1,4 @@
+import type { Keypoint } from '../pose/types';
 import type { PersonBox, Seen } from './jumperTracks';
 
 /**
@@ -70,6 +71,16 @@ export function flightWindows(
 export const inSpans = (spans: readonly [number, number][], t: number) => spans.some(([a, b]) => t >= a && t <= b);
 
 /**
+ * The reread's step in frames of the clip: the largest divisor of the first reading's step that is at most `step` (the clip's own
+ * rate, 30 a second at most), so that every frame of the first reading falls on a frame of the reread and is kept between the
+ * flights. A 50 fps clip read 10 times a second (every 5 frames) is reread every frame, not every 2.
+ */
+export function rereadStep(step: number, firstStep: number): number {
+  for (let d = Math.min(step, firstStep); d > 1; d--) if (firstStep % d === 0) return d;
+  return 1;
+}
+
+/**
  * The box to read the jumper in at time `t`: interpolated between the sightings just before and after (at most `BOX_GAP_S` apart),
  * made a square `BOX_GROWTH` times its larger side, kept inside the picture. Null when there is no sighting close enough on both sides.
  */
@@ -112,4 +123,46 @@ export function jumperSeries(
       boxHeights.push(height(gym.box));
     });
   return { sightings, hips, boxHeights };
+}
+
+/**
+ * A pose read again in a box is kept only if its hips are inside that box: the box is interpolated, and where the first reading
+ * lost the jumper someone else (a coach, a spotter) may stand in it.
+ */
+export function hipsInBox(points: readonly Keypoint[], box: PersonBox): boolean {
+  const x = (points[23].x + points[24].x) / 2;
+  const y = (points[23].y + points[24].y) / 2;
+  return x >= box.x1 && x <= box.x2 && y >= box.y1 && y <= box.y2;
+}
+
+/**
+ * Between the flights the reread keeps only the first reading's frames, so the frames in between are empty. The analysis bridges
+ * a gap of a set length in samples (`maxGapS` of stabilize.ts at the track's rate): at the reread's faster rate, a gap it bridged at
+ * the first reading's rate would no longer be. Outside the flights, each run of empty frames between two read frames at most
+ * `maxSpanS` apart is filled by a straight line between them, with the lower visibility of the two. Changes `frames` in place.
+ */
+export function bridgeOutsideFlights(
+  times: readonly number[],
+  frames: (Keypoint[] | null)[],
+  inFlight: (t: number) => boolean,
+  maxSpanS: number,
+): void {
+  let last = -1;
+  for (let i = 0; i < frames.length; i++) {
+    const b = frames[i];
+    if (!b) continue;
+    if (last >= 0 && i - last > 1 && times[i] - times[last] <= maxSpanS + 1e-9) {
+      const a = frames[last]!;
+      for (let j = last + 1; j < i; j++) {
+        if (inFlight(times[j])) continue;
+        const u = (times[j] - times[last]) / (times[i] - times[last]);
+        frames[j] = a.map((p, k) => ({
+          x: p.x + (b[k].x - p.x) * u,
+          y: p.y + (b[k].y - p.y) * u,
+          visibility: Math.min(p.visibility, b[k].visibility),
+        }));
+      }
+    }
+    last = i;
+  }
 }
