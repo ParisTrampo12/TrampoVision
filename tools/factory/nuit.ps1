@@ -14,6 +14,8 @@ param(
   [switch]$Essai
 )
 $ErrorActionPreference = 'Stop'
+# En tâche planifiée, la console est en page de code OEM : la sortie UTF-8 de python serait mal lue.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $C = Get-Content $Config -Raw -Encoding utf8 | ConvertFrom-Json
 $Donnees = $C.donnees
 New-Item -ItemType Directory -Force $Donnees | Out-Null
