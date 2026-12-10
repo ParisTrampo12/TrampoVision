@@ -55,9 +55,29 @@ describe('planNotation', () => {
 
   it('does not judge a jump past the end of the reference', () => {
     const ref = new Map([['a', { flights: [{ debut_s: 0.5, fin_s: 1.5 }], untilS: 3 }]]);
-    const plan = planNotation([jump('a', 2), jump('a', 4)], [], ref);
+    const plan = planNotation([jump('a', 2), jump('a', 2.5), jump('a', 4)], [], ref);
     expect(plan.remove.map((r) => r.apexS)).toEqual([2]);
-    expect(plan.keep.map((k) => [k.apexS, k.why])).toEqual([[4, 'no-reference']]);
+    expect(plan.keep.map((k) => [k.apexS, k.why])).toEqual([
+      [2.5, 'no-reference'],
+      [4, 'no-reference'],
+    ]);
+  });
+
+  it('does not judge a jump where the reference lost the jumper', () => {
+    const ref = trustedReference(
+      { vols: [{ debut_s: 0.5, fin_s: 1.5 }], sauteur_vu: 0.7, sauteur: [0, 0, null, 0, 0] },
+      null,
+      [2, 2.5, 3, 3.5, 4],
+    )!;
+    const plan = planNotation([jump('a', 2.6), jump('a', 3)], [], new Map([['a', ref]]));
+    expect(plan.remove.map((r) => r.apexS)).toEqual([]);
+    expect(plan.keep.map((k) => k.why)).toEqual(['no-reference', 'no-reference']);
+    const all = trustedReference(
+      { vols: [{ debut_s: 0.5, fin_s: 1.5 }], sauteur_vu: 1, sauteur: [0, 0, 0] },
+      null,
+      [1.5, 2, 2.5],
+    )!;
+    expect(planNotation([jump('a', 2)], [], new Map([['a', all]])).remove).toHaveLength(1);
   });
 
   it('never adds back a jump removed earlier', () => {

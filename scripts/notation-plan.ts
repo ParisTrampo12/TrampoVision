@@ -10,8 +10,8 @@
  * found again is wrong (`trustedReference`). It prints the page before and after; with WRITE=1 it puts the clips to add in
  * `<CLIPS>/a-envoyer/` (copies and their `clips.json`: what `notation-envoi.py <CLIPS>/a-envoyer --envoyer` uploads) and
  * writes `<CLIPS>/retirer.json` (what `notation-envoi.py --retirer` takes); `<CLIPS>/clips.json` is left as it is.
- * It stops when a new clip has no analysis in RESULTS, or when one video has clips of two cuts: cut each run into its own
- * folder. Data stays out of the repository (the default places are under eval/, ignored).
+ * It stops when a jump online or a new clip has no analysis in RESULTS, or when one video has clips of two cuts. Cut each
+ * run into its own new folder: notation-clips adds to an existing clips.json, and old clips of the same id would stay. Data stays out of the repository (the default places are under eval/, ignored).
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -91,24 +91,48 @@ if (mixed.length) {
 
 const reference = new Map<string, ReferenceVideo>();
 if (referenceDir) {
+  // Only the RTMPose-x reference (tools/reference, model "reference"), with its reference.json (where it stops, image times).
   let untrusted = 0;
   for (const name of readdirSync(referenceDir)) {
     if (!name.endsWith('.vols.json')) continue;
     const id = name.replace(/\.vols\.json$/, '');
-    const vols = JSON.parse(readFileSync(join(referenceDir, name), 'utf8')) as { vols?: Flight[]; sauteur_vu?: number };
     const refPath = join(referenceDir, `${id}.reference.json`);
-    const maxS = existsSync(refPath)
-      ? (JSON.parse(readFileSync(refPath, 'utf8')) as { max_s?: number | null }).max_s
-      : null;
-    const ref = trustedReference(vols, maxS);
+    const meta = existsSync(refPath)
+      ? (JSON.parse(readFileSync(refPath, 'utf8')) as {
+          modele?: string;
+          max_s?: number | null;
+          images?: { t: number }[];
+        })
+      : undefined;
+    const vols = JSON.parse(readFileSync(join(referenceDir, name), 'utf8')) as {
+      vols?: Flight[];
+      sauteur_vu?: number;
+      sauteur?: (number | null)[];
+    };
+    const ref =
+      meta && /^RTMPose-x/.test(meta.modele ?? '')
+        ? trustedReference(
+            vols,
+            meta.max_s,
+            meta.images?.map((im) => im.t),
+          )
+        : undefined;
     if (ref) reference.set(id, ref);
     else untrusted++;
   }
-  if (untrusted) console.warn(`${untrusted} reference(s) not trusted (no flight, or jumper seen under half the time).`);
+  if (untrusted)
+    console.warn(
+      `${untrusted} reference(s) not trusted (no reference.json, not RTMPose-x, no flight, or jumper seen under half the time).`,
+    );
 }
 
-const unknown = [...new Set(online.map((o) => o.videoId).filter((v) => !manifestId.has(v)))];
-if (unknown.length) console.warn(`No analysis for ${unknown.length} video(s) online: compared by their own id.`);
+const unknown = [...new Set(online.filter((o) => !o.retire && !manifestId.has(o.videoId)).map((o) => o.videoId))];
+if (unknown.length) {
+  console.error(
+    `No analysis in RESULTS for ${unknown.length} video(s) online (${unknown.join(', ')}): add their old run.`,
+  );
+  process.exit(1);
+}
 const plan = planNotation(online, fresh, reference, { alias });
 const counts = planCounts(online, plan);
 const why = Object.fromEntries(

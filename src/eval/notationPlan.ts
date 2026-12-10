@@ -12,7 +12,8 @@
  * - a jump online without rating that the new cut does not find is removed only when it is wrong: the reference has the
  *   video and none of its flights holds the apex. Without a reference for the video, or when the apex is in a reference
  *   flight (the new cut may have missed a real jump), it stays. A reference is trusted only when it saw the jumper at least
- *   half of the time and found flights (`trustedReference`), and only up to where it was computed (`untilS`);
+ *   half of the time and found flights (`trustedReference`), only up to a second before where it was computed (`untilS`),
+ *   and only where it saw the jumper on every image around the apex (`seen`);
  * - a new clip of a jump removed earlier (the site lists removed jumps with `retire`) is not added back.
  * The site removes a jump only if it still has no rating at that moment, and hides it without deleting anything.
  *
@@ -48,16 +49,30 @@ export interface Flight {
 export interface ReferenceVideo {
   flights: Flight[];
   untilS?: number | null;
+  /** Per image of the reference: its time and whether the jumper was seen (`sauteur` of vols.json not null). */
+  seen?: { t: number; seen: boolean }[];
 }
 
 /** A reference to judge jumps by, or undefined when it cannot be trusted: no flight found, jumper seen under half the time. */
 export function trustedReference(
-  vols: { vols?: Flight[]; sauteur_vu?: number | null },
+  vols: { vols?: Flight[]; sauteur_vu?: number | null; sauteur?: (number | null)[] },
   maxS?: number | null,
+  times?: number[],
   minSeen = 0.5,
 ): ReferenceVideo | undefined {
   if (!vols.vols?.length || (vols.sauteur_vu ?? 0) < minSeen) return undefined;
-  return { flights: vols.vols, untilS: maxS ?? null };
+  const seen =
+    times && vols.sauteur && times.length === vols.sauteur.length
+      ? times.map((t, i) => ({ t, seen: vols.sauteur![i] != null }))
+      : undefined;
+  return { flights: vols.vols, untilS: maxS ?? null, ...(seen ? { seen } : {}) };
+}
+
+/** True when the reference saw the jumper on every one of its images within `halfS` of `t` (and has some there). */
+function seenAround(ref: ReferenceVideo, t: number, halfS: number): boolean {
+  if (!ref.seen) return true;
+  const near = ref.seen.filter((s) => Math.abs(s.t - t) <= halfS);
+  return near.length > 0 && near.every((s) => s.seen);
 }
 
 export interface NotationPlan {
@@ -123,7 +138,8 @@ export function planNotation(
       plan.keep.push({ ...o, why: 'found-again' });
     } else {
       const ref = reference.get(alias(o.videoId));
-      if (!ref || (ref.untilS != null && o.apexS > ref.untilS)) plan.keep.push({ ...o, why: 'no-reference' });
+      if (!ref || (ref.untilS != null && o.apexS > ref.untilS - 1) || !seenAround(ref, o.apexS, 0.5))
+        plan.keep.push({ ...o, why: 'no-reference' });
       else if (ref.flights.some((f) => o.apexS >= f.debut_s - flightMarginS && o.apexS <= f.fin_s + flightMarginS))
         plan.keep.push({ ...o, why: 'in-reference-flight' });
       else plan.remove.push(o);
