@@ -26,7 +26,6 @@ import sys
 import time
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from analyse import (
@@ -93,6 +92,8 @@ def decalage_camera(precedente: np.ndarray, image: np.ndarray, boites: list[np.n
     `boites` : les personnes des deux images (le sauteur bouge beaucoup d'une image à l'autre). Le déplacement est celui du
     centre de l'image par la similitude estimée : la translation seule serait celle du coin haut gauche, fausse dès que la
     caméra zoome ou tourne."""
+    import cv2  # ici et non en tête : deduire et preparer servent sans OpenCV (tests de la CI)
+
     echelle = 480 / max(image.shape[:2])
     a = cv2.cvtColor(cv2.resize(precedente, None, fx=echelle, fy=echelle), cv2.COLOR_BGR2GRAY)
     b = cv2.cvtColor(cv2.resize(image, None, fx=echelle, fy=echelle), cv2.COLOR_BGR2GRAY)
@@ -118,6 +119,8 @@ def decalage_camera(precedente: np.ndarray, image: np.ndarray, boites: list[np.n
 
 def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None, modele: str = MODELE) -> dict:
     """Passe le modèle sur la vidéo à `cadence` images par seconde ; rend les personnes, le sauteur, les vols."""
+    import cv2  # ici et non en tête : deduire et preparer servent sans OpenCV (tests de la CI)
+
     lecteur = cv2.VideoCapture(str(chemin))
     if not lecteur.isOpened():
         raise RuntimeError("vidéo illisible")
