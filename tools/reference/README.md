@@ -92,4 +92,13 @@ interrompue, ou plans de coupe de la réalisation : gros plan, tableau, ralenti)
 courte). Les changements de plan sont comptés par la détection de scènes de ffmpeg. Les `.pkl` du jeu ne sont pas lus :
 désérialiser un pickle venu d'ailleurs peut exécuter du code.
 
+Compteur de figures : `compteur.py` compte, dans les vols de l'appli (`--app`, les `.pose.json`) et de la référence
+(`--ref`, les `.vols.json`), les vols après la première figure, et compare leur nombre à `nb_actions` et la somme de leurs
+durées à `temps_vol`. La première figure est le premier vol qui tourne (règle « rotation ») ou le premier qui atteint 80 %
+du plus long (règle « hauteur ») ; les rebonds d'arrêt ne comptent pas.
+
+```sh
+python tools/reference/compteur.py --base <dossier>/base --ids a128,a061 --app <appli> --ref <référence> --out compteur.csv
+```
+
 Tests : `python -m unittest discover tools/reference`.
