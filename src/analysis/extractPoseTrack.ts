@@ -37,8 +37,13 @@ const MIN_POSES = 4;
 const EXTRA_POSES = 2;
 /** Athletes followed when the number is left to the app (`numPoses` 0): the ones that do not jump are dropped afterwards. */
 export const AUTO_ATHLETES = 3;
-/** People looked at per frame when the jumper is chosen over the clip (`picksByTracks`): everyone who can be on a gym's video. */
-const TRACK_PEOPLE = 8;
+/**
+ * People looked at per frame when the jumper is chosen over the clip (`picksByTracks`), the detector's best first: everyone who can be
+ * on a gym's video, and a competition broadcast (issue #15). There the judges, the photographers and the spectators in the stands come
+ * to 10 to 27 boxes a frame, and the jumper, small and blurred in the air, scores below them: with 8, he was left out on up to a
+ * quarter of the frames, his track broke and a spectator's won (Trampoline-AQA tuning videos). A video with fewer people costs no more.
+ */
+const TRACK_PEOPLE = 16;
 /**
  * Frames analyzed per second at most when the jumper is chosen over the clip: about the rate it was measured at (tools/reference,
  * 8 a second), and a phone film at 60 fps is read six times faster than frame by frame.
