@@ -14,7 +14,7 @@ _Mis à jour le 2026-12-11_
 - **Prochaine étape** : valider #15 (fusion de `factory/choix-sauteur-aqa`), lire #16 (bruit du banc : à comparer à 52,4) et fixer le plafond mémoire (#13 ; banc humanart : 2,2 Go).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
-  - Le modèle `yolox_s_humanart.onnx` n'est pas hébergé (décision d'hébergement en attente côté club) : le moteur expérimental ne tourne pas dans l'appli en ligne.
+  - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Mais l'appli en ligne (lien « vision » du site) est celle de l'auteur d'origine : le moteur expérimental n'y tourne pas tant que le fork n'a pas sa propre version en ligne (lieu à décider par Nicolas).
   - Une expérience n'est retenue qu'à +2 points sans composante en recul de plus de 0,05 ; la factory ne fusionne rien.
 
 ## Code style

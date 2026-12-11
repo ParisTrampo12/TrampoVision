@@ -10,7 +10,8 @@ import react from '@vitejs/plugin-react';
  * Production build: the browser itself enforces "no network except this origin" through a CSP.
  * The only other origins are the review service (VITE_REVIEW_API_URL), the asset host
  * (VITE_ASSET_BASE_URL: models, wasm and sample, read only) and Jev (VITE_JEV_API_URL, only when absolute: measurements of one jump,
- * sent by hand from the Classification tab), when the build has them.
+ * sent by hand from the Classification tab), when the build has them, and a model with an address of its own
+ * (VITE_HUMANART_DETECTOR_URL, see src/assets.ts).
  * (Not applied in `vite dev`, which needs inline scripts and a websocket for hot reload; the
  * runtime guard in src/localOnlyGuard.ts covers that case.)
  */
@@ -55,7 +56,12 @@ export default defineConfig(({ mode }) => ({
       transformIndexHtml: () => {
         const env = loadEnv(mode, '.', '');
         const origins: string[] = [];
-        for (const value of [env.VITE_REVIEW_API_URL, env.VITE_ASSET_BASE_URL, env.VITE_JEV_API_URL]) {
+        for (const value of [
+          env.VITE_REVIEW_API_URL,
+          env.VITE_ASSET_BASE_URL,
+          env.VITE_JEV_API_URL,
+          env.VITE_HUMANART_DETECTOR_URL,
+        ]) {
           try {
             if (value) origins.push(new URL(value).origin);
           } catch {
@@ -94,7 +100,10 @@ export default defineConfig(({ mode }) => ({
       name: 'strip-hosted-assets',
       apply: 'build',
       closeBundle() {
-        if (!loadEnv(mode, '.', '').VITE_ASSET_BASE_URL) return;
+        const env = loadEnv(mode, '.', '');
+        // A model read from its own address is not copied either.
+        if (env.VITE_HUMANART_DETECTOR_URL) rmSync('dist/models/yolox_s_humanart.onnx', { force: true });
+        if (!env.VITE_ASSET_BASE_URL) return;
         rmSync('dist/models', { recursive: true, force: true });
         for (const dir of ['dist/mediapipe/wasm', 'dist/assets']) {
           try {

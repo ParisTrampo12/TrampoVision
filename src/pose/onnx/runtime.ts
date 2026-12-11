@@ -1,6 +1,6 @@
 import type * as Ort from 'onnxruntime-web';
 import { t } from '../../i18n/core';
-import { assetBase, ORT_VERSION } from '../../assets';
+import { assetBase, modelOverride, ORT_VERSION } from '../../assets';
 // Built as files of the app: the CSP lets scripts come from this origin only, and the build puts them next to the page.
 import ortLoader from 'onnxruntime-web/ort-wasm-simd-threaded.jsep.mjs?url';
 import ortWasm from 'onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm?url';
@@ -27,7 +27,7 @@ export function loadOrt(): Promise<OrtModule> {
 }
 
 export function modelUrl(file: string): string {
-  return `${assetBase ?? BASE}models/${file}`;
+  return modelOverride(file) ?? `${assetBase ?? BASE}models/${file}`;
 }
 
 const fetched = new Map<string, Promise<Uint8Array>>();

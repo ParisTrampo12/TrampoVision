@@ -71,8 +71,10 @@ hors du dépôt ; leurs temps sur le serveur sont notés à côté.
    résultats s'affichent. Le temps restant que montre l'appli sert de contrôle, pas de mesure.
 5. Noter la durée (en s), puis passer au clip suivant. Recommencer une fois le premier clip : le modèle est alors déjà chargé.
 6. **Dernier retenu** : dans les réglages, activer « Afficher les outils avancés », Modèle de pose = « RTMPose-m + détecteur
-   HumanArt », puis refaire les étapes 4 et 5. Ce moteur ne tourne dans l'appli en ligne que lorsque son modèle est hébergé
-   (`yolox_s_humanart.onnx`, décision en attente) : sinon, cette partie attend.
+   HumanArt », puis refaire les étapes 4 et 5. **Cette partie attend une version en ligne du fork** (#26) : l'appli ouverte
+   aujourd'hui dans Safari (lien « vision » du site du club) est celle de l'auteur d'origine, sans ce moteur, et sa politique
+   de sécurité n'accepte que ses propres serveurs. Le modèle `yolox_s_humanart.onnx` est hébergé par le club
+   (`VITE_HUMANART_DETECTOR_URL`, voir le README, « Asset host ») ; il reste à choisir où publier la version du fork.
 7. Envoyer les 6 ou 7 durées et le modèle de l'iPhone.
 
 Facteur d'un moteur = somme des durées sur l'iPhone / somme des durées du serveur sur les mêmes clips. Un facteur par moteur :
