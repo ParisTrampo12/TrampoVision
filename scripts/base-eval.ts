@@ -2,6 +2,9 @@
  * Runs the analysis, locally, over clips of the local test base and files what comes out in
  * <base>/base/resultats/<date>/: per clip the analysis the app saves (<id>.pose.json) and its label-free rotation check
  * (`make eval-consistency`: <id>.consistency.txt and .json), plus temps.csv (seconds spent per step) and resume.md.
+ * The analysis is split into the steps of the pose reading the page times (src/analysis/stepTimes.ts: model, seeking, detector,
+ * pose model, reread of the flights; issue #25): what is left of `analyse_s` (page and file loading, the choice of the jumper,
+ * the jumps, the export) is the rest. `detection_s` is empty when the engine runs its detector inside the pose model (MediaPipe).
  *   make base-eval BASE=<folder>                       the first 5 usable clips of the manifest ("oui", then "partiel")
  *   make base-eval BASE=<folder> IDS=v012,v300          these clips
  *   make base-eval BASE=<folder> COUNT=3 MAX=20         3 clips, their first 20 s only
@@ -21,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { parseManifest, pickForEval } from '../src/eval/videoBase';
 import { FLIGHT_REREAD, rereadsFlights, type FlightRereadSetting } from '../src/analysis/flightReread';
 import { POSE_ENGINES } from '../src/pose/engines';
+import type { StepTimes } from '../src/analysis/stepTimes';
 import type { PoseEngineId } from '../src/pose/types';
 import { chromePath, viteCommand } from './local-browser';
 
@@ -148,6 +152,11 @@ interface Timing {
   video_s: string;
   conversion_s: number;
   analyse_s: number;
+  modele_s: number | '';
+  lecture_s: number | '';
+  detection_s: number | '';
+  pose_s: number | '';
+  relecture_s: number | '';
   consistance_s: number;
   statut: string;
   detail: string;
@@ -161,6 +170,11 @@ for (const clip of clips) {
     video_s: analyzedSeconds(clip.duree_s),
     conversion_s: 0,
     analyse_s: 0,
+    modele_s: '',
+    lecture_s: '',
+    detection_s: '',
+    pose_s: '',
+    relecture_s: '',
     consistance_s: 0,
     statut: 'ok',
     detail: '',
@@ -231,6 +245,12 @@ for (const clip of clips) {
     await page.getByRole('menuitem', { name: /Save analysis \(JSON\)/ }).click();
     await (await download).saveAs(pose);
     t.analyse_s = secondsSince(start);
+    const steps = await page.evaluate(() => globalThis.__trampovisionSteps ?? null);
+    if (steps) {
+      const round = (s: number | null) => (s === null ? '' : Math.round(s * 10) / 10);
+      for (const k of ['modele_s', 'lecture_s', 'detection_s', 'pose_s', 'relecture_s'] as const)
+        t[k] = round((steps as StepTimes)[k]);
+    }
   } catch (err) {
     t.analyse_s = secondsSince(start);
     t.statut = 'échec analyse';
@@ -271,7 +291,20 @@ for (const clip of clips) {
 }
 await browser.close();
 
-const cols = ['id', 'video_s', 'conversion_s', 'analyse_s', 'consistance_s', 'statut', 'detail'] as const;
+const cols = [
+  'id',
+  'video_s',
+  'conversion_s',
+  'analyse_s',
+  'modele_s',
+  'lecture_s',
+  'detection_s',
+  'pose_s',
+  'relecture_s',
+  'consistance_s',
+  'statut',
+  'detail',
+] as const;
 writeFileSync(
   join(outDir, 'temps.csv'),
   '\uFEFF' +
@@ -292,11 +325,11 @@ writeFileSync(
     `Code : commit ${commit || '?'}${maxS ? `, ${maxS} premières secondes de chaque clip` : ''}. ${ok.length}/${timings.length} clip(s) analysé(s).`,
     timed.length ? `Analyse : ${perVideoSecond.toFixed(1)} s de calcul par seconde de vidéo analysée en moyenne.` : '',
     '',
-    '| id | vidéo (s) | conversion (s) | analyse (s) | consistance (s) | statut |',
-    '|---|---|---|---|---|---|',
+    '| id | vidéo (s) | conversion (s) | analyse (s) | dont modèle | lecture | détection | pose | relecture | consistance (s) | statut |',
+    '|---|---|---|---|---|---|---|---|---|---|---|',
     ...timings.map(
       (t) =>
-        `| ${t.id} | ${t.video_s} | ${t.conversion_s} | ${t.analyse_s} | ${t.consistance_s} | ${t.statut}${t.detail ? ` (${t.detail})` : ''} |`,
+        `| ${t.id} | ${t.video_s} | ${t.conversion_s} | ${t.analyse_s} | ${t.modele_s} | ${t.lecture_s} | ${t.detection_s} | ${t.pose_s} | ${t.relecture_s} | ${t.consistance_s} | ${t.statut}${t.detail ? ` (${t.detail})` : ''} |`,
     ),
     '',
     ...reports,

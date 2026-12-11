@@ -414,6 +414,25 @@ class Suivi(unittest.TestCase):
         for col in ("#", "model", "what", "value", "at"):
             self.assertIn(f" {col} |", entete)
 
+    def test_temps_et_mode_au_classement(self):
+        # #25 : le mode, le calcul par seconde de vidéo et l'attente sur tel, à côté du score, sans changer l'ordre.
+        h = suivi.probleme(JEU)
+        lent = {**score(55.0), **JEU, "mode": "tel", "temps": {"video_s": 30, "analyse": 20.6}, "attente_tel": {"attente_s": 3708}}
+        mesures = [
+            suivi.mesure("#15", "3e8852e", "lent", lent, "2026-12-11T03:00:00Z"),
+            suivi.mesure("prod", "mediapipe", "prod", {**score(29.2), **JEU, "calcul_par_s_video": 5.8}, "2026-12-10T10:00:00Z"),
+        ]
+        self.assertEqual((mesures[0]["mode"], mesures[0]["compute_per_s"], mesures[0]["phone_wait_s"]), ("tel", 20.6, 3708))
+        self.assertEqual(mesures[0]["groups"]["temps"], {"video_s": 30, "analyse": 20.6})
+        self.assertIsNone(mesures[1]["phone_wait_s"])  # facteur pas encore mesuré
+        md = suivi.leaderboard(mesures, h)
+        entete = next(l for l in md.splitlines() if l.startswith("| #"))
+        self.assertIn(" mode | calcul s/s vidéo | attente tel 1 min (s) | n |", entete)
+        lignes = [l for l in md.splitlines() if l.startswith("| ") and l[2].isdigit()]
+        self.assertIn("| tel | 20.6 | 3708 | 17 |", lignes[0])
+        self.assertIn("| tel | 5.8 |  | 17 |", lignes[1])
+        self.assertEqual(len(entete.split("|")), len(lignes[0].split("|")))
+
     def test_aucun_chemin_local(self):
         for texte in (r"banc non lancé : C:\trampovision-data\banc\x.json absent", "lu dans /home/x/jeu.json", r"\\nas\partage\v.mp4"):
             with self.subTest(texte=texte):

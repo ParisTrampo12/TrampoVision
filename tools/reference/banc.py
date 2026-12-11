@@ -10,6 +10,10 @@ et ceux qui servent à régler le moteur (jamais jugés : le banc refuse un id d
 
 Écrit dans <sortie> : <partie>/ (les .pose.json de l'appli, temps.csv), score.json et score.md. Rien ne sort de la machine.
 
+La note ignore la durée du traitement ; le banc la mesure à part (#25) : secondes de calcul par seconde de vidéo, étape par
+étape et par vidéo, le mode de l'expérience (« tel » : tout le calcul sur le téléphone ; « serveur ») et, en mode « tel » quand
+le facteur serveur → téléphone du moteur est connu, l'attente estimée sur téléphone.
+
 Les composantes (chacune de 0 à 1, plus haut = mieux) et leurs poids sont décrits dans tools/reference/README.md (« Banc d'essai »).
 """
 
@@ -52,6 +56,29 @@ NOMS = {
     "figures": "nombre de figures contre nb_actions (1 - écart relatif)",
     "temps_vol": "temps de vol contre temps_vol (1 - écart relatif)",
 }
+# Les étapes du temps de calcul (temps.csv de make base-eval, #25), en secondes de calcul par seconde de vidéo. « autre » : ce
+# qui reste de l'analyse (page, fichier, choix du sauteur, sauts, export). « detection » est vide pour un moteur dont le détecteur
+# tourne dans le modèle de pose (mediapipe) : son temps est dans « pose ». Des analyses d'avant #25 n'ont que conversion et analyse.
+ETAPES = ("conversion", "modele", "lecture", "detection", "pose", "relecture", "autre")
+NOMS_ETAPES = {
+    "conversion": "conversion H.264 (ffmpeg, hors appli)",
+    "modele": "chargement du modèle",
+    "lecture": "lecture des images (décodage)",
+    "detection": "détection des personnes",
+    "pose": "pose",
+    "relecture": "relecture des vols",
+    "autre": "reste de l'analyse",
+    "analyse": "analyse dans l'appli (sans la conversion)",
+}
+SOUS_ETAPES = ("modele", "lecture", "detection", "pose", "relecture")
+# Le mode d'une expérience (#25) : « tel », tout le calcul sur le téléphone (toutes les expériences jusqu'ici) ; « serveur », la
+# vidéo ou les points de pose partent sur un serveur.
+MODES = ("tel", "serveur")
+# Facteur serveur → téléphone, par moteur : durée de l'analyse sur un iPhone / durée sur le serveur du banc, pour les mêmes vidéos
+# (docs/attente-telephone.md). Vide tant que la mesure sur iPhone n'est pas faite : pas d'estimation (--facteur-tel la force).
+FACTEUR_TEL: dict[str, float] = {}
+# L'attente sur téléphone est donnée pour une vidéo de cette durée (s).
+VIDEO_TYPE_S = 60.0
 # Cadence de la référence (make reference RATE=) quand la partie du jeu ne la donne pas (« cadence ») : celle de make reference.
 CADENCE_REFERENCE = 10.0
 # Écart de temps toléré (s) entre un instant de la référence et l'image de l'appli qui lui répond : une demi-image de la première
@@ -310,14 +337,52 @@ def score(c: dict) -> float:
     return round(100 * sum(c[k] * w for k, w in poids.items()) / sum(poids.values()), 1)
 
 
-def lire_temps(dossier: Path) -> tuple[float, float]:
-    """Secondes de calcul et secondes de vidéo analysées (temps.csv de make base-eval), clips réussis seulement."""
+def lire_temps(dossier: Path) -> dict[str, dict]:
+    """Par id, les secondes de la vidéo analysée et celles de chaque étape (temps.csv de make base-eval), clips réussis seulement.
+    Une étape absente (analyse d'avant #25, ou détection d'un moteur qui n'en a pas à part) n'est pas dans le dictionnaire."""
     chemin = dossier / "temps.csv"
     if not chemin.exists():
-        return 0.0, 0.0
+        return {}
+    temps = {}
     with open(chemin, encoding="utf-8-sig", newline="") as f:
-        lignes = [l for l in csv.DictReader(f, delimiter=";") if l.get("statut") == "ok" and nombre(l.get("video_s"))]
-    return sum(float(l["analyse_s"]) for l in lignes), sum(float(l["video_s"]) for l in lignes)
+        for l in csv.DictReader(f, delimiter=";"):
+            video = nombre(l.get("video_s"))
+            analyse = nombre(l.get("analyse_s"))
+            if l.get("statut") != "ok" or not video or analyse is None:
+                continue
+            t = {"video_s": video, "analyse": analyse}
+            for e in ("conversion", *SOUS_ETAPES):
+                v = nombre(l.get(f"{e}_s"))
+                if v is not None and l.get(f"{e}_s", "").strip() != "":
+                    t[e] = v
+            # Le reste de l'analyse, quand toutes les étapes de l'appli sont chronométrées (la détection peut manquer : mediapipe).
+            if all(e in t for e in ("modele", "lecture", "pose", "relecture")):
+                t["autre"] = max(0.0, analyse - sum(t.get(e, 0.0) for e in SOUS_ETAPES))
+            temps[l.get("id") or ""] = t
+    return temps
+
+
+def temps_par_s(temps: list[dict]) -> dict | None:
+    """Secondes de calcul par seconde de vidéo, par étape et pour l'analyse, sur un ensemble de vidéos : sommes de calcul sur
+    somme de vidéo. Une étape n'est donnée que si toutes les vidéos l'ont (sinon le rapport mêlerait deux ensembles)."""
+    if not temps:
+        return None
+    video = sum(t["video_s"] for t in temps)
+    out = {"video_s": round(video, 1)}
+    for e in (*ETAPES, "analyse"):
+        if all(e in t for t in temps):
+            out[e] = round(sum(t[e] for t in temps) / video, 2)
+    return out
+
+
+def attente_tel(temps: dict | None, mode: str, facteur: float | None) -> dict | None:
+    """L'attente estimée sur téléphone, en mode « tel » : l'analyse du serveur (sans la conversion : Safari lit le HEVC de
+    l'iPhone tel quel) × le facteur serveur → téléphone du moteur, par seconde de vidéo et pour une vidéo de VIDEO_TYPE_S.
+    None sans facteur connu ou hors du mode « tel » (le mode « serveur » a ses propres éléments : docs/attente-telephone.md)."""
+    if mode != "tel" or not facteur or not temps or temps.get("analyse") is None:
+        return None
+    par_s = temps["analyse"] * facteur
+    return {"facteur": facteur, "par_s_video": round(par_s, 1), "video_type_s": VIDEO_TYPE_S, "attente_s": round(par_s * VIDEO_TYPE_S)}
 
 
 def relit_les_vols(moteur: str | None, relecture: str | None) -> bool | None:
@@ -375,15 +440,22 @@ def verifier_corrections(jeu: dict) -> None:
                 sys.exit(f"[banc] {partie['nom']} {i} : {e}")
 
 
+def calcul_par_s(temps: list[dict]) -> float | None:
+    """Secondes d'analyse dans l'appli par seconde de vidéo (sans la conversion), sur les vidéos réussies."""
+    video = sum(t["video_s"] for t in temps)
+    return round(sum(t["analyse"] for t in temps) / video, 1) if video else None
+
+
 def juger(jeu: dict, sortie: Path, regle: str) -> dict:
     from reference import deduire, lire_cache, lire_manifeste
 
     parties = []
     toutes: list[dict] = []
-    calcul = video = 0.0
+    tous_temps: list[dict] = []
     for partie in jeu["parties"]:
         dossier = sortie / partie["nom"]
         manifeste = {l["id"]: l for l in lire_manifeste(Path(partie["base"]), partie["ids"])}
+        temps = lire_temps(dossier)
         lignes = []
         for i in partie["ids"]:
             cadence = float(partie.get("cadence") or CADENCE_REFERENCE)
@@ -401,10 +473,12 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
             ligne = juger_video(manifeste[i], ref, choix, appli, regle, partie.get("max_s"), inutilisable)
             if indication:
                 ligne["sauteur"] = "corrigé"
+            if i in temps:
+                ligne["calcul_par_s"] = round(temps[i]["analyse"] / temps[i]["video_s"], 1)
+                ligne["temps"] = temps_par_s([temps[i]])
             lignes.append(ligne)
-        c_s, v_s = lire_temps(dossier)
-        calcul += c_s
-        video += v_s
+        temps_partie = [temps[i] for i in partie["ids"] if i in temps]
+        tous_temps += temps_partie
         c = composantes(lignes)
         parties.append(
             {
@@ -414,7 +488,8 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
                 "sauteurs_corriges": sum(1 for l in lignes if l.get("sauteur") == "corrigé"),
                 "composantes": c,
                 "score": score(c),
-                "calcul_par_s_video": round(c_s / v_s, 1) if v_s else None,
+                "calcul_par_s_video": calcul_par_s(temps_partie),
+                "temps": temps_par_s(temps_partie),
                 "lignes": lignes,
             }
         )
@@ -427,10 +502,61 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
         "poids": {k: w for k, w in POIDS.items() if k in c},
         "videos": len(toutes),
         "analysees": sum(1 for l in toutes if l.get("statut") == "ok"),
-        "calcul_par_s_video": round(calcul / video, 1) if video else None,
+        "calcul_par_s_video": calcul_par_s(tous_temps),
+        "temps": temps_par_s(tous_temps),
         "regle_figures": regle,
         "parties": parties,
     }
+
+
+def duree(secondes: float) -> str:
+    """« 45 s », « 1 min », « 61 min 46 s »."""
+    secondes = int(round(secondes))
+    if secondes < 60:
+        return f"{secondes} s"
+    m, s = divmod(secondes, 60)
+    return f"{m} min {s} s" if s else f"{m} min"
+
+
+def ligne_attente(resultat: dict, contre: dict | None) -> str:
+    """Le mode et l'attente estimée sur téléphone (#25), ou pourquoi il n'y en a pas."""
+    mode = resultat.get("mode") or "tel"
+    a = resultat.get("attente_tel")
+    if mode != "tel":
+        texte = f"Mode « {mode} » : l'attente se compose de l'envoi, du calcul sur le serveur et du retour (docs/attente-telephone.md)."
+    elif a:
+        texte = (
+            f"Mode « tel » : attente estimée sur téléphone **{duree(a['attente_s'])} pour {duree(a['video_type_s'])} de vidéo** "
+            f"({a['par_s_video']} s par s de vidéo, facteur serveur → téléphone {a['facteur']:g})."
+        )
+    else:
+        texte = "Mode « tel » : attente sur téléphone non estimée (facteur serveur → téléphone du moteur pas encore mesuré)."
+    avant = (contre or {}).get("attente_tel")
+    if a and avant:
+        texte += f" Avant : {duree(avant['attente_s'])}."
+    return texte
+
+
+def tableau_temps(resultat: dict) -> list[str]:
+    """Secondes de calcul par seconde de vidéo, étape par étape : l'ensemble, chaque partie, chaque vidéo."""
+    rangs = [("ensemble", resultat.get("temps"))]
+    for p in resultat["parties"]:
+        rangs.append((p["nom"], p.get("temps")))
+        rangs += [(f"{p['nom']} {l['id']}", l.get("temps")) for l in p["lignes"]]
+    etapes = [e for e in (*ETAPES, "analyse") if any(t and e in t for _, t in rangs)]
+    if not etapes:
+        return []
+    texte = [
+        "",
+        "## Temps de calcul (s par seconde de vidéo, serveur du banc)",
+        "",
+        "| vidéos | s de vidéo | " + " | ".join(NOMS_ETAPES[e] for e in etapes) + " |",
+        "|---|---|" + "---|" * len(etapes),
+    ]
+    for nom, t in rangs:
+        if t:
+            texte.append(f"| {nom} | {t['video_s']:g} | " + " | ".join("" if e not in t else f"{t[e]:g}" for e in etapes) + " |")
+    return texte
 
 
 def ecrire_md(resultat: dict, chemin: Path, contre: dict | None, titre: str) -> None:
@@ -440,6 +566,8 @@ def ecrire_md(resultat: dict, chemin: Path, contre: dict | None, titre: str) -> 
         "",
         f"Jeu {resultat['jeu']} : {resultat['analysees']}/{resultat['videos']} vidéo(s) analysée(s)."
         + (f" Calcul : {resultat['calcul_par_s_video']} s par seconde de vidéo." if resultat["calcul_par_s_video"] else ""),
+        "",
+        ligne_attente(resultat, contre),
         "",
         f"**Score : {resultat['score']}/100**"
         + (f" (avant : {contre['score']}, écart {resultat['score'] - contre['score']:+.1f})" if contre else ""),
@@ -462,8 +590,9 @@ def ecrire_md(resultat: dict, chemin: Path, contre: dict | None, titre: str) -> 
         + " | ".join(str(p["score"]) for p in resultat["parties"])
         + " |"
     )
+    texte += tableau_temps(resultat)
     for p in resultat["parties"]:
-        cles = list(dict.fromkeys(k for l in p["lignes"] for k in l))
+        cles = list(dict.fromkeys(k for l in p["lignes"] for k in l if k != "temps"))
         texte += ["", f"## {p['nom']}", "", "| " + " | ".join(cles) + " |", "|" + "---|" * len(cles)]
         texte += ["| " + " | ".join(str(l.get(k, "")) for k in cles) + " |" for l in p["lignes"]]
     chemin.write_text("\n".join(texte) + "\n", encoding="utf-8")
@@ -481,6 +610,12 @@ def main() -> None:
     )
     p.add_argument("--contre", type=Path, help="score.json d'un passage précédent, pour l'écart")
     p.add_argument("--regle", default="rotation", choices=("rotation", "hauteur"), help="règle de la première figure (compteur.py)")
+    p.add_argument("--mode", choices=MODES, default="tel", help="où tourne le calcul de l'expérience (#25) : tel (défaut) ou serveur")
+    p.add_argument(
+        "--facteur-tel",
+        type=float,
+        help="facteur serveur → téléphone pour l'attente estimée (défaut : FACTEUR_TEL du moteur, s'il est mesuré)",
+    )
     p.add_argument("--port", type=int, default=5192)
     p.add_argument(
         "--racine",
@@ -499,6 +634,8 @@ def main() -> None:
     resultat = juger(jeu, a.sortie, a.regle)
     resultat["moteur"] = a.moteur or ""
     resultat["relecture"] = relit_les_vols(a.moteur, a.relecture)
+    resultat["mode"] = a.mode
+    resultat["attente_tel"] = attente_tel(resultat["temps"], a.mode, a.facteur_tel or FACTEUR_TEL.get(a.moteur or ""))
     contre = None
     if a.contre and a.contre.exists():
         contre = json.loads(a.contre.read_text(encoding="utf-8"))

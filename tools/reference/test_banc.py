@@ -5,7 +5,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from banc import POIDS, composantes, ecrire_md, fichier_reference, juger_video, lire_appli, lire_jeu, relit_les_vols, score, suivi
+from banc import (
+    POIDS,
+    attente_tel,
+    composantes,
+    duree,
+    ecrire_md,
+    fichier_reference,
+    juger_video,
+    lire_appli,
+    lire_jeu,
+    lire_temps,
+    relit_les_vols,
+    score,
+    suivi,
+    temps_par_s,
+)
 
 
 def image_ref(t: float, boite=(100, 100, 200, 300)) -> dict:
@@ -238,6 +253,80 @@ class Score(unittest.TestCase):
         texte = (d / "score.md").read_text(encoding="utf-8")
         self.assertIn("**Score : 50.0/100** (avant : 40.0, écart +10.0)", texte)
         self.assertIn("0.500 (+0.100)", texte)
+
+
+ENTETE_TEMPS = "id;video_s;conversion_s;analyse_s;modele_s;lecture_s;detection_s;pose_s;relecture_s;consistance_s;statut;detail"
+
+
+class Temps(unittest.TestCase):
+    """Le temps de calcul par étape (#25) : temps.csv de make base-eval, par vidéo, par seconde de vidéo, et l'attente sur tel."""
+
+    def ecrire(self, *lignes: str) -> Path:
+        d = Path(tempfile.mkdtemp())
+        (d / "temps.csv").write_text("\ufeff" + "\r\n".join(lignes) + "\r\n", encoding="utf-8")
+        return d
+
+    def test_etapes_par_video_et_reste(self):
+        d = self.ecrire(
+            ENTETE_TEMPS,
+            "v1;10;5;200;5;2;120;60;10;1;ok;",
+            "v2;20;8;100;1;5;;90;0;1;ok;",  # mediapipe : pas de détection à part
+            "v3;15;6;30;;;;;;;échec analyse;délai",
+        )
+        t = lire_temps(d)
+        self.assertEqual(sorted(t), ["v1", "v2"])
+        self.assertEqual(t["v1"]["autre"], 3.0)
+        self.assertNotIn("detection", t["v2"])
+        self.assertEqual(t["v2"]["autre"], 4.0)
+        ensemble = temps_par_s(list(t.values()))
+        self.assertEqual(ensemble["video_s"], 30)
+        self.assertEqual(ensemble["analyse"], 10.0)
+        self.assertEqual(ensemble["pose"], 5.0)
+        self.assertNotIn("detection", ensemble)  # une étape qui manque à une vidéo n'est pas donnée
+        self.assertEqual(temps_par_s([t["v1"]])["detection"], 12.0)
+        self.assertIsNone(temps_par_s([]))
+
+    def test_analyses_d_avant_les_etapes(self):
+        d = self.ecrire("id;video_s;conversion_s;analyse_s;consistance_s;statut;detail", "v1;15;12;90;1;ok;")
+        self.assertEqual(lire_temps(d), {"v1": {"video_s": 15.0, "analyse": 90.0, "conversion": 12.0}})
+        self.assertEqual(temps_par_s(list(lire_temps(d).values())), {"video_s": 15.0, "conversion": 0.8, "analyse": 6.0})
+        self.assertEqual(lire_temps(Path(tempfile.mkdtemp())), {})
+
+    def test_attente_sur_tel(self):
+        temps = {"video_s": 30, "conversion": 0.8, "analyse": 6.0}
+        # La conversion ne compte pas : Safari lit la vidéo de l'iPhone telle quelle.
+        self.assertEqual(attente_tel(temps, "tel", 2.5), {"facteur": 2.5, "par_s_video": 15.0, "video_type_s": 60.0, "attente_s": 900})
+        self.assertIsNone(attente_tel(temps, "tel", None))  # facteur pas encore mesuré
+        self.assertIsNone(attente_tel(temps, "serveur", 2.5))
+        self.assertIsNone(attente_tel(None, "tel", 2.5))
+
+    def test_durees_lisibles(self):
+        self.assertEqual([duree(45), duree(60), duree(3706)], ["45 s", "1 min", "61 min 46 s"])
+
+    def test_compte_rendu_du_temps(self):
+        d = Path(tempfile.mkdtemp())
+        t = {"video_s": 10, "analyse": 20.0, "pose": 6.0, "detection": 12.0}
+        resultat = {
+            "jeu": "essai", "score": 50.0, "composantes": {"vols": 0.5}, "videos": 1, "analysees": 1, "calcul_par_s_video": 20.0,
+            "temps": t, "mode": "tel", "attente_tel": attente_tel(t, "tel", 3.0),
+            "parties": [
+                {"nom": "club", "composantes": {"vols": 0.5}, "score": 50.0, "temps": t,
+                 "lignes": [{"id": "v1", "statut": "ok", "calcul_par_s": 20.0, "temps": t}]},
+            ],
+        }  # fmt: skip
+        ecrire_md(resultat, d / "score.md", {"score": 40.0, "composantes": {}, "attente_tel": {"attente_s": 600}}, "essai")
+        texte = (d / "score.md").read_text(encoding="utf-8")
+        self.assertIn("attente estimée sur téléphone **60 min pour 1 min de vidéo**", texte)
+        self.assertIn("Avant : 10 min.", texte)
+        self.assertIn("| vidéos | s de vidéo | détection des personnes | pose | analyse dans l'appli (sans la conversion) |", texte)
+        self.assertIn("| club v1 | 10 | 12 | 6 | 20 |", texte)
+        self.assertNotIn("{", texte)  # le détail du temps par vidéo n'est pas recopié brut dans le tableau des vidéos
+        resultat.update(attente_tel=None)
+        ecrire_md(resultat, d / "score.md", None, "essai")
+        self.assertIn("non estimée", (d / "score.md").read_text(encoding="utf-8"))
+        resultat.update(mode="serveur")
+        ecrire_md(resultat, d / "score.md", None, "essai")
+        self.assertIn("Mode « serveur »", (d / "score.md").read_text(encoding="utf-8"))
 
 
 class RelectureParDefaut(unittest.TestCase):

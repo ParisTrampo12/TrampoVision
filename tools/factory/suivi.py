@@ -8,6 +8,10 @@ Ce module ne fait que construire le contenu des fichiers ; `factory.py publier` 
     clock/log.jsonl         le journal des bancs et des nuits
     clock/stopped           présent quand la factory est suspendue (fichier « arret » des données)
 
+Chaque mesure porte aussi son temps (#25) : le mode (« tel » ou « serveur »), les secondes de calcul par seconde de vidéo sur
+le serveur du banc, et l'attente estimée sur téléphone pour une minute de vidéo (vide tant que le facteur serveur → téléphone
+du moteur n'est pas mesuré). Le temps ne compte pas dans le score ni dans le classement.
+
 Ici le score est sur 100 et **plus haut = mieux** (la factory photo, elle, mesure une erreur). Rien d'autre que des scores, des
 noms d'expériences (titres d'issues, déjà publics), des commits et des dates : ni vidéo, ni image, ni nom, ni chemin local.
 """
@@ -51,7 +55,13 @@ def mesure(experience: str, modele: str, quoi: str, score: dict, at: str, datase
         "ok": True,
         "value": score["score"],
         "n": score.get("videos"),
-        "groups": {"composante": {k: v for k, v in (score.get("composantes") or {}).items()}},
+        "groups": {
+            "composante": {k: v for k, v in (score.get("composantes") or {}).items()},
+            **({"temps": score["temps"]} if score.get("temps") else {}),
+        },
+        "mode": score.get("mode") or "tel",
+        "compute_per_s": score.get("calcul_par_s_video"),
+        "phone_wait_s": (score.get("attente_tel") or {}).get("attente_s"),
         "check": None,
         "problem": probleme(score),
         "dataset": dataset or score.get("jeu"),
@@ -89,8 +99,8 @@ def leaderboard(mesures: list[dict], courant: str) -> str:
         "",
         f"problem `{courant}`. Higher is better (score du banc sur 100). {autres} score lines at other hashes not shown.",
         "",
-        "| # | model | what | value | " + " | ".join(COMPOSANTES) + " | n | dataset | at |",
-        "|---|---|---|---|" + "---|" * len(COMPOSANTES) + "---|---|---|",
+        "| # | model | what | value | " + " | ".join(COMPOSANTES) + " | mode | calcul s/s vidéo | attente tel 1 min (s) | n | dataset | at |",
+        "|---|---|---|---|" + "---|" * len(COMPOSANTES) + "---|---|---|---|---|---|",
     ]
     for rang, m in enumerate(retenues, 1):
         comp = (m.get("groups") or {}).get("composante") or {}
@@ -100,6 +110,9 @@ def leaderboard(mesures: list[dict], courant: str) -> str:
             (m.get("what") or "").replace("|", "/"),
             f"{m['value']:g}",
             *("" if comp.get(k) is None else f"{comp[k]:g}" for k in COMPOSANTES),
+            m.get("mode") or "tel",
+            "" if m.get("compute_per_s") is None else f"{m['compute_per_s']:g}",
+            "" if m.get("phone_wait_s") is None else str(m["phone_wait_s"]),
             "" if m.get("n") is None else str(m["n"]),
             m.get("dataset") or "",
             m.get("at") or "",

@@ -199,7 +199,9 @@ tournant) est retirée et les autres gardent leurs proportions. Pourquoi ces poi
 
 Limites : la référence n'est pas la vérité (voir plus haut) ; un jeu de quelques dizaines de vidéos laisse quelques points de
 bruit sur le score : un écart de moins de 2 points ne départage pas deux versions. Les temps sont ceux du CPU du serveur, sans
-écran ; pas ceux d'un téléphone. Une vidéo que l'appli n'a pas analysée (échec, délai dépassé) compte comme tout manqué, pour
+écran ; pas ceux d'un téléphone : le temps de chaque étape (conversion, modèle, lecture, détection, pose, relecture), le mode
+(`MODE=tel|serveur`) et l'attente estimée sur téléphone sont décrits dans `docs/attente-telephone.md` (#25). Le temps ne compte
+pas dans le score. Une vidéo que l'appli n'a pas analysée (échec, délai dépassé) compte comme tout manqué, pour
 qu'un moteur qui échoue sur les vidéos difficiles ne soit pas mieux noté qu'un moteur qui les analyse mal. Avec `max_s`, les
 figures et le temps de vol ne sont pas jugés : les étiquettes portent sur tout l'enchaînement.
 

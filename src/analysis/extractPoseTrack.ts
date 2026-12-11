@@ -18,6 +18,7 @@ import {
   jumperSeries,
   rereadStep,
 } from './flightReread';
+import { startStepTimes, timeStep, type StepTimes } from './stepTimes';
 import { analysisStride } from './stride';
 import {
   inGym,
@@ -140,10 +141,13 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
   const athletes = opts.numPoses > 0 ? Math.floor(opts.numPoses) : AUTO_ATHLETES;
   // Always look for more people than the athletes: with a single pose the model picks who to follow by itself and can swap
   // to somebody in the foreground. Seeing everyone lets the tracker keep the people it locked on.
-  const estimator = await (opts.createEstimator ?? estimatorFactory(opts.engine))({
-    ...opts,
-    numPoses: Math.max(athletes + EXTRA_POSES, MIN_POSES),
-  });
+  const steps = startStepTimes();
+  const estimator = await timeStep(steps, 'modele_s', () =>
+    (opts.createEstimator ?? estimatorFactory(opts.engine))({
+      ...opts,
+      numPoses: Math.max(athletes + EXTRA_POSES, MIN_POSES),
+    }),
+  );
   const { backend } = estimator;
   opts.onBackend?.(
     `${backend.engine} · ${backend.delegate}${backend.fallbackReason ? ' (GPU failed, using CPU)' : ''}`,
@@ -157,7 +161,8 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
       const stride = Math.max(opts.stride, analysisStride(opts.sourceFps, TRACKS_FPS));
       const frames = Math.max(1, Math.floor((duration * opts.sourceFps) / stride));
       opts.onProgress?.(0, frames);
-      const read = await readEveryone(video, estimator, frames, { ...opts, stride });
+      steps.detection_s = 0;
+      const read = await readEveryone(video, estimator, frames, { ...opts, stride }, steps);
       // Linking and choosing in the gym's places (the camera's move taken out); the people handed back are those of the picture.
       const gym = inGym(read.people, read.camera);
       const original = new Map<Seen, Seen>();
@@ -177,7 +182,9 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
       opts.onChoice?.(choice);
       const picked = orderLeftFirst(pickJumpers(choice.tracks, null, height, fps, athletes), original);
       if (opts.flightReread && stride > Math.max(opts.stride, analysisStride(opts.sourceFps)) && picked.length)
-        return await rereadFlights(video, estimator, choice, picked, stride, opts);
+        return await timeStep(steps, 'relecture_s', () =>
+          rereadFlights(video, estimator, choice, picked, stride, opts),
+        );
       return picked.map((jumper) => toPoseTrack(choice, jumper));
     }
     const times: number[] = [];
@@ -191,10 +198,12 @@ async function extractFromVideo(video: HTMLVideoElement, opts: ExtractOptions): 
     for (let i = 0; i < total; i++) {
       if (opts.signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
       const frame = i * opts.stride;
-      await seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3));
+      await timeStep(steps, 'lecture_s', () =>
+        seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3)),
+      );
 
       lastTs = Math.max(lastTs + 1, Math.round((frame / opts.sourceFps) * 1000));
-      const detections = await estimator.detect(video, lastTs);
+      const detections = await timeStep(steps, 'pose_s', () => estimator.detect(video, lastTs));
       const candidates = detections.map((d) =>
         d.landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility })),
       );
@@ -315,6 +324,7 @@ async function readEveryone(
   estimator: BoxPoseEstimator,
   total: number,
   opts: ExtractOptions,
+  steps: StepTimes,
 ): Promise<{ times: number[]; people: Seen[][]; camera: { x: number; y: number }[] }> {
   const { videoWidth: width, videoHeight: height, duration } = video;
   const gray = { ...workSize(width, height, CAMERA_WIDTH), data: new Float32Array(0) };
@@ -333,9 +343,11 @@ async function readEveryone(
   for (let i = 0; i < total; i++) {
     if (opts.signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
     const frame = i * opts.stride;
-    await seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3));
-    const boxes = await estimator.findPeople(video, TRACK_PEOPLE);
-    const poses = await estimator.detectInBoxes(video, boxes);
+    await timeStep(steps, 'lecture_s', () =>
+      seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3)),
+    );
+    const boxes = await timeStep(steps, 'detection_s', () => estimator.findPeople(video, TRACK_PEOPLE));
+    const poses = await timeStep(steps, 'pose_s', () => estimator.detectInBoxes(video, boxes));
     const here: Seen[] = boxes.map((box, k) => ({
       box: { x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 },
       points: poses[k].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility })),

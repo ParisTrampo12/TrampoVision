@@ -89,12 +89,12 @@ Le suivi de la factory est publié au format de photo-factory, pour la page Fact
 seul rédacteur : chaque passage réécrit tout depuis l'état des données, si bien qu'une publication manquée (réseau) est rattrapée
 par la suivante.
 
-| fichier                 | contenu                                                                                                   |
-| ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| `tester/leaderboard.md` | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids)      |
-| `tester/scores.jsonl`   | une ligne par mesure : expériences (`#<issue>/<commit>`), prod (`prod/mediapipe`), départ (`retenu/…`)    |
-| `clock/log.jsonl`       | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début |
-| `clock/stopped`         | présent quand le fichier `arret` des données existe                                                       |
+| fichier                 | contenu                                                                                                                                                                                                                                              |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tester/leaderboard.md` | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids). Avec le score : le mode, le calcul par s de vidéo et l'attente estimée sur tel (#25, `docs/attente-telephone.md`), qui ne changent pas l'ordre |
+| `tester/scores.jsonl`   | une ligne par mesure : expériences (`#<issue>/<commit>`), prod (`prod/mediapipe`), départ (`retenu/…`)                                                                                                                                               |
+| `clock/log.jsonl`       | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début                                                                                                                                            |
+| `clock/stopped`         | présent quand le fichier `arret` des données existe                                                                                                                                                                                                  |
 
 Ici le score est sur 100 et **plus haut = mieux** (la factory photo mesure une erreur : plus bas = mieux). Le dernier retenu est
 marqué « dernier retenu » dans `what`. Seuls des scores, des titres d'issues, des commits et des dates sortent : ni vidéo, ni

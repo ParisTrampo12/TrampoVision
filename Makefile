@@ -131,11 +131,11 @@ reference: ## Reference poses of a strong model (RTMPose-x, CPU) over the local 
 	$(call require,OUT,make reference BASE=<folder of the local base> OUT=<folder> [IDS=v009,v360] [APP=<folder of make base-eval>] [RATE=10])
 	$(PYTHON) tools/reference/reference.py --base "$(BASE)" --out "$(OUT)" $(if $(IDS),--ids $(IDS)) $(if $(APP),--app "$(APP)") $(if $(RATE),--rate $(RATE)) $(if $(MAX),--max $(MAX)) $(if $(MODELE),--modele $(MODELE)) $(if $(CONTRE),--contre "$(CONTRE)")
 
-banc: ## One score of an app engine on a frozen set of videos (tools/reference/banc.py): JEU= OUT= [ENGINE=] [REREAD=on|off] [CONTRE=score.json]
+banc: ## One score of an app engine on a frozen set of videos (tools/reference/banc.py): JEU= OUT= [ENGINE=] [REREAD=on|off] [MODE=tel|serveur] [CONTRE=score.json]
 	$(call require,JEU,make banc JEU=<frozen set .json outside the repo> OUT=<folder> [ENGINE=rtmpose-humanart] [REREAD=on|off] [CONTRE=<folder>/score.json] [PYTHON=venv/Scripts/python]  (see tools/reference/README.md))
 	$(call require,OUT,make banc JEU=<frozen set .json> OUT=<folder> [ENGINE=rtmpose-humanart] [REREAD=on|off] [CONTRE=<folder>/score.json])
 	@test -z "$(ENGINE)" || test -d node_modules/playwright-core || npm i --no-save playwright-core
-	$(PYTHON) tools/reference/banc.py --jeu "$(JEU)" --sortie "$(OUT)" $(if $(ENGINE),--moteur $(ENGINE)) $(if $(REREAD),--relecture $(REREAD)) $(if $(CONTRE),--contre "$(CONTRE)")
+	$(PYTHON) tools/reference/banc.py --jeu "$(JEU)" --sortie "$(OUT)" $(if $(ENGINE),--moteur $(ENGINE)) $(if $(REREAD),--relecture $(REREAD)) $(if $(MODE),--mode $(MODE)) $(if $(CONTRE),--contre "$(CONTRE)")
 
 planche: ## Contact sheets of the jumper chosen by the reference, per video of a frozen set (tools/reference/planche.py): JEU= OUT= [IDS=] [PARTIES=]
 	$(call require,JEU,make planche JEU=<frozen set .json outside the repo> OUT=<folder outside the repo> [IDS=<id>,<id>] [PARTIES=aqa] [PYTHON=venv/Scripts/python]  (see tools/reference/README.md))
