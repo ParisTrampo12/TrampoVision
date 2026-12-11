@@ -240,7 +240,6 @@ def publier(args: argparse.Namespace, github: GitHub) -> str:
             detail = "Les vérifications de la CI ont échoué sur la fusion (voir le journal du job « verifier » du workflow Amont)."
             signaler_conflit(github, "Vérifications en échec après fusion", commits, detail, args.suivi)
             return "echec"
-        creees, manquees = creer_experiences(github, commits)
         if github.essai:
             print("[essai] fusion faite en local, rien de poussé")
         else:
@@ -248,6 +247,8 @@ def publier(args: argparse.Namespace, github: GitHub) -> str:
             if push.returncode:
                 signaler_conflit(github, "Push refusé", commits, "```\n" + push.stderr[-1500:] + "\n```", args.suivi)
                 return "push"
+        # Après le push seulement : une expérience ne vise que du code arrivé dans main.
+        creees, manquees = creer_experiences(github, commits)
 
     texte = f"Suivi de l'amont : **{len(commits)} commit(s) fusionné(s)** dans `{args.branche}`, vérifications de la CI vertes.\n\n"
     texte += liste(commits) + "\n\n"

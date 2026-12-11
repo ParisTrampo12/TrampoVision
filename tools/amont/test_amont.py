@@ -184,6 +184,15 @@ class Suivre(unittest.TestCase):
         self.assertEqual(amont.publier(self.args(**resultat), github), "bouge")
         self.assertEqual(github.ecrits, [])
 
+    def test_push_refuse_ne_cree_pas_d_experience(self):
+        ecrire(self.amont, "src/pose/moteur.ts", "neuf\n", "Nouveau moteur")
+        resultat = amont.verifier(self.args())
+        sh(self.fork, "remote", "set-url", "--push", "origin", str(Path(self.tmp.name, "absent.git")))  # push refusé
+        github = FauxGitHub()
+        self.assertEqual(amont.publier(self.args(**resultat), github), "push")
+        titres = [a[a.index("--title") + 1] for a in github.crees()]
+        self.assertEqual(titres, [amont.TITRE_CONFLIT])
+
     def test_verifications_obligatoires(self):
         with self.assertRaises(SystemExit):
             amont.verifier(self.args(verifier=""))

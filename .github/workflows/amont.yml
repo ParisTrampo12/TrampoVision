@@ -38,10 +38,10 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+      # Pas de cache npm : ce job exécute le code de l'amont, qui pourrait empoisonner un cache partagé avec les autres workflows.
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
