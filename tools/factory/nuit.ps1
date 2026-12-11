@@ -76,6 +76,27 @@ function Occupe {
   if ($libre -lt $MemoireMin) { return "mémoire libre $([math]::Round($libre, 1)) Go, sous $MemoireMin Go" }
   $null
 }
+function Gourmands([string]$Pourquoi) {
+  # Pour trouver la cause d'une charge haute (#22) : les 5 processus Windows les plus gourmands en processeur (compteurs de
+  # performance, qui voient aussi vmmemWSL) et, si WSL en fait partie, le haut de « top » de chaque distribution active.
+  # Rien ne sort du poste : nuit.log est hors du dépôt.
+  try {
+    $n = [Environment]::ProcessorCount
+    $top = @(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -notin '_Total', 'Idle' } |
+        Sort-Object PercentProcessorTime -Descending | Select-Object -First 5)
+    Note "$Pourquoi ; les plus gourmands : $(($top | ForEach-Object { '{0} {1:N0} %' -f $_.Name, ($_.PercentProcessorTime / $n) }) -join ', ')"
+    if ($top.Name -match '^vmmem') {
+      foreach ($d in @((wsl.exe -l --running -q) -replace "`0", '' | ForEach-Object Trim | Where-Object { $_ })) {
+        # Une distribution qui ne répond pas ne doit pas retenir la nuit : 15 s au plus.
+        $j = Start-Job { param($d) wsl.exe -d $d -e top -b -n 1 2>&1 | Select-Object -First 12 } -ArgumentList $d
+        $l = if (Wait-Job $j -Timeout 15) { Receive-Job $j } else { Stop-Job $j; 'pas de réponse en 15 s' }
+        Remove-Job $j -Force
+        $l = $l | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | ForEach-Object { $_.Substring(0, [math]::Min(120, $_.Length)) }
+        Note "WSL $d : $($l -join ' | ')"
+      }
+    }
+  } catch { Note "relevé des processus gourmands manqué : $_" }
+}
 function Descendants([int]$Racine) {
   # Les processus lancés par $Racine, de proche en proche. Un enfant doit être né après son parent : Windows garde le PID d'un
   # parent mort depuis longtemps, et ce PID peut avoir été repris (sans ce contrôle, explorer passerait pour un enfant du banc).
@@ -205,26 +226,36 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
   $max = 0.0  # un double : [math]::Max(0, x) prendrait la version entière et tronquerait les Go
   $chargeHaute = 0
   $releve = $null
+  $vuCharge = $null
   $coupe = $null
   $poste = $false
   $p = Start-Process -FilePath $Py -ArgumentList ($argsBanc | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) `
     -WorkingDirectory $PSScriptRoot -RedirectStandardOutput "$Sortie.log" -RedirectStandardError "$Sortie.err" -NoNewWindow -PassThru
   try {
     while (-not $p.WaitForExit(60000)) {
+      $libre = $null
       try {
         # Un relevé qui échoue (WMI) ne doit ni arrêter le banc ni le laisser sans surveillance : on passe à la minute suivante.
+        # La mémoire d'abord : le relevé des processus gourmands plus bas peut prendre quelques secondes.
+        $libre = MemoireLibreGo
         $ids = @($p.Id) + (Descendants $p.Id)
         Abaisser $ids
         $max = [math]::Max($max, (MemoireArbreGo $ids))
         # Le temps du banc se compte sur ses processus vivants : un enfant mort dans la minute ferait paraître le reste du poste
         # plus chargé (l'erreur va vers « poste », bornée par POSTE_MAX nuits côté factory.py).
         $nouveau = @{ poste = TempsPoste; banc = TempsArbre $ids }
-        if ($releve) { $chargeHaute = [math]::Max($chargeHaute, (ChargeAutre $releve $nouveau)) }
+        if ($releve) {
+          $autre = ChargeAutre $releve $nouveau
+          $chargeHaute = [math]::Max($chargeHaute, $autre)
+          # Une fois par heure au plus : de quoi trouver la cause sans noyer le journal.
+          if ($autre -gt $ChargeMax -and (-not $vuCharge -or ((Get-Date) - $vuCharge).TotalMinutes -ge 60)) {
+            Gourmands "pendant le banc, le reste du poste prend $autre % du processeur"
+            $vuCharge = Get-Date
+          }
+        }
         $releve = $nouveau
-        $libre = MemoireLibreGo
       } catch {
-        Note "relevé du poste manqué : $_"
-        $libre = $null
+        Note "relevé du poste manqué : $_"  # $libre garde la mémoire relevée avant l'erreur, s'il y en a une
       }
       if ($null -ne $libre -and $libre -lt $MemoireArret) {
         # Le poste manque de mémoire : arrêter le banc plutôt que de faire tomber la factory photo. Si le banc lui-même
@@ -281,6 +312,7 @@ if (Test-Path (Join-Path $Donnees 'arret')) {
 # Les outils de la factory suivent main : nuit.ps1 changé sert la nuit suivante, factory.py et banc.py tout de suite.
 if (-not $Essai) { git -C $Clone pull --quiet --ff-only *>> $Journal }
 Note "nuit du $Nuit : début (fin du créneau $($Fin.ToString('HH:mm')), essai : $([bool]$Essai))"
+Gourmands "début de nuit, processeur à $(Charge) %"
 if ($Essai) {
   Note "file : $(Factory file)"
   Note "poste : $((Occupe) ?? 'libre') ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go, libre $([math]::Round((MemoireLibreGo), 1)) Go ; processeur à $(Charge) % ; priorité $Priorite"
@@ -298,7 +330,10 @@ while ($true) {
   if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $($Fin.ToString('HH:mm'))"; break }
   if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; break }
   $charge = Charge
-  if ($charge -gt $ChargeMax) { Note "#$($suivante.issue) démarre malgré le processeur à $charge % (au-dessus de $ChargeMax %) : priorité $Priorite, la factory photo garde la main" }
+  if ($charge -gt $ChargeMax) {
+    Note "#$($suivante.issue) démarre malgré le processeur à $charge % (au-dessus de $ChargeMax %) : priorité $Priorite, les autres calculs gardent la main"
+    Gourmands "processeur à $charge % au démarrage de #$($suivante.issue)"
+  }
   $nom = "$Nuit`_$($suivante.issue)-$($suivante.commit.Substring(0, 7))"
   $sortie = Join-Path $Donnees $nom
   Note "#$($suivante.issue) ($($suivante.titre)) : commit $($suivante.commit.Substring(0, 7)), moteur $($suivante.moteur), relecture $($suivante.relecture)"

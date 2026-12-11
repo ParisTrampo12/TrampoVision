@@ -35,7 +35,11 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
    reste au moins 4 Go de mémoire libre, deux fois à 2 min d'écart. **La charge du processeur ne bloque plus** (décision du
    11/12, #22) : la factory tourne en même temps que la factory photo (dans WSL), en **priorité basse** (`BelowNormal`, posée
    sur `nuit.ps1` et héritée par git, npm, le banc, node et le navigateur ; revérifiée chaque minute pendant le banc). Un
-   démarrage avec le processeur au-dessus de `charge_max` (40 %) est noté dans `nuit.log` avec la charge relevée.
+   démarrage avec le processeur au-dessus de `charge_max` (40 %) est noté dans `nuit.log` avec la charge relevée. La charge
+   est le temps processeur réel du poste (`GetSystemTimes`) : `Win32_Processor.LoadPercentage` affichait 70-90 % pour 15-25 %
+   réels. Au début de chaque nuit, et quand la charge dépasse `charge_max` (au démarrage d'une expérience, puis pendant le banc
+   une fois par heure au plus), `nuit.log` reçoit les 5 processus les plus gourmands et, si `vmmemWSL` en est, le haut de
+   `top` de chaque distribution WSL active : de quoi trouver la cause d'une charge haute.
 5. Met le commit de l'expérience dans l'arbre de travail de la factory (`npm ci` si `package-lock.json` a changé) et lance le
    banc **de `main`** sur l'appli **de l'expérience** (`banc.py --racine`) : une expérience ne peut pas changer son juge.
 6. Mesure la mémoire du banc lui-même (somme de son arbre de processus : python, node, navigateur ; relevé chaque minute), pas
