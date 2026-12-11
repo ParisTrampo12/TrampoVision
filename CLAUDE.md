@@ -8,7 +8,7 @@ _Mis à jour le 2026-12-11_
 - **En cours** :
   - Moteur expérimental (détecteur HumanArt + rtmpose-humanart, pistes 1-2, #8 fusionnée) ; relecture des vols activée par défaut avec ce moteur (#12, #14 fusionnée). Le défaut de l'appli reste mediapipe.
   - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu (humanart + relecture) **52,4** ; références du sauteur corrigées (#18, #19).
-  - Factory nocturne (#13), 1 h-7 h, une expérience à la fois : file #15 (choix du sauteur sur Trampoline-AQA), puis #16 (témoin : bruit du banc, mémoire). Suivi publié dans un dépôt privé (#20).
+  - Factory nocturne (#13), 1 h-7 h, une expérience à la fois : file #15 (choix du sauteur sur Trampoline-AQA), puis #16 (témoin : bruit du banc, mémoire), puis #23 (lecture redressée selon l'axe du tronc, branche `factory/axe-tronc`). Suivi publié dans un dépôt privé (#20).
   - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`).
 - **Prochaine étape** : lire les premières lignes de score de la factory (#15, #16) et fixer le plafond mémoire (#13).
 - **Pièges et contraintes** :
