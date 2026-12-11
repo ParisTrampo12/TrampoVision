@@ -19,4 +19,5 @@ jobs:
           python-version: '3.12'
       - run: pip install numpy==2.5.5 && make reference-test
       - run: make factory-test
+      - run: make amont-test
       - run: make build
