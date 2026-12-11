@@ -66,15 +66,16 @@ hors du dépôt ; leurs temps sur le serveur sont notés à côté.
 
 1. Mettre les trois clips sur l'iPhone (dossier indiqué hors du dépôt), dans l'app Fichiers.
 2. iPhone branché, écran allumé, autres apps fermées.
-3. Ouvrir TrampoVision dans Safari. **Prod** : réglages par défaut (MediaPipe).
+3. Ouvrir dans Safari la version d'essai du club, **https://paristrampo12.com/trampovision/** (bandeau « version d'essai
+   Paris Trampo 12 » en haut ; pas le lien « vision » du site, qui ouvre l'appli de l'auteur d'origine). Les deux moteurs
+   se mesurent dans cette même version. **Prod** : réglages par défaut (MediaPipe).
 4. Ouvrir le premier clip, puis lancer le chrono de l'iPhone au moment de toucher **Analyser la vidéo**. L'arrêter quand les
    résultats s'affichent. Le temps restant que montre l'appli sert de contrôle, pas de mesure.
 5. Noter la durée (en s), puis passer au clip suivant. Recommencer une fois le premier clip : le modèle est alors déjà chargé.
 6. **Dernier retenu** : dans les réglages, activer « Afficher les outils avancés », Modèle de pose = « RTMPose-m + détecteur
-   HumanArt », puis refaire les étapes 4 et 5. **Cette partie attend une version en ligne du fork** (#26) : l'appli ouverte
-   aujourd'hui dans Safari (lien « vision » du site du club) est celle de l'auteur d'origine, sans ce moteur, et sa politique
-   de sécurité n'accepte que ses propres serveurs. Le modèle `yolox_s_humanart.onnx` est hébergé par le club
-   (`VITE_HUMANART_DETECTOR_URL`, voir le README, « Asset host ») ; il reste à choisir où publier la version du fork.
+   HumanArt », puis refaire les étapes 4 et 5. Ce moteur n'est pas le défaut de l'appli : le choix reste en mémoire dans
+   Safari. Il charge deux modèles (90 Mo environ) à la première analyse : le premier passage compte ce téléchargement, d'où
+   l'intérêt de refaire le premier clip.
 7. Envoyer les 6 ou 7 durées et le modèle de l'iPhone.
 
 Facteur d'un moteur = somme des durées sur l'iPhone / somme des durées du serveur sur les mêmes clips. Un facteur par moteur :
