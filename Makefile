@@ -148,6 +148,12 @@ reference-test: ## Unit tests of the reference analysis (needs numpy)
 factory-test: ## Unit tests of the nightly experiment factory (tools/factory, stdlib only)
 	$(PYTHON) -m unittest discover -s tools/factory
 
+amont-test: ## Unit tests of the daily upstream follow-up (tools/amont, stdlib only)
+	$(PYTHON) -m unittest discover -s tools/amont
+
+amont: ## Try the merge of the upstream repo and run the checks, writing nothing (tools/amont/README.md): [VERIFIER="make check"]
+	$(PYTHON) tools/amont/amont.py verifier --verifier "$(or $(VERIFIER),make check)"
+
 factory-night: ## One night of the experiment factory, by hand (tools/factory/README.md): CONFIG= [ESSAI=1]
 	$(call require,CONFIG,make factory-night CONFIG=<factory config .json outside the repo> [ESSAI=1]  (see tools/factory/README.md))
 	pwsh -NoProfile -File tools/factory/nuit.ps1 -Config "$(CONFIG)" $(if $(ESSAI),-Essai)
