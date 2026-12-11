@@ -148,6 +148,7 @@ export const chrome: Translation<typeof en> = {
   'setup.engine.rtmpose-x': 'RTMPose-x (effort élevé, lent)',
   'setup.engine.vitpose': 'ViTPose-B',
   'setup.engine.vitpose-repogen': 'ViTPose-S (RePoGen)',
+  'setup.engine.vitpose-repogen-humanart': 'ViTPose-S (RePoGen) + détecteur HumanArt (sauteur choisi sur tout le clip)',
   'setup.engineHint':
     'MediaPipe est le modèle testé. Les autres essaient de suivre l’athlète là où MediaPipe le perd. Ils donnent des points 2D seulement : pas de 3D, donc pas d’estimation de la vrille. Ils ont besoin de leurs fichiers de modèle et sont plus lents.',
   'setup.fps': 'Cadence de la vidéo',

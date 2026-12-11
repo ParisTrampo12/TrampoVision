@@ -19,6 +19,7 @@ describe('the models to compare', () => {
       'rtmpose',
       'vitpose',
       'vitpose-repogen',
+      'vitpose-repogen-humanart',
     ]);
     expect(new Set(POSE_MODELS.map((m) => m.id)).size).toBe(POSE_MODELS.length);
   });

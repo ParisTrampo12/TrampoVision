@@ -111,6 +111,17 @@ const SPECS = {
     inputH: 256,
     decode: decodeVitpose,
   },
+  // RePoGen behind the HumanArt detector, the jumper chosen over the clip and the flights reread: the rtmpose-humanart pipeline
+  // with the pose model trained on rare poses (factory experiment, issue #28).
+  'vitpose-repogen-humanart': {
+    name: 'ViTPose-S RePoGen + YOLOX-s HumanArt',
+    file: 'vitpose_small_repogen.onnx',
+    detector: 'humanart',
+    map: COCO17,
+    inputW: 192,
+    inputH: 256,
+    decode: decodeVitpose,
+  },
 } satisfies Record<string, Spec>;
 
 export type OnnxEngine = keyof typeof SPECS;

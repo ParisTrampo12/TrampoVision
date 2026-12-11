@@ -154,6 +154,7 @@ export const chrome = {
   'setup.engine.rtmpose-x': 'RTMPose-x (high effort, slow)',
   'setup.engine.vitpose': 'ViTPose-B',
   'setup.engine.vitpose-repogen': 'ViTPose-S (RePoGen)',
+  'setup.engine.vitpose-repogen-humanart': 'ViTPose-S (RePoGen) + HumanArt detector (jumper chosen over the clip)',
   'setup.engineHint':
     'MediaPipe is the tested one. The others try to follow the athlete where MediaPipe loses them. They give 2D points only: no 3D, so no twist estimate. They need their model files and are slower.',
   'setup.fps': 'Video frame rate',

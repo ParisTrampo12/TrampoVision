@@ -146,6 +146,12 @@ describe('rereadsFlights', () => {
     expect(rereadsFlights('auto', undefined)).toBe(false);
   });
 
+  it('rereads by default with every engine that chooses the jumper over the clip (RePoGen behind HumanArt, issue #28)', () => {
+    expect(rereadsFlights('auto', 'vitpose-repogen-humanart')).toBe(true);
+    expect(rereadsFlights('auto', 'vitpose-repogen')).toBe(false);
+    expect(rereadsFlights('off', 'vitpose-repogen-humanart')).toBe(false);
+  });
+
   it('can be turned off, or forced', () => {
     expect(rereadsFlights('off', 'rtmpose-humanart')).toBe(false);
     expect(rereadsFlights('on', 'rtmpose-humanart')).toBe(true);
