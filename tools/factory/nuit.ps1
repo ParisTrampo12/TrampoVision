@@ -225,6 +225,7 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
   # Le juge est celui de ce dépôt (main, à jour) ; seule l'appli analysée vient de l'expérience (--racine).
   $argsBanc = @('-X', 'utf8', (Join-Path $PSScriptRoot '..\reference\banc.py'), '--jeu', $C.jeu, '--sortie', $Sortie, '--moteur', $Exp.moteur, '--racine', $Arbre)
   $argsBanc += @('--relecture', $(if ($Exp.relecture) { 'on' } else { 'off' }))  # explicite : le défaut de l'appli peut changer
+  if ($Exp.mode) { $argsBanc += @('--mode', $Exp.mode) }  # #25 : où tourne le calcul de l'expérience (tel par défaut)
   if ($contre) { $argsBanc += @('--contre', $contre) }
   New-Item -ItemType Directory -Force $Sortie | Out-Null
   $max = 0.0  # un double : [math]::Max(0, x) prendrait la version entière et tronquerait les Go

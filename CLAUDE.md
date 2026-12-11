@@ -10,7 +10,7 @@ _Mis à jour le 2026-12-11_
   - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu (humanart + relecture) **52,4** ; références du sauteur corrigées (#18, #19).
   - Factory (#13) en semaine 18 h-8 h et du vendredi 18 h au lundi 8 h (#24), en priorité basse (#22), une expérience à la fois : file #15 (choix du sauteur sur Trampoline-AQA), puis #16 (témoin : bruit du banc, mémoire), puis #23 (lecture redressée selon l'axe du tronc, branche `factory/axe-tronc`). Suivi publié dans un dépôt privé (#20).
   - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`).
-  - Temps de traitement (#25, `docs/attente-telephone.md`) : temps par étape au banc et au classement ; calcul par s de vidéo prod 5,8 s, dernier retenu 20,6 s (60 % dans le détecteur HumanArt). Attente sur tel : facteur à mesurer sur iPhone par Nicolas. Reste : faire passer temps et mode des expériences par `factory.py` (après #24).
+  - Temps de traitement (#25, `docs/attente-telephone.md`) : temps par étape au banc et au classement ; calcul par s de vidéo prod 5,8 s, dernier retenu 20,6 s (60 % dans le détecteur HumanArt). Attente sur tel : facteur à mesurer sur iPhone par Nicolas. Le temps ne décide encore de rien : budget d'attente à fixer par Nicolas.
 - **Prochaine étape** : lire les premières lignes de score de la factory (#15, #16) et fixer le plafond mémoire (#13).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).

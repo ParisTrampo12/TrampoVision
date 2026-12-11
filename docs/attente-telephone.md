@@ -28,7 +28,7 @@ Il les écrit dans `score.json` (`temps`, et `calcul_par_s_video` pour l'analyse
 calcul ») et dans le classement de la factory (colonnes `mode`, `calcul s/s vidéo`, `attente tel 1 min`). Des analyses
 d'avant #25 n'ont que la conversion et l'analyse entière.
 
-**Le mode** : `make banc … MODE=serveur` (`banc.py --mode`) ; « tel » par défaut, et toutes les expériences actuelles sont en mode
+**Le mode** : `mode: serveur` dans le bloc d'une expérience de la factory, ou `make banc … MODE=serveur` (`banc.py --mode`) ; « tel » par défaut, et toutes les expériences actuelles sont en mode
 « tel ».
 
 **L'attente sur téléphone** (mode « tel ») = analyse du serveur par seconde de vidéo × **facteur serveur → téléphone** du

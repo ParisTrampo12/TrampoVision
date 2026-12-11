@@ -34,11 +34,19 @@ BLOC = "Contexte.\n\n```factory\nbranche: factory/choix-sauteur-aqa  # le code\n
 class LireSpec(unittest.TestCase):
     def test_bloc_complet(self):
         self.assertEqual(
-            factory.lire_spec(BLOC), {"branche": "factory/choix-sauteur-aqa", "moteur": "rtmpose-humanart", "relecture": False}
+            factory.lire_spec(BLOC), {"branche": "factory/choix-sauteur-aqa", "moteur": "rtmpose-humanart", "relecture": False, "mode": "tel"}
         )
 
     def test_defauts(self):
-        self.assertEqual(factory.lire_spec("```factory\n```"), {"branche": "main", "moteur": "rtmpose-humanart", "relecture": True})
+        self.assertEqual(factory.lire_spec("```factory\n```"), {"branche": "main", "moteur": "rtmpose-humanart", "relecture": True, "mode": "tel"})
+
+    def test_mode(self):
+        self.assertEqual(factory.lire_spec("```factory\nmode: Serveur\n```")["mode"], "serveur")
+        with self.assertRaises(ValueError):
+            factory.lire_spec("```factory\nmode: cloud\n```")
+
+    def test_minutes(self):
+        self.assertEqual([factory.en_minutes(x) for x in (45, 60, 90, 3706)], ["45 s", "1 min", "90 s", "62 min"])
 
     def test_sans_bloc(self):
         self.assertIsNone(factory.lire_spec("rien ici"))
@@ -457,6 +465,16 @@ class Publication(unittest.TestCase):
 
     def fin_jeu(self, points: float, issue_n: int, commit: str) -> Path:
         return self.fin(points, issue_n, commit, jeu=JEU)
+
+    def test_temps_de_l_experience_jusqu_au_classement(self):
+        # #25 : le temps et le mode du banc passent par le résultat de la nuit jusqu'à l'issue et au classement.
+        temps = {"mode": "tel", "temps": {"video_s": 334, "analyse": 20.6}, "attente_tel": {"attente_s": 3708, "video_type_s": 60.0}}
+        sortie = self.fin(58.0, 14, "a" * 40, jeu={**JEU, **temps})
+        resultat = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertEqual({k: resultat["score"][k] for k in temps}, temps)
+        self.assertIn("mode tel (attente estimée sur tel : 62 min pour 1 min de vidéo)", factory.ligne_score(resultat))
+        md = factory.fichiers_suivi(self.config)["tester/leaderboard.md"]
+        self.assertIn("| tel | 20.6 | 3708 |", md)
 
     def test_reperes_et_dernier_retenu(self):
         fichiers = factory.fichiers_suivi(self.config)

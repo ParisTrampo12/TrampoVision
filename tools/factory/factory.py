@@ -53,7 +53,9 @@ LABEL_OK = "claude:ok"
 LABEL_EN_COURS = "statut:en-cours"
 LABEL_A_VALIDER = "statut:à-valider"
 
-DEFAUTS = {"branche": "main", "moteur": "rtmpose-humanart", "relecture": "oui"}
+DEFAUTS = {"branche": "main", "moteur": "rtmpose-humanart", "relecture": "oui", "mode": "tel"}
+# Où tourne le calcul de l'expérience (#25, docs/attente-telephone.md) : affiché avec son temps, jamais un critère de décision.
+MODES = ("tel", "serveur")
 OUI = {"oui", "on", "1", "true", "vrai"}
 NON = {"non", "off", "0", "false", "faux"}
 # Une branche et un moteur passent sur une ligne de commande : rien d'autre que ces caractères.
@@ -83,6 +85,9 @@ def lire_spec(corps: str) -> dict | None:
     if relecture not in OUI | NON:
         raise ValueError(f"relecture : oui ou non, pas « {spec['relecture']} »")
     spec["relecture"] = relecture in OUI
+    spec["mode"] = spec["mode"].lower()
+    if spec["mode"] not in MODES:
+        raise ValueError(f"mode : tel ou serveur, pas « {spec['mode']} »")
     return spec
 
 
@@ -142,6 +147,13 @@ def resume(resultat: dict) -> str:
     return texte
 
 
+def en_minutes(secondes: float) -> str:
+    """« 45 s », « 1 min », « 62 min » (arrondi à la minute au-delà de 2 min)."""
+    if secondes < 120:
+        return "1 min" if secondes == 60 else f"{round(secondes)} s"
+    return f"{round(secondes / 60)} min"
+
+
 def ligne_score(resultat: dict) -> str:
     """Le commentaire du matin dans l'issue : score, écart, composantes, verdict. Rien que des agrégats : ni id de vidéo, ni
     chemin, ni nom (le fork est public)."""
@@ -167,6 +179,12 @@ def ligne_score(resultat: dict) -> str:
         f"Commit `{resultat['commit'][:7]}`, moteur {resultat['moteur']}" + (" + relecture des vols" if resultat["relecture"] else "")
         + f", {s['analysees']}/{s['videos']} vidéos analysées"
         + (f", {s['calcul_par_s_video']} s de calcul par s de vidéo" if s.get("calcul_par_s_video") else "")
+        + f", mode {s.get('mode') or 'tel'}"
+        + (
+            f" (attente estimée sur tel : {en_minutes(s['attente_tel']['attente_s'])} pour {en_minutes(s['attente_tel']['video_type_s'])} de vidéo)"
+            if s.get("attente_tel")
+            else ""
+        )
         + (f", {resultat['duree_min']} min" if resultat.get("duree_min") else "")
         + (f", mémoire {resultat['memoire_go']} Go au plus" if resultat.get("memoire_go") else "")
         + ".",
@@ -385,6 +403,8 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     else:
         score = json.loads(score_json.read_text(encoding="utf-8"))
         resultat["score"] = {k: score[k] for k in ("score", "composantes", "videos", "analysees", "calcul_par_s_video")}
+        # Le temps (#25) : affiché dans l'issue et au classement, jamais dans la décision. Absent d'un banc d'avant #25.
+        resultat["score"].update({k: score[k] for k in ("temps", "mode", "attente_tel") if score.get(k) is not None})
         resultat["contre"] = (
             {"score": contre["score"], "composantes": contre["composantes"], "issue": champ.get("issue")} if contre else None
         )

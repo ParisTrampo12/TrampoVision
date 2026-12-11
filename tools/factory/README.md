@@ -21,6 +21,8 @@ relecture: oui
 - `branche` : la branche qui porte le code à essayer (`main` si absente). Elle part de `main`, ou de la branche du dernier
   retenu tant qu'il n'est pas fusionné (sinon le compte rendu prévient que l'écart mêle deux changements).
 - `moteur`, `relecture` : ceux de `make banc` (par défaut `rtmpose-humanart` et `oui`).
+- `mode` : `tel` (par défaut, tout le calcul sur le téléphone) ou `serveur` (#25, `docs/attente-telephone.md`). Il est affiché
+  avec le temps de calcul et l'attente estimée sur téléphone, dans l'issue et au classement ; il ne décide de rien.
 - L'expérience est **prête** quand sa branche existe sur GitHub. Sinon elle est « à préparer » : une session Claude (issue
   `claude:ok`) écrit le code sur la branche et la pousse.
 
