@@ -7,11 +7,11 @@ _Mis à jour le 2026-12-11_
 - **Objectif** : fiabiliser l'analyse des sauts (suivi du sauteur, vols, figures) en mesurant chaque changement sur un banc d'essai, avant de l'activer dans l'appli.
 - **En cours** :
   - Moteur expérimental (détecteur HumanArt + rtmpose-humanart, pistes 1-2, #8 fusionnée) ; relecture des vols activée par défaut avec ce moteur (#12, #14 fusionnée). Le défaut de l'appli reste mediapipe.
-  - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu **57,5** (#15, choix du sauteur sur AQA, retenue le 11/12, non fusionnée ; avant : 52,4) ; références du sauteur corrigées (#18, #19).
+  - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu **57,5** (#15, choix du sauteur sur AQA, retenue et fusionnée le 11/12, PR #27 ; avant : 52,4) ; références du sauteur corrigées (#18, #19).
   - Factory (#13) en semaine 18 h-8 h et du vendredi 18 h au lundi 8 h (#24), en priorité basse sans blocage sur la charge (#22), une expérience à la fois : file #16 (témoin : bruit du banc, mémoire), puis #23 (lecture redressée selon l'axe du tronc, branche `factory/axe-tronc`). Suivi publié dans un dépôt privé (#20).
   - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`).
   - Temps de traitement (#25, `docs/attente-telephone.md`) : temps par étape au banc et au classement ; calcul par s de vidéo prod 5,8 s, dernier retenu 20,6 s (60 % dans le détecteur HumanArt). Attente sur tel : facteur à mesurer sur iPhone par Nicolas. Le temps ne décide encore de rien : budget d'attente à fixer par Nicolas.
-- **Prochaine étape** : valider #15 (fusion de `factory/choix-sauteur-aqa`), lire #16 (bruit du banc : à comparer à 52,4) et fixer le plafond mémoire (#13 ; banc humanart : 2,2 Go).
+- **Prochaine étape** : lire #16 (témoin sur `main`, qui contient #15 : bruit du banc, à comparer à 57,5), puis #23 (`factory/axe-tronc`, rebasée sur ce `main`), et fixer le plafond mémoire (#13 ; banc humanart : 2,2 Go).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
   - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Mais l'appli en ligne (lien « vision » du site) est celle de l'auteur d'origine : le moteur expérimental n'y tourne pas tant que le fork n'a pas sa propre version en ligne (lieu à décider par Nicolas).
