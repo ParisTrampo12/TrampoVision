@@ -3,10 +3,11 @@
 #
 #   pwsh tools/factory/nuit.ps1 -Config <config.json> [-Essai]
 #
-# Une expérience à la fois, tant qu'elle peut finir avant la fin du créneau (« fin », 7 h) : attendre qu'aucun calcul lourd ne
-# tourne, mettre le commit de l'expérience dans l'arbre de travail de la factory, lancer tools/reference/banc.py contre le dernier
+# Une expérience à la fois, tant qu'elle peut finir avant la fin du créneau (« fin », 7 h) : attendre qu'aucun calcul lourd de
+# TrampoVision ne tourne et qu'il reste assez de mémoire, mettre le commit de l'expérience dans l'arbre de travail de la factory, lancer tools/reference/banc.py contre le dernier
 # retenu en mesurant la mémoire, puis factory.py décide et écrit la ligne de score dans l'issue. -Essai montre la file et l'état
 # du poste sans rien lancer ni écrire sur GitHub. Créer le fichier « arret » dans le dossier des données suspend les nuits.
+# La factory tourne en même temps que la factory photo, en priorité basse (#22) : la charge du processeur ne l'arrête plus.
 # Ce script tourne depuis un clone réservé à la factory, sur main ; l'expérience, elle, est mise dans un arbre de travail de ce
 # clone (« arbre »). Tous les chemins sont dans la configuration, hors du dépôt (tools/factory/README.md).
 param(
@@ -28,8 +29,19 @@ $Nuit = Get-Date -Format 'yyyy-MM-dd'
 $DebutNuit = Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'
 $Fin = [datetime]::ParseExact("$Nuit $($C.fin ?? '07:00')", 'yyyy-MM-dd HH:mm', $null)
 if ($Fin -lt (Get-Date)) { $Fin = $Fin.AddDays(1) }
+# Au-dessus de ce seuil, un démarrage est noté dans nuit.log avec la charge : elle ne bloque plus (#22).
 $ChargeMax = [int]($C.charge_max ?? 40)
-# Les calculs lourds connus du serveur ; la charge du processeur attrape les autres (la factory photo tourne dans WSL).
+# Garde-fous de mémoire : ne pas démarrer sous memoire_libre_min_go libres, arrêter le banc sous memoire_libre_arret_go.
+$MemoireMin = [double]($C.memoire_libre_min_go ?? 4)
+$MemoireArret = [double]($C.memoire_libre_arret_go ?? 1.5)
+# Au-delà de ce que prend le banc lui-même, un manque de mémoire est imputé à l'expérience, pas au poste.
+$MemoireBanc = [double]($C.memoire_banc_max_go ?? 8)
+# Priorité de la factory et de tout ce qu'elle lance (git, npm, banc, node, navigateur) : BelowNormal ou Idle.
+$Priorite = [Diagnostics.ProcessPriorityClass]($C.priorite ?? 'BelowNormal')
+if ($Priorite -notin 'BelowNormal', 'Idle') { throw "priorite : BelowNormal ou Idle, pas $Priorite" }
+# Windows donne la priorité BelowNormal ou Idle d'un processus à ceux qu'il lance : la poser ici couvre toute la nuit.
+[Diagnostics.Process]::GetCurrentProcess().PriorityClass = $Priorite
+# Les calculs lourds connus de TrampoVision et du poste (la factory photo, elle, n'empêche plus de démarrer).
 $Motif = $C.motif_occupe ?? 'reference\.py|base-eval|banc\.py|pose-eval|precompute-samples|sports2d|photocull\.v2|-Mode entrainement'
 
 function Note($m) {
@@ -44,16 +56,59 @@ function Factory {
   $sortie
 }
 function Charge {
-  # Moyenne de trois relevés à 10 s d'écart : un pic isolé ne compte pas.
-  $r = 1..3 | ForEach-Object { (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; Start-Sleep 10 }
-  [int](($r | Measure-Object -Average).Average)
+  # La charge du processeur sur 30 s, en temps réel (GetSystemTimes, voir TempsPoste) : un pic isolé ne compte pas.
+  # Pas Win32_Processor.LoadPercentage : sur le serveur, il affiche 70-90 % quand le temps processeur réel est de 15-25 %.
+  $a = TempsPoste
+  Start-Sleep 30
+  $b = TempsPoste
+  $total = $b.total - $a.total
+  if ($total -le 0) { return 0 }
+  [int](100 * ($b.occupe - $a.occupe) / $total)
+}
+function MemoireLibreGo {
+  (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
 }
 function Occupe {
+  # Un calcul lourd connu, ou trop peu de mémoire libre. La charge du processeur n'en fait plus partie (#22).
   $p = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match $Motif }
   if ($p) { return "calcul en cours : $(($p | ForEach-Object Name | Select-Object -Unique) -join ', ')" }
-  $charge = Charge
-  if ($charge -gt $ChargeMax) { return "processeur à $charge %" }
+  $libre = MemoireLibreGo
+  if ($libre -lt $MemoireMin) { return "mémoire libre $([math]::Round($libre, 1)) Go, sous $MemoireMin Go" }
   $null
+}
+function Descendants([int]$Racine) {
+  # Les processus lancés par $Racine, de proche en proche. Un enfant doit être né après son parent : Windows garde le PID d'un
+  # parent mort depuis longtemps, et ce PID peut avoir été repris (sans ce contrôle, explorer passerait pour un enfant du banc).
+  $tous = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)
+  $nes = @{}
+  foreach ($e in $tous) { $nes[[int]$e.ProcessId] = $e.CreationDate }
+  $ids = [Collections.Generic.HashSet[int]]::new()
+  $file = [Collections.Generic.Queue[int]]::new()
+  $file.Enqueue($Racine)
+  while ($file.Count) {
+    $id = $file.Dequeue()
+    $neParent = $nes[$id]
+    if (-not $neParent) { continue }
+    foreach ($e in $tous) {
+      if ($e.ParentProcessId -eq $id -and $e.CreationDate -ge $neParent -and $ids.Add([int]$e.ProcessId)) { $file.Enqueue([int]$e.ProcessId) }
+    }
+  }
+  @($ids)
+}
+function Abaisser([int[]]$Ids) {
+  # Filet : un processus qui aurait repris une priorité normale (un navigateur peut la régler lui-même) est remis en bas.
+  foreach ($id in $Ids) {
+    try {
+      $pr = Get-Process -Id $id -ErrorAction Stop
+      if ($pr.PriorityClass -notin 'BelowNormal', 'Idle') { $pr.PriorityClass = $Priorite }
+    } catch {}  # fini entre-temps, ou refusé : sans gravité
+  }
+}
+function MemoireArbreGo([int[]]$Ids) {
+  # La mémoire du banc lui-même (python, node, navigateur), pas celle du poste : la factory photo tourne à côté (#22).
+  $total = 0
+  foreach ($id in $Ids) { try { $total += (Get-Process -Id $id -ErrorAction Stop).WorkingSet64 } catch {} }
+  $total / 1GB
 }
 function Attendre([datetime]$Limite) {
   # Deux constats libres à 2 min d'écart : un calcul enchaîné juste après n'est pas pris pour un poste libre.
@@ -113,9 +168,33 @@ function PreparerArbre([string]$Commit) {
   }
   $arbre
 }
+function TempsPoste {
+  # Temps processeur cumulé du poste (secondes, tous cœurs) : total et occupé. GetSystemTimes voit aussi WSL (vmmemWSL), dont le
+  # temps n'est pas lisible processus par processus.
+  if (-not ('Factory.Temps' -as [type])) {
+    Add-Type -Namespace Factory -Name Temps -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);'
+  }
+  $idle = 0L; $noyau = 0L; $user = 0L
+  [void][Factory.Temps]::GetSystemTimes([ref]$idle, [ref]$noyau, [ref]$user)
+  # Le temps noyau comprend le temps inoccupé.
+  @{ total = ($noyau + $user) / 1e7; occupe = ($noyau + $user - $idle) / 1e7 }
+}
+function TempsArbre([int[]]$Ids) {
+  $t = 0.0
+  foreach ($id in $Ids) { try { $t += (Get-Process -Id $id -ErrorAction Stop).TotalProcessorTime.TotalSeconds } catch {} }
+  $t
+}
+function ChargeAutre($Avant, $Apres) {
+  # La part du processeur prise par le reste du poste (la factory photo comprise) entre deux relevés : occupé moins le banc.
+  $total = $Apres.poste.total - $Avant.poste.total
+  if ($total -le 0) { return 0 }
+  $autre = ($Apres.poste.occupe - $Avant.poste.occupe) - [math]::Max(0, $Apres.banc - $Avant.banc)
+  [int][math]::Max(0, [math]::Min(100, 100 * $autre / $total))
+}
 function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
-  # Le banc contre le dernier retenu. Renvoie la mémoire prise en plus au plus (Go, relevée chaque minute) et, si le banc a
-  # été arrêté à la limite, la cause : elle tient au créneau, pas au code de l'expérience.
+  # Le banc contre le dernier retenu. Renvoie la mémoire prise par le banc au plus (Go, somme de son arbre de processus, relevée
+  # chaque minute), la plus haute part du processeur prise par le reste du poste pendant le banc et, si le banc a été arrêté, la cause : elle
+  # tient au créneau ou au poste, pas au code de l'expérience (« poste » : elle ne compte pas comme essai).
   $champ = Join-Path $Donnees 'champion.json'
   $contre = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json } else { $C.champion_initial }
   # Le juge est celui de ce dépôt (main, à jour) ; seule l'appli analysée vient de l'expérience (--racine).
@@ -123,21 +202,67 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
   $argsBanc += @('--relecture', $(if ($Exp.relecture) { 'on' } else { 'off' }))  # explicite : le défaut de l'appli peut changer
   if ($contre) { $argsBanc += @('--contre', $contre) }
   New-Item -ItemType Directory -Force $Sortie | Out-Null
-  $base = MemoireUtiliseeGo
-  $max = 0
+  $max = 0.0  # un double : [math]::Max(0, x) prendrait la version entière et tronquerait les Go
+  $chargeHaute = 0
+  $releve = $null
   $coupe = $null
+  $poste = $false
   $p = Start-Process -FilePath $Py -ArgumentList ($argsBanc | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) `
     -WorkingDirectory $PSScriptRoot -RedirectStandardOutput "$Sortie.log" -RedirectStandardError "$Sortie.err" -NoNewWindow -PassThru
-  while (-not $p.WaitForExit(60000)) {
-    $max = [math]::Max($max, (MemoireUtiliseeGo) - $base)
-    if ((Get-Date) -gt $Limite) {
-      Note "banc arrêté : créneau dépassé"
-      taskkill /T /F /PID $p.Id *> $null
-      $coupe = "banc arrêté à $($Limite.ToString('HH:mm')), créneau dépassé"
-      break
+  try {
+    while (-not $p.WaitForExit(60000)) {
+      try {
+        # Un relevé qui échoue (WMI) ne doit ni arrêter le banc ni le laisser sans surveillance : on passe à la minute suivante.
+        $ids = @($p.Id) + (Descendants $p.Id)
+        Abaisser $ids
+        $max = [math]::Max($max, (MemoireArbreGo $ids))
+        # Le temps du banc se compte sur ses processus vivants : un enfant mort dans la minute ferait paraître le reste du poste
+        # plus chargé (l'erreur va vers « poste », bornée par POSTE_MAX nuits côté factory.py).
+        $nouveau = @{ poste = TempsPoste; banc = TempsArbre $ids }
+        if ($releve) { $chargeHaute = [math]::Max($chargeHaute, (ChargeAutre $releve $nouveau)) }
+        $releve = $nouveau
+        $libre = MemoireLibreGo
+      } catch {
+        Note "relevé du poste manqué : $_"
+        $libre = $null
+      }
+      if ($null -ne $libre -and $libre -lt $MemoireArret) {
+        # Le poste manque de mémoire : arrêter le banc plutôt que de faire tomber la factory photo. Si le banc lui-même
+        # dépasse son budget, c'est l'expérience (essai compté) ; sinon, le poste.
+        Note "banc arrêté : mémoire libre $([math]::Round($libre, 1)) Go, sous $MemoireArret Go (banc : $([math]::Round($max, 1)) Go)"
+        $coupe = "banc arrêté, mémoire libre du poste sous $MemoireArret Go (banc : $([math]::Round($max, 1)) Go)"
+        $poste = $max -lt $MemoireBanc
+        break
+      }
+      if ((Get-Date) -gt $Limite) {
+        Note "banc arrêté : créneau dépassé"
+        $coupe = "banc arrêté à $($Limite.ToString('HH:mm')), créneau dépassé"
+        break
+      }
     }
+  } finally {
+    # Quoi qu'il arrive (arrêt voulu, erreur), le banc ne survit pas à cette fonction.
+    if (-not $p.HasExited) { taskkill /T /F /PID $p.Id *> $null }
   }
-  @{ memoire = [math]::Round($max, 1); coupe = $coupe }
+  @{ memoire = [math]::Round($max, 1); charge = $chargeHaute; coupe = $coupe; poste = $poste }
+}
+function AnalyseCoupee([string]$Sortie, [int]$Charge) {
+  # Plus de vidéos non analysées que le dernier retenu, quand le reste du poste chargeait le processeur : les délais de l'appli (30 min par vidéo) ont pu
+  # tomber à cause de la factory photo. Pas de verdict sur cette mesure, elle repasse (#22). Sans charge haute, c'est l'expérience.
+  if ($Charge -le $ChargeMax) { return $null }
+  $f = Join-Path $Sortie 'score.json'
+  if (-not (Test-Path $f)) { return $null }
+  $champ = Join-Path $Donnees 'champion.json'
+  $ref = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json } else { $C.champion_initial }
+  if (-not $ref -or -not (Test-Path $ref)) { return $null }
+  $exp = Get-Content $f -Raw -Encoding utf8 | ConvertFrom-Json
+  $avant = Get-Content $ref -Raw -Encoding utf8 | ConvertFrom-Json
+  # Seulement sur le même jeu, et avec les deux comptes : sinon la comparaison ne veut rien dire (pas de verdict d'office).
+  if ($exp.jeu -ne $avant.jeu) { return $null }
+  foreach ($k in 'videos', 'analysees') { if ($null -eq $exp.$k -or $null -eq $avant.$k) { return $null } }
+  $manque = ($exp.videos - $exp.analysees) - ($avant.videos - $avant.analysees)
+  if ($manque -gt 0) { return "$manque vidéo(s) non analysée(s) de plus que le dernier retenu, reste du poste jusqu'à $Charge % du processeur" }
+  $null
 }
 
 # --- la nuit -------------------------------------------------------------------------------------------------------------
@@ -158,7 +283,7 @@ if (-not $Essai) { git -C $Clone pull --quiet --ff-only *>> $Journal }
 Note "nuit du $Nuit : début (fin du créneau $($Fin.ToString('HH:mm')), essai : $([bool]$Essai))"
 if ($Essai) {
   Note "file : $(Factory file)"
-  Note "poste : $(Occupe ?? 'libre') ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go"
+  Note "poste : $((Occupe) ?? 'libre') ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go, libre $([math]::Round((MemoireLibreGo), 1)) Go ; processeur à $(Charge) % ; priorité $Priorite"
   try { Note "suivi : $(Factory publier --sans-pousser)" } catch { Note "suivi : $_" }
   return
 }
@@ -172,12 +297,15 @@ while ($true) {
   $duree = Duree
   if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $($Fin.ToString('HH:mm'))"; break }
   if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; break }
+  $charge = Charge
+  if ($charge -gt $ChargeMax) { Note "#$($suivante.issue) démarre malgré le processeur à $charge % (au-dessus de $ChargeMax %) : priorité $Priorite, la factory photo garde la main" }
   $nom = "$Nuit`_$($suivante.issue)-$($suivante.commit.Substring(0, 7))"
   $sortie = Join-Path $Donnees $nom
   Note "#$($suivante.issue) ($($suivante.titre)) : commit $($suivante.commit.Substring(0, 7)), moteur $($suivante.moteur), relecture $($suivante.relecture)"
   $debut = Get-Date
   $memoire = $null
   $horsExp = $null
+  $poste = $false
   $contient = $false
   try {
     $arbre = PreparerArbre $suivante.commit
@@ -196,6 +324,11 @@ while ($true) {
     $banc = Banc $suivante $sortie $Fin.AddMinutes(30)
     $memoire = $banc.memoire
     $horsExp = $banc.coupe
+    $poste = $banc.poste
+    if (-not $horsExp) {
+      $horsExp = AnalyseCoupee $sortie $banc.charge
+      if ($horsExp) { $poste = $true; Note "#$($suivante.issue) : $horsExp, pas de verdict" }
+    }
   } catch {
     Note "#$($suivante.issue) : $_"
     $horsExp = "banc non lancé : $_"
@@ -206,9 +339,10 @@ while ($true) {
   if ($contient) { $finArgs += '--contient-champion' }
   if ($null -ne $memoire) { $finArgs += @('--memoire-go', $memoire) }
   if ($horsExp) { $finArgs += @('--hors-experience', $horsExp) }
+  if ($poste) { $finArgs += '--poste' }
   try { $decision = Factory fin @finArgs } catch { Note "#$($suivante.issue) : décision impossible ($_)"; break }
-  Note "#$($suivante.issue) finie en $minutes min, mémoire +$memoire Go : $decision"
-  if (Test-Path (Join-Path $sortie 'score.json')) {
+  Note "#$($suivante.issue) finie en $minutes min, mémoire du banc $memoire Go : $decision"
+  if (-not $poste -and (Test-Path (Join-Path $sortie 'score.json'))) {  # un banc gêné par le poste ne fixe pas la durée prévue
     ConvertTo-Json -InputObject @(@(Durees) + $minutes | Select-Object -Last 20) | Set-Content (Join-Path $Donnees 'durees.json')
   }
   if ($C.copie) {
@@ -219,8 +353,9 @@ while ($true) {
   $resume = try { ([string]($decision | Select-Object -Last 1) | ConvertFrom-Json).resume } catch { $null }
   $passees += "- #$($suivante.issue) $($suivante.titre) : $($resume ?? $decision)"
   Publier --bilan "#$($suivante.issue) passée au banc"
-  # Un banc sans score (poste, créneau, code) : la suite attend la nuit suivante.
-  if (-not (Test-Path (Join-Path $sortie 'score.json'))) { break }
+  # Un banc sans score (poste, créneau, code), ou gêné par le poste : la suite attend la nuit suivante (sans quoi la même
+  # expérience, non rangée, repasserait tout de suite).
+  if ($poste -or -not (Test-Path (Join-Path $sortie 'score.json'))) { break }
 }
 try { Factory rapport | Out-Null } catch { Note "rapport en retard (repris la nuit suivante) : $_" }
 

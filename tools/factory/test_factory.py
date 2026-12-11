@@ -174,7 +174,9 @@ class Etat(unittest.TestCase):
         )
         self.config = factory.lire_config(cfg)
 
-    def fin(self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None) -> Path:
+    def fin(
+        self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None, poste: bool = False
+    ) -> Path:
         sortie = self.dossier / f"banc-{issue_n}-{commit}"
         sortie.mkdir()
         if ecrire:
@@ -191,6 +193,7 @@ class Etat(unittest.TestCase):
             relecture=True,
             contient_champion=False,
             hors_experience=hors,
+            poste=poste,
         )
         with mock.patch("builtins.print"), mock.patch.object(factory, "gh", lambda *a, **k: ""):
             factory.cmd_fin(self.config, a)
@@ -248,6 +251,32 @@ class Etat(unittest.TestCase):
         self.assertIn("créneau", r["hors_experience"])
         self.assertFalse((self.config["donnees"] / "faits.json").exists())
         self.assertFalse((self.config["donnees"] / "a-rapporter.json").exists())
+
+    def test_cause_du_poste_jamais_rangee_en_echec(self):
+        # Mémoire manquante plusieurs nuits de suite (factory photo en parallèle, #22) : l'expérience repasse encore.
+        for n in range(factory.POSTE_MAX):
+            sortie = self.fin(0, 14, "ppp", ecrire=False, hors="banc arrêté, mémoire libre sous 1.5 Go", poste=True)
+            r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+            self.assertIn("mémoire", r["hors_experience"])
+            sortie.rename(sortie.with_name(f"banc-14-ppp-{n}"))
+        self.assertFalse((self.config["donnees"] / "faits.json").exists())
+        self.assertFalse((self.config["donnees"] / "essais.json").exists())
+
+    def test_cause_du_poste_durable_finit_en_cas_ordinaire(self):
+        # Au-delà de POSTE_MAX nuits, la cause n'exempte plus : deux essais comptés, puis l'échec rapporté.
+        for n in range(factory.POSTE_MAX + 2):
+            sortie = self.fin(0, 14, "rrr", ecrire=False, hors="banc arrêté, mémoire libre sous 1.5 Go", poste=True)
+            sortie.rename(sortie.with_name(f"banc-14-rrr-{n}"))
+        faits = json.loads((self.config["donnees"] / "faits.json").read_text(encoding="utf-8"))
+        self.assertIn("14@rrr", faits)
+
+    def test_analyse_coupee_sous_charge_ni_verdict_ni_retenue(self):
+        # Un score existe, mais des vidéos n'ont pas été analysées sous la charge du poste : pas de verdict.
+        sortie = self.fin(70.0, 14, "qqq", hors="2 vidéo(s) non analysée(s), processeur à 95 %", poste=True)
+        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertIn("processeur", r["hors_experience"])
+        self.assertNotIn("decision", r)
+        self.assertFalse((self.config["donnees"] / "champion.json").exists())
 
     def test_dernier_retenu_illisible_jamais_retenu(self):
         Path(self.config["champion_initial"]).unlink()

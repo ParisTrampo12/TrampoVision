@@ -314,11 +314,25 @@ def cmd_debut(config: dict, issue: int) -> None:
     gh("issue", "edit", str(issue), "-R", config["depot"], "--add-label", LABEL_EN_COURS)
 
 
+POSTE_MAX = 3  # nuits où une cause du poste (--poste) laisse repasser une expérience sans essai compté
+
+
+def compter_poste(donnees: Path, cle: str) -> int:
+    """Compte une nuit de plus où la cause tenait au poste pour cette expérience (issue@commit) et renvoie le total."""
+    f = donnees / "essais-poste.json"
+    compte = lire_json(f, {})
+    compte[cle] = compte.get(cle, 0) + 1
+    ecrire_json(f, compte)
+    return compte[cle]
+
+
 def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     """Décide, met à jour le dernier retenu et range le résultat pour le rapport du matin. Un banc sans score.json (échec du
     code ou du poste) repasse une fois la nuit suivante ; à la deuxième sur le même commit, il est rangé comme échec : le rapport
     le dit, et l'expérience n'est pas relancée sur ce commit. Jusque-là (et quand le dernier retenu est illisible), rien n'est
-    rapporté ni retenu contre elle."""
+    rapporté ni retenu contre elle. Une cause qui tient au poste (`--poste` : mémoire manquante, analyse coupée sous la charge de
+    la factory photo) ne compte pas parmi ces essais, POSTE_MAX nuits au plus sur le même commit : au-delà, la cause durable
+    est traitée comme les autres (verdict sur le score, ou essai compté), pour qu'elle finisse au rapport (#22)."""
     donnees = config["donnees"]
     score_json = a.sortie / "score.json"
     champ = champion(config)
@@ -327,6 +341,8 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     if champ and contre is None and not hors:
         # Sans le dernier retenu, la mesure serait retenue d'office (« première mesure ») : jamais.
         hors = f"dernier retenu illisible ({Path(champ['score_json']).name})"
+    elif getattr(a, "poste", False) and hors and compter_poste(donnees, f"{a.issue}@{a.commit}") <= POSTE_MAX:
+        pass  # le poste, pas l'expérience : ni essai compté, ni verdict (POSTE_MAX nuits au plus, puis le cas ordinaire)
     elif not score_json.exists():
         # Un banc sans score peut venir du poste (base absente, port pris, créneau dépassé) autant que du code : la première
         # fois, l'expérience repasse la nuit suivante ; la deuxième sur le même commit, c'est un échec rapporté.
@@ -619,6 +635,9 @@ def main() -> None:
     p.add_argument("--memoire-go", type=float)
     p.add_argument("--duree-min", type=int)
     p.add_argument("--hors-experience", help="fin : une cause qui ne tient pas au code de l'expérience (elle repassera)")
+    p.add_argument(
+        "--poste", action="store_true", help="fin : la cause hors expérience tient au poste (mémoire, charge) ; pas comptée comme essai"
+    )
     p.add_argument("--nuit", help="fin : la date de la nuit (AAAA-MM-JJ), aujourd'hui sinon")
     p.add_argument("--titre", help="fin : le titre de l'issue (nom de l'expérience dans le suivi)")
     p.add_argument("--nuit-debut", help="publier : début de la nuit (ISO 8601), pour l'entrée de nuit du journal")

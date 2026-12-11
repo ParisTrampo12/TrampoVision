@@ -31,11 +31,22 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
 2. Prend la première expérience prête (par numéro d'issue) qui n'est pas déjà passée au banc sur le même commit.
 3. La lance seulement si elle peut finir avant 7 h (durée prévue : médiane des cinq derniers bancs réussis, 150 min au
    moins).
-4. Attend qu'aucun calcul lourd ne tourne : pas de processus connu (`reference.py`, `base-eval`, `sports2d`, photo-cull…) et
-   un processeur sous 40 % (la factory photo tourne dans WSL : seule la charge la voit), deux fois à 2 min d'écart.
+4. Attend qu'aucun calcul lourd connu ne tourne (`reference.py`, `banc.py`, `base-eval`, `sports2d`, photo-cull…) et qu'il
+   reste au moins 4 Go de mémoire libre, deux fois à 2 min d'écart. **La charge du processeur ne bloque plus** (décision du
+   11/12, #22) : la factory tourne en même temps que la factory photo (dans WSL), en **priorité basse** (`BelowNormal`, posée
+   sur `nuit.ps1` et héritée par git, npm, le banc, node et le navigateur ; revérifiée chaque minute pendant le banc). Un
+   démarrage avec le processeur au-dessus de `charge_max` (40 %) est noté dans `nuit.log` avec la charge relevée.
 5. Met le commit de l'expérience dans l'arbre de travail de la factory (`npm ci` si `package-lock.json` a changé) et lance le
    banc **de `main`** sur l'appli **de l'expérience** (`banc.py --racine`) : une expérience ne peut pas changer son juge.
-6. Mesure la mémoire prise en plus pendant le banc (relevé chaque minute) : le budget mémoire se fixera sur ces mesures.
+6. Mesure la mémoire du banc lui-même (somme de son arbre de processus : python, node, navigateur ; relevé chaque minute), pas
+   celle du poste où tourne la factory photo : le budget mémoire se fixera sur ces mesures. Deux causes tiennent au **poste**,
+   pas à l'expérience : la nuit s'arrête et l'expérience repasse la nuit suivante sans compter comme essai
+   (`factory.py fin --poste`), trois nuits au plus sur le même commit ; au-delà, elle est traitée comme les autres (verdict, ou
+   essai compté puis échec rapporté) :
+   - la mémoire libre du poste tombe sous 1,5 Go alors que le banc lui-même reste sous `memoire_banc_max_go` (8 Go) : le banc
+     est arrêté plutôt que de faire tomber la factory photo (au-dessus du budget, c'est l'expérience : essai compté) ;
+   - le reste du poste (hors du banc) a pris plus de `charge_max` du processeur pendant le banc et l'appli a laissé plus de
+     vidéos non analysées que le dernier retenu, sur le même jeu (son délai de 30 min par vidéo a pu tomber) : pas de verdict.
 7. `factory.py fin` décide : **retenue** si le score gagne au moins 2 points sur le dernier retenu et qu'aucune composante ne
    recule de plus de 0,05. Une expérience retenue devient le dernier retenu, contre lequel les suivantes sont jugées.
 8. Recommence tant qu'une autre expérience tient avant 7 h (une passe humanart prend environ 2 h : deux par nuit au plus).
@@ -88,6 +99,10 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
   "fin": "07:00",
   "duree_min": 150,
   "charge_max": 40,
+  "memoire_libre_min_go": 4,
+  "memoire_libre_arret_go": 1.5,
+  "memoire_banc_max_go": 8,
+  "priorite": "BelowNormal",
   "publication": "ParisTrampo12/trampovision-factory"
 }
 ```
@@ -97,7 +112,9 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
 autre jeu, l'écart n'est pas affiché.
 
 Facultatifs : `arbre` (l'arbre de travail des expériences, par défaut `.claude/worktrees/experience` du clone),
-`motif_occupe` (l'expression des processus qui comptent comme calcul lourd), `publication` (le dépôt privé du suivi ; sans lui,
+`motif_occupe` (l'expression des processus qui comptent comme calcul lourd), `charge_max` (seuil au-delà duquel un
+démarrage est noté, sans bloquer), `memoire_libre_min_go` et `memoire_libre_arret_go` (garde-fous de mémoire, 4 et 1,5 Go
+par défaut), `memoire_banc_max_go` (8 Go), `priorite` (`BelowNormal` par défaut, ou `Idle`), `publication` (le dépôt privé du suivi ; sans lui,
 rien n'est publié) et `publication_clone` (son clone, par défaut `publication` dans les données).
 
 ```powershell
