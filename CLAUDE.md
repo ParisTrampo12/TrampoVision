@@ -14,7 +14,7 @@ _Mis à jour le 2026-12-11_
 - **Prochaine étape** : lire #16 (témoin sur `main`, qui contient #15 : bruit du banc, à comparer à 57,5), puis #23 (`factory/axe-tronc`, rebasée sur ce `main`), et fixer le plafond mémoire (#13 ; banc humanart : 2,2 Go).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
-  - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Mais l'appli en ligne (lien « vision » du site) est celle de l'auteur d'origine : le moteur expérimental n'y tourne pas tant que le fork n'a pas sa propre version en ligne (lieu à décider par Nicolas).
+  - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai du fork en ligne sur https://paristrampo12.com/trampovision/ (website#192) : défaut MediaPipe, moteur HumanArt dans les outils avancés ; republier un commit (simulation sans `envoyer=true`) : `gh workflow run trampovision-appli.yml -R ParisTrampo12/website -f ref=<commit> -f envoyer=true`, jamais automatiquement. Le lien « vision » du site reste sur l'appli de l'auteur d'origine. Liens entre pages relatifs (`./review.html`) : l'appli vit sous un sous-chemin.
   - Une expérience n'est retenue qu'à +2 points sans composante en recul de plus de 0,05 ; la factory ne fusionne rien.
 
 ## Code style

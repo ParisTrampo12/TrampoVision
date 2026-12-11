@@ -69,7 +69,7 @@ function ReviewLink() {
   }, []);
   return (
     <ToolLink
-      href="/review.html"
+      href="./review.html"
       icon="check"
       title={t('landing.review')}
       hint={waiting === null ? t('landing.reviewIdle') : t('landing.reviewWaiting', { n: waiting })}
@@ -208,14 +208,14 @@ export function Landing({
           {advanced && REVIEW_API_URL && <ReviewLink />}
           {advanced && REVIEW_API_URL && (
             <ToolLink
-              href="/moderation.html"
+              href="./moderation.html"
               icon="shield"
               title={t('landing.moderation')}
               hint={t('landing.moderationHint')}
             />
           )}
           {advanced && (
-            <ToolLink href="/motion.html" icon="target" title={t('landing.motion')} hint={t('landing.motionHint')} />
+            <ToolLink href="./motion.html" icon="target" title={t('landing.motion')} hint={t('landing.motionHint')} />
           )}
           <a className="landing__link" href={ABOUT_HASH}>
             {t('landing.about')}
