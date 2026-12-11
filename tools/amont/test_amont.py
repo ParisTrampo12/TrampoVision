@@ -77,21 +77,32 @@ class Suivre(unittest.TestCase):
         self.tmp.cleanup()
 
     def args(self, **kw):
-        return Namespace(**{"distant": "upstream", "branche": "main", "suivi": 28, "verifier": "", "pousser": True, **kw})
+        return Namespace(**{"distant": "upstream", "branche": "main", "suivi": 28, "verifier": "git --version", **kw})
+
+    def passer(self, github, verif="git --version", **kw):
+        """Les deux étapes du workflow, comme dans amont.yml : verifier, puis publier avec ses sorties."""
+        resultat = amont.verifier(self.args(verifier=verif))
+        self.assertEqual(sh(self.fork, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertEqual(sh(self.fork, "symbolic-ref", "--short", "HEAD"), "main")  # le dépôt est remis comme avant
+        return resultat, amont.publier(self.args(**resultat, **kw), github)
 
     def test_rien_de_neuf(self):
         github = FauxGitHub()
-        self.assertEqual(amont.suivre(self.args(), github), "a-jour")
+        resultat, etat = self.passer(github)
+        self.assertEqual((resultat["etat"], etat), ("a-jour", "a-jour"))
         self.assertEqual(github.ecrits, [])
 
     def test_fusion_propre_pousse_et_cree_l_experience(self):
         ecrire(self.fork, "notre.txt", "x\n", "notre changement")
+        sh(self.fork, "push", "-q", "origin", "main")
         ecrire(self.amont, "src/pose/moteur.ts", "neuf\n", "Nouveau moteur")
         ecrire(self.amont, "src/pose/moteur.test.ts", "t\n", "Test seul")
         ecrire(self.amont, "src/ui/bouton.tsx", "b\n", "Bouton")
         github = FauxGitHub()
-        self.assertEqual(amont.suivre(self.args(verifier="git --version"), github), "fusionne")
+        resultat, etat = self.passer(github)
+        self.assertEqual((resultat["etat"], etat), ("ok", "fusionne"))
         # La fusion est sur l'origine (le fork), avec nos changements et ceux de l'amont.
+        sh(self.fork, "fetch", "-q", "origin")
         fichiers = sh(self.fork, "ls-tree", "-r", "--name-only", "origin/main").splitlines()
         self.assertIn("notre.txt", fichiers)
         self.assertIn("src/pose/moteur.ts", fichiers)
@@ -103,14 +114,33 @@ class Suivre(unittest.TestCase):
         self.assertIn("```factory\nbranche: factory/amont-", corps)
         self.assertIn("mode: tel", corps)
         self.assertEqual([crees[0][i + 1] for i, a in enumerate(crees[0]) if a == "--label"], ["factory", "claude:ok"])
-        self.assertIn("3 commit(s) fusionné(s)", github.commentaires(28)[0])
+        compte_rendu = github.commentaires(28)[0]
+        self.assertIn("3 commit(s) fusionné(s)", compte_rendu)
+        self.assertNotIn("Worker", compte_rendu)
+
+    def test_changement_du_worker_signale(self):
+        ecrire(self.amont, "worker/src/index.ts", "w\n", "Worker")
+        github = FauxGitHub()
+        self.assertEqual(self.passer(github)[1], "fusionne")
+        self.assertIn("Worker pas redéployé", github.commentaires(28)[0])
 
     def test_experience_deja_creee_non_recreee(self):
         ecrire(self.amont, "src/analysis/sauts.ts", "s\n", "Sauts")
         court = sh(self.amont, "rev-parse", "--short=7", "HEAD")
         github = FauxGitHub(issues=[{"number": 40, "title": f"Factory : amont {court}, Sauts"}])
-        self.assertEqual(amont.suivre(self.args(), github), "fusionne")
+        self.assertEqual(self.passer(github)[1], "fusionne")
         self.assertEqual(github.crees(), [])
+
+    def test_erreur_github_sur_une_experience_n_arrete_pas_la_fusion(self):
+        ecrire(self.amont, "src/analysis/sauts.ts", "s\n", "Sauts")
+
+        class Panne(FauxGitHub):
+            def experience_existe(self, commit):
+                raise subprocess.CalledProcessError(1, "gh")
+
+        github = Panne()
+        self.assertEqual(self.passer(github)[1], "fusionne")
+        self.assertIn("pas créées", github.commentaires(28)[0])
 
     def test_conflit_ne_fusionne_rien(self):
         ecrire(self.fork, "README.md", "a\nNOUS\nc\n", "nous")
@@ -118,9 +148,9 @@ class Suivre(unittest.TestCase):
         ecrire(self.amont, "README.md", "a\nEUX\nc\n", "eux")
         avant = sh(self.fork, "rev-parse", "origin/main")
         github = FauxGitHub()
-        self.assertEqual(amont.suivre(self.args(), github), "conflit")
+        resultat, etat = self.passer(github)
+        self.assertEqual((resultat["etat"], etat), ("conflit", "conflit"))
         self.assertEqual(sh(self.fork, "rev-parse", "origin/main"), avant)
-        self.assertEqual(sh(self.fork, "status", "--porcelain"), "")
         crees = github.crees()
         self.assertEqual(crees[0][crees[0].index("--title") + 1], amont.TITRE_CONFLIT)
         self.assertIn("`README.md`", crees[0][crees[0].index("--body") + 1])
@@ -128,34 +158,57 @@ class Suivre(unittest.TestCase):
 
     def test_conflit_deja_ouvert_complete_l_issue(self):
         ecrire(self.fork, "README.md", "a\nNOUS\nc\n", "nous")
+        sh(self.fork, "push", "-q", "origin", "main")
         ecrire(self.amont, "README.md", "a\nEUX\nc\n", "eux")
         github = FauxGitHub(issues=[{"number": 31, "title": amont.TITRE_CONFLIT}])
-        self.assertEqual(amont.suivre(self.args(), github), "conflit")
+        self.assertEqual(self.passer(github)[1], "conflit")
         self.assertEqual(github.crees(), [])
         self.assertEqual(len(github.commentaires(31)), 1)
 
-    def test_verification_en_echec_annule_la_fusion(self):
+    def test_verification_en_echec_ne_pousse_rien(self):
         ecrire(self.amont, "src/pose/moteur.ts", "neuf\n", "Nouveau moteur")
-        avant = sh(self.fork, "rev-parse", "HEAD")
+        avant = sh(self.fork, "rev-parse", "origin/main")
         github = FauxGitHub()
-        self.assertEqual(amont.suivre(self.args(verifier="git n-existe-pas"), github), "verification")
-        self.assertEqual(sh(self.fork, "rev-parse", "HEAD"), avant)
+        resultat, etat = self.passer(github, verif="git n-existe-pas")
+        self.assertEqual((resultat["etat"], etat), ("echec", "echec"))
+        sh(self.fork, "fetch", "-q", "origin")
         self.assertEqual(sh(self.fork, "rev-parse", "origin/main"), avant)
         self.assertEqual(len(github.crees()), 1)  # l'issue « amont : conflit », pas d'expérience
         self.assertEqual(github.crees()[0][github.crees()[0].index("--title") + 1], amont.TITRE_CONFLIT)
 
+    def test_amont_qui_bouge_entre_les_deux_etapes(self):
+        ecrire(self.amont, "src/pose/moteur.ts", "neuf\n", "Nouveau moteur")
+        resultat = amont.verifier(self.args())
+        ecrire(self.amont, "src/pose/autre.ts", "x\n", "Pas vérifié")
+        github = FauxGitHub()
+        self.assertEqual(amont.publier(self.args(**resultat), github), "bouge")
+        self.assertEqual(github.ecrits, [])
+
+    def test_verifications_obligatoires(self):
+        with self.assertRaises(SystemExit):
+            amont.verifier(self.args(verifier=""))
+
     def test_refuse_un_origin_qui_pointe_vers_l_amont(self):
         sh(self.fork, "remote", "set-url", "origin", str(self.amont))
         with self.assertRaises(SystemExit):
-            amont.suivre(self.args(), FauxGitHub())
+            amont.verifier(self.args())
 
     def test_essai_ne_pousse_pas(self):
         ecrire(self.amont, "src/pose/moteur.ts", "neuf\n", "Nouveau moteur")
         avant = sh(self.fork, "rev-parse", "origin/main")
         github = FauxGitHub()
         github.essai = True
-        self.assertEqual(amont.suivre(self.args(pousser=False), github), "fusionne")
+        self.assertEqual(self.passer(github)[1], "fusionne")
+        sh(self.fork, "fetch", "-q", "origin")
         self.assertEqual(sh(self.fork, "rev-parse", "origin/main"), avant)
+
+    def test_verifier_remet_une_branche_de_travail(self):
+        sh(self.fork, "switch", "-q", "-c", "travail")
+        ecrire(self.amont, "src/pose/moteur.ts", "neuf\n", "Nouveau moteur")
+        avant = sh(self.fork, "rev-parse", "HEAD")
+        self.assertEqual(amont.verifier(self.args())["etat"], "ok")
+        self.assertEqual(sh(self.fork, "symbolic-ref", "--short", "HEAD"), "travail")
+        self.assertEqual(sh(self.fork, "rev-parse", "HEAD"), avant)
 
 
 class Pertinent(unittest.TestCase):

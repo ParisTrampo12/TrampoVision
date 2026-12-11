@@ -151,8 +151,8 @@ factory-test: ## Unit tests of the nightly experiment factory (tools/factory, st
 amont-test: ## Unit tests of the daily upstream follow-up (tools/amont, stdlib only)
 	$(PYTHON) -m unittest discover -s tools/amont
 
-amont: ## Merge the upstream repo into main and queue factory experiments (tools/amont/amont.py; a dry run unless POUSSER=1)
-	$(PYTHON) tools/amont/amont.py $(if $(VERIFIER),--verifier "$(VERIFIER)") $(if $(POUSSER),--pousser)
+amont: ## Try the merge of the upstream repo and run the checks, writing nothing (tools/amont/README.md): [VERIFIER="make check"]
+	$(PYTHON) tools/amont/amont.py verifier --verifier "$(or $(VERIFIER),make check)"
 
 factory-night: ## One night of the experiment factory, by hand (tools/factory/README.md): CONFIG= [ESSAI=1]
 	$(call require,CONFIG,make factory-night CONFIG=<factory config .json outside the repo> [ESSAI=1]  (see tools/factory/README.md))

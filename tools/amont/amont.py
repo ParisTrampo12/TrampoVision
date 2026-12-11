@@ -1,17 +1,18 @@
 """Suivi quotidien de l'amont (le dépôt d'origine) : fusion dans `main` du fork et expériences pour la factory (#28).
 
-Lancé chaque jour avant le créneau de la factory par le workflow `.github/workflows/amont.yml` (à la main : `make amont`, qui
-ne pousse rien et n'écrit rien sur GitHub sans `POUSSER=1`) :
+Deux étapes, lancées chaque jour avant le créneau de la factory par le workflow `.github/workflows/amont.yml`, chacune dans
+son propre job :
 
-1. récupère la branche de l'amont et liste les commits qui ne sont pas encore dans le fork ;
-2. rien de neuf : s'arrête sans rien écrire ;
-3. fusionne ; un conflit, ou des vérifications en échec (`--verifier`, les mêmes que la CI), ou un push refusé : ne pousse rien,
-   ouvre (ou complète) l'issue « amont : conflit » ;
-4. fusion propre et vérifications vertes : pousse sur `main` du fork, **jamais** sur l'amont (le script refuse un `origin` qui
-   pointe vers l'amont) ;
-5. chaque nouveau commit de l'amont qui touche l'analyse (moteur de pose, détecteur, choix du sauteur, sauts, figures) devient
-   une expérience « à préparer » de la factory : une issue `factory` + `claude:ok` avec son bloc de réglages, mode « tel » ;
-6. rend compte dans l'issue de suivi (`--suivi`).
+- `verifier` (job **sans aucun droit d'écriture**, car il exécute le code de l'amont : `npm ci`, tests, build) : récupère
+  `origin/main` et l'amont, essaie la fusion dans une tête détachée et lance les vérifications de la CI. Rend l'état
+  (`a-jour`, `conflit`, `echec`, `ok`) et les deux commits jugés. N'écrit rien nulle part et remet le dépôt local comme il
+  était (`make amont` le lance à la main) ;
+- `publier` (job avec le jeton, qui n'exécute aucun code de l'amont : git et gh seulement) : refait la fusion des **mêmes**
+  commits (s'ils ont bougé entre-temps, ne publie rien : le passage suivant reprendra), puis
+  - `ok` : crée les expériences de la factory (chaque commit qui touche l'analyse devient une issue `factory` + `claude:ok`
+    à préparer, mode « tel »), pousse sur `main` du fork, **jamais** sur l'amont (le script refuse un `origin` qui pointe
+    vers lui), et rend compte dans l'issue de suivi ;
+  - `conflit` ou `echec` (ou un push refusé) : ne pousse rien, ouvre ou complète l'issue « amont : conflit ».
 
 Bibliothèque standard seule ; `git` et `gh` sont appelés en sous-processus.
 """
@@ -20,14 +21,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
 
 # Les chemins dont un changement touche la qualité de l'analyse : il mérite un passage au banc.
 PERTINENTS = ("src/pose/", "src/pose3d/", "src/analysis/", "src/motion/", "src/skills/", "tools/reference/")
+# Ce que déploie deploy-worker.yml : un push fait avec le jeton du workflow ne le déclenche pas.
+WORKER = ("worker/", "src/skills/", "src/i18n/", "package.json", "package-lock.json")
 TITRE_CONFLIT = "amont : conflit"
 LABELS_EXPERIENCE = ("factory", "claude:ok")
+ETATS = ("a-jour", "conflit", "echec", "ok")
 
 
 @dataclass
@@ -57,9 +62,9 @@ def git(*args: str, verifier: bool = True) -> str:
     return lancer(["git", *args], verifier).stdout.strip()
 
 
-def nouveaux_commits(distant: str, branche: str) -> list[Commit]:
-    """Les commits de l'amont absents du fork, du plus ancien au plus récent, avec leurs fichiers."""
-    sortie = git("log", "--reverse", "--format=%H%x1f%P%x1f%s", f"{branche}..{distant}/{branche}")
+def nouveaux_commits(base: str, amont: str) -> list[Commit]:
+    """Les commits de l'amont absents de la base, du plus ancien au plus récent, avec leurs fichiers."""
+    sortie = git("log", "--reverse", "--format=%H%x1f%P%x1f%s", f"{base}..{amont}")
     commits = []
     for ligne in filter(None, sortie.splitlines()):
         sha, parents, sujet = ligne.split("\x1f", 2)
@@ -72,6 +77,67 @@ def url(distant: str) -> str:
     return git("remote", "get-url", distant).removesuffix(".git").rstrip("/").lower()
 
 
+def recuperer(distant: str, branche: str) -> tuple[str, str]:
+    """Récupère le fork et l'amont ; rend (base, amont) : les têtes de `origin/<branche>` et `<distant>/<branche>`."""
+    if url(distant) == url("origin"):
+        raise SystemExit("origin pointe vers l'amont : refus de travailler (on ne pousse jamais chez l'auteur d'origine)")
+    git("fetch", "--quiet", "origin", branche)
+    git("fetch", "--quiet", distant, branche)
+    return git("rev-parse", f"origin/{branche}"), git("rev-parse", f"{distant}/{branche}")
+
+
+class TeteDetachee:
+    """Travaille sur une tête détachée posée sur `base`, puis remet le dépôt sur ce qu'il avait (branche ou commit)."""
+
+    def __init__(self, base: str):
+        self.base = base
+
+    def __enter__(self):
+        if git("status", "--porcelain", "--untracked-files=no"):
+            raise SystemExit("des fichiers suivis sont modifiés : commiter ou mettre de côté avant le suivi de l'amont")
+        self.avant = git("symbolic-ref", "--quiet", "--short", "HEAD", verifier=False) or git("rev-parse", "HEAD")
+        git("checkout", "--quiet", "--detach", self.base)
+        return self
+
+    def __exit__(self, *_):
+        git("merge", "--abort", verifier=False)
+        git("reset", "--quiet", "--hard", verifier=False)
+        git("checkout", "--quiet", self.avant)
+
+
+def fusionner(amont: str, message: str) -> list[str] | None:
+    """Fusionne `amont` dans la tête ; rend None si la fusion est propre, sinon les fichiers en conflit (fusion annulée)."""
+    if lancer(["git", "merge", "--no-ff", "-m", message, amont], verifier=False).returncode == 0:
+        return None
+    conflits = git("diff", "--name-only", "--diff-filter=U", verifier=False).splitlines()
+    git("merge", "--abort", verifier=False)
+    return conflits or ["(fusion refusée sans fichier en conflit, voir le journal)"]
+
+
+def message_fusion(commits: list[Commit], suivi: int) -> str:
+    return f"Fusion de l'amont ({len(commits)} commit(s), suivi quotidien #{suivi})"
+
+
+def verifier(args: argparse.Namespace) -> dict:
+    """Étape sans droits : fusion d'essai et vérifications. Rend {etat, base, amont}."""
+    if not args.verifier:
+        raise SystemExit("--verifier est obligatoire : rien ne se fusionne sans les vérifications")
+    base, amont = recuperer(args.distant, args.branche)
+    resultat = {"etat": "a-jour", "base": base, "amont": amont}
+    if lancer(["git", "merge-base", "--is-ancestor", amont, base], verifier=False).returncode == 0:
+        print("Amont : rien de neuf.")
+        return resultat
+    commits = nouveaux_commits(base, amont)
+    print(f"Amont : {len(commits)} nouveau(x) commit(s) :\n{liste(commits)}")
+    with TeteDetachee(base):
+        if fusionner(amont, message_fusion(commits, args.suivi)) is not None:
+            resultat["etat"] = "conflit"
+            return resultat
+        print(f"Vérifications : {args.verifier}", flush=True)
+        resultat["etat"] = "ok" if subprocess.run(args.verifier, shell=True).returncode == 0 else "echec"
+    return resultat
+
+
 def liste(commits: list[Commit]) -> str:
     return "\n".join(f"- `{c.court}` {c.sujet}" for c in commits)
 
@@ -79,7 +145,7 @@ def liste(commits: list[Commit]) -> str:
 def bloc_experience(commit: Commit) -> str:
     fichiers = "\n".join(f"- `{f}`" for f in commit.fichiers if f.startswith(PERTINENTS))
     return (
-        f"Nouveauté de l'amont, fusionnée dans `main` par le suivi quotidien (#28) : `{commit.sha}`, « {commit.sujet} ».\n\n"
+        f"Nouveauté de l'amont, ajoutée par le suivi quotidien (#28) : `{commit.sha}`, « {commit.sujet} ».\n\n"
         f"Fichiers de l'analyse touchés :\n{fichiers}\n\n"
         "**À préparer** (session Claude) : décider ce qui se compare au dernier retenu (moteur, choix du sauteur #15, relecture des "
         "vols), écrire le code sur la branche ci-dessous et la pousser ; corriger le bloc de réglages s'il le faut. Si la nouveauté "
@@ -136,73 +202,94 @@ def signaler_conflit(github: GitHub, cause: str, commits: list[Commit], detail: 
     else:
         corps = texte + "\n\nÀ régler par une session : fusionner l'amont à la main sans perdre nos changements, puis fermer cette issue."
         lien = github.creer(TITRE_CONFLIT, corps) or "(issue à créer)"
-    github.commenter(suivi, f"Suivi de l'amont : {cause.lower()}, {len(commits)} commit(s) en attente, voir {lien}.")
+    github.commenter(suivi, f"Suivi de l'amont : {cause[0].lower() + cause[1:]}, {len(commits)} commit(s) en attente, voir {lien}.")
 
 
-def suivre(args: argparse.Namespace, github: GitHub) -> str:
-    """Un passage du suivi. Rend l'état : a-jour, conflit, verification, push ou fusionne."""
-    if url(args.distant) == url("origin"):
-        raise SystemExit("origin pointe vers l'amont : refus de pousser chez l'auteur d'origine")
-    git("fetch", "--quiet", args.distant, args.branche)
-    commits = nouveaux_commits(args.distant, args.branche)
-    if not commits:
+def creer_experiences(github: GitHub, commits: list[Commit]) -> tuple[list[str], list[str]]:
+    """Une issue d'expérience par commit qui touche l'analyse ; rend (créées, manquées). Une erreur n'arrête pas le reste."""
+    creees, manquees = [], []
+    for commit in filter(pertinent, commits):
+        try:
+            if github.experience_existe(commit):
+                continue
+            titre = f"Factory : amont {commit.court}, {commit.sujet}"[:250]
+            lien = github.creer(titre, bloc_experience(commit), LABELS_EXPERIENCE)
+            creees.append(f"- `{commit.court}` : {lien or '(essai)'}")
+        except (subprocess.CalledProcessError, json.JSONDecodeError) as e:
+            manquees.append(f"- `{commit.court}` {commit.sujet} ({type(e).__name__})")
+    return creees, manquees
+
+
+def publier(args: argparse.Namespace, github: GitHub) -> str:
+    """Étape avec le jeton : publie le résultat de `verifier` sans exécuter de code de l'amont."""
+    base, amont = recuperer(args.distant, args.branche)
+    if (base, amont) != (args.base, args.amont):
+        print("Le fork ou l'amont a bougé depuis la vérification : rien de publié, le passage suivant reprendra.")
+        return "bouge"
+    if args.etat == "a-jour":
         print("Amont : rien de neuf.")
         return "a-jour"
-    print(f"Amont : {len(commits)} nouveau(x) commit(s) :\n{liste(commits)}")
-
-    message = f"Fusion de l'amont ({len(commits)} commit(s), suivi quotidien #{args.suivi})"
-    fusion = lancer(["git", "merge", "--no-ff", "-m", message, f"{args.distant}/{args.branche}"], verifier=False)
-    if fusion.returncode:
-        conflits = git("diff", "--name-only", "--diff-filter=U", verifier=False).splitlines()
-        git("merge", "--abort", verifier=False)
-        detail = "Fichiers en conflit :\n" + "\n".join(f"- `{f}`" for f in conflits) if conflits else fusion.stdout[-1500:]
-        signaler_conflit(github, "Conflit de fusion", commits, detail, args.suivi)
-        return "conflit"
-
-    if args.verifier:
-        print(f"Vérifications : {args.verifier}", flush=True)
-        verif = subprocess.run(args.verifier, shell=True)
-        if verif.returncode:
-            git("reset", "--hard", "ORIG_HEAD")
-            detail = f"Commande : `{args.verifier}` (voir le journal du workflow)."
+    commits = nouveaux_commits(base, amont)
+    with TeteDetachee(base):
+        conflits = fusionner(amont, message_fusion(commits, args.suivi))
+        if conflits is not None:
+            detail = "Fichiers en conflit :\n" + "\n".join(f"- `{f}`" for f in conflits)
+            signaler_conflit(github, "Conflit de fusion", commits, detail, args.suivi)
+            return "conflit"
+        if args.etat != "ok":
+            detail = "Les vérifications de la CI ont échoué sur la fusion (voir le journal du job « verifier » du workflow Amont)."
             signaler_conflit(github, "Vérifications en échec après fusion", commits, detail, args.suivi)
-            return "verification"
+            return "echec"
+        creees, manquees = creer_experiences(github, commits)
+        if github.essai:
+            print("[essai] fusion faite en local, rien de poussé")
+        else:
+            push = lancer(["git", "push", "origin", f"HEAD:refs/heads/{args.branche}"], verifier=False)
+            if push.returncode:
+                signaler_conflit(github, "Push refusé", commits, "```\n" + push.stderr[-1500:] + "\n```", args.suivi)
+                return "push"
 
-    if args.pousser and not github.essai:
-        push = lancer(["git", "push", "origin", f"HEAD:{args.branche}"], verifier=False)
-        if push.returncode:
-            signaler_conflit(github, "Push refusé", commits, "```\n" + push.stderr[-1500:] + "\n```", args.suivi)
-            return "push"
-    else:
-        print("[essai] fusion faite en local, rien de poussé")
-
-    experiences = []
-    for commit in filter(pertinent, commits):
-        if github.experience_existe(commit):
-            continue
-        lien = github.creer(f"Factory : amont {commit.court}, {commit.sujet}"[:250], bloc_experience(commit), LABELS_EXPERIENCE)
-        experiences.append(f"- `{commit.court}` : {lien or '(issue à créer)'}")
-    compte_rendu = f"Suivi de l'amont : **{len(commits)} commit(s) fusionné(s)** dans `{args.branche}`, vérifications vertes."
-    compte_rendu += f"\n\n{liste(commits)}\n\n"
-    if experiences:
-        compte_rendu += "Expériences ajoutées à la file de la factory :\n" + "\n".join(experiences)
-    else:
-        compte_rendu += "Aucun ne touche l'analyse : pas d'expérience."
-    github.commenter(args.suivi, compte_rendu)
+    texte = f"Suivi de l'amont : **{len(commits)} commit(s) fusionné(s)** dans `{args.branche}`, vérifications de la CI vertes.\n\n"
+    texte += liste(commits) + "\n\n"
+    texte += ("Expériences ajoutées à la file de la factory :\n" + "\n".join(creees)) if creees else "Pas de nouvelle expérience pour la factory."
+    if manquees:
+        texte += "\n\n**Expériences pas créées (erreur GitHub), à créer à la main** :\n" + "\n".join(manquees)
+    if any(f.startswith(WORKER) for c in commits for f in c.fichiers):
+        texte += (
+            "\n\n**Worker pas redéployé** : ces commits touchent ce que déploie `deploy-worker.yml`, qu'un push du workflow ne "
+            "déclenche pas. Le relancer à la main (Actions, « Deploy review Worker ») après relecture."
+        )
+    github.commenter(args.suivi, texte)
     return "fusionne"
+
+
+def ecrire_sorties(resultat: dict) -> None:
+    """Pour le job suivant du workflow (GITHUB_OUTPUT), et à l'écran."""
+    print(json.dumps(resultat))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.writelines(f"{k}={v}\n" for k, v in resultat.items())
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("etape", choices=("verifier", "publier"))
     p.add_argument("--distant", default="upstream", help="le remote de l'amont")
     p.add_argument("--branche", default="main")
     p.add_argument("--depot", default="ParisTrampo12/TrampoVision", help="le fork, où vont issues et commentaires")
     p.add_argument("--suivi", type=int, default=28, help="l'issue qui reçoit les comptes rendus")
-    p.add_argument("--verifier", default="", help="commande lancée après la fusion (celles de la CI) ; un échec annule tout")
-    p.add_argument("--pousser", action="store_true", help="pousse la fusion et écrit sur GitHub ; sans lui, essai")
+    p.add_argument("--verifier", default="", help="verifier : les vérifications de la CI, lancées sur la fusion")
+    p.add_argument("--etat", choices=ETATS, help="publier : l'état rendu par verifier")
+    p.add_argument("--base", help="publier : le commit du fork jugé par verifier")
+    p.add_argument("--amont", help="publier : le commit de l'amont jugé par verifier")
+    p.add_argument("--pousser", action="store_true", help="publier : pousse et écrit sur GitHub ; sans lui, essai")
     args = p.parse_args(argv)
-    etat = suivre(args, GitHub(args.depot, essai=not args.pousser))
-    print(f"etat={etat}")
+    if args.etape == "verifier":
+        ecrire_sorties(verifier(args))
+        return 0
+    if not (args.etat and args.base and args.amont):
+        p.error("publier demande --etat, --base et --amont (les sorties de verifier)")
+    print(f"etat={publier(args, GitHub(args.depot, essai=not args.pousser))}")
     return 0
 
 

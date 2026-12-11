@@ -1,8 +1,10 @@
-# Suivi quotidien de l'amont (#28) : fusionne le dépôt d'origine dans main du fork si la fusion est propre et la CI verte,
-# sinon ouvre l'issue « amont : conflit » ; ajoute à la file de la factory les nouveautés qui touchent l'analyse.
-# Avant le créneau de la factory (18 h, heure de Paris) : 14 h UTC, soit 15 h l'hiver et 16 h l'été.
-# Ne pousse jamais chez l'auteur d'origine : le remote upstream n'a pas d'adresse de push, et tools/amont/amont.py refuse
-# un origin qui pointerait vers lui.
+# Suivi quotidien de l'amont (#28, tools/amont/README.md) : fusionne le dépôt d'origine dans main du fork si la fusion est
+# propre et la CI verte, sinon ouvre l'issue « amont : conflit » ; ajoute à la file de la factory les nouveautés qui touchent
+# l'analyse. Avant le créneau de la factory (18 h, heure de Paris) : 14 h UTC, soit 15 h l'hiver et 16 h l'été.
+#
+# Deux jobs : « verifier » exécute le code de l'amont (npm ci, tests, build) SANS aucun droit d'écriture ni jeton sur le
+# disque ; « publier » a le jeton mais n'exécute que git et gh. Jamais de push chez l'auteur d'origine : le remote upstream
+# n'a pas d'adresse de push, et tools/amont/amont.py refuse un origin qui pointerait vers lui.
 name: Amont
 on:
   schedule:
@@ -10,27 +12,32 @@ on:
   workflow_dispatch:
     inputs:
       essai:
-        description: 'Essai : fusionne en local et montre ce qui serait écrit, sans rien pousser'
+        description: 'Essai : vérifie et montre ce qui serait écrit, sans rien pousser ni écrire'
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: amont
   cancel-in-progress: false
 
 jobs:
-  suivre:
+  verifier:
     if: github.repository == 'ParisTrampo12/TrampoVision'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      etat: ${{ steps.verif.outputs.etat }}
+      base: ${{ steps.verif.outputs.base }}
+      amont: ${{ steps.verif.outputs.amont }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -45,10 +52,37 @@ jobs:
           git remote set-url --push upstream DISABLED
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - name: Fusion, vérifications, compte rendu
+      - id: verif
+        name: Fusion d'essai et vérifications de la CI
+        run: >-
+          python tools/amont/amont.py verifier
+          --verifier "make check && make reference-test && make factory-test && make amont-test && make build"
+
+  publier:
+    needs: verifier
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Remote de l'amont, en lecture seule
+        run: |
+          git remote add upstream https://github.com/ErwannRobin/TrampoVision.git
+          git remote set-url --push upstream DISABLED
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Fusion, expériences, compte rendu
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          python tools/amont/amont.py --suivi 28
-          --verifier "make check && make reference-test && make factory-test && make amont-test && make build"
-          ${{ inputs.essai && ' ' || '--pousser' }}
+          ETAT: ${{ needs.verifier.outputs.etat }}
+          BASE: ${{ needs.verifier.outputs.base }}
+          AMONT: ${{ needs.verifier.outputs.amont }}
+          POUSSER: ${{ inputs.essai && ' ' || '--pousser' }}
+        run: python tools/amont/amont.py publier --etat "$ETAT" --base "$BASE" --amont "$AMONT" $POUSSER
