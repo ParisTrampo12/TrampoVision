@@ -11,6 +11,7 @@ export const POSE_ENGINES: readonly PoseEngineId[] = [
   'rtmpose-humanart',
   'rtmpose-x',
   'vitpose',
+  'vitpose-repogen',
 ];
 
 export function estimatorFactory(engine: PoseEngineId = 'mediapipe'): PoseEstimatorFactory {
