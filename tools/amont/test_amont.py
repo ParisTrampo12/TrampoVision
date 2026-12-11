@@ -226,6 +226,9 @@ class Pertinent(unittest.TestCase):
         self.assertFalse(amont.pertinent(amont.Commit("a" * 40, "x", ["src/analysis/jumperTracks.test.ts"])))
         self.assertFalse(amont.pertinent(amont.Commit("a" * 40, "x", ["src/ui/About.tsx", "README.md"])))
         self.assertFalse(amont.pertinent(amont.Commit("a" * 40, "x", ["src/pose/engines.ts"], fusion=True)))
+        # Le banc de pose de l'amont (make pose-bench) mesure, il ne change pas l'analyse.
+        self.assertFalse(amont.pertinent(amont.Commit("a" * 40, "x", ["src/pose/bench/score.ts", "scripts/pose-bench.ts"])))
+        self.assertTrue(amont.pertinent(amont.Commit("a" * 40, "x", ["src/pose/bench/run.ts", "src/pose/fusion.ts"])))
 
 
 if __name__ == "__main__":

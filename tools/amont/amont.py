@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 
 # Les chemins dont un changement touche la qualité de l'analyse : il mérite un passage au banc.
 PERTINENTS = ("src/pose/", "src/pose3d/", "src/analysis/", "src/motion/", "src/skills/", "tools/reference/")
+# Les outils de mesure rangés sous ces chemins, que l'appli n'exécute pas (banc de pose de l'amont, `make pose-bench`).
+EXCLUS = ("src/pose/bench/",)
 # Ce que déploie deploy-worker.yml : un push fait avec le jeton du workflow ne le déclenche pas.
 WORKER = ("worker/", "src/skills/", "src/i18n/", "package.json", "package-lock.json")
 TITRE_CONFLIT = "amont : conflit"
@@ -48,10 +50,10 @@ class Commit:
 
 
 def pertinent(commit: Commit) -> bool:
-    """Un commit (hors commit de fusion) qui change du code de l'analyse, tests exclus."""
+    """Un commit (hors commit de fusion) qui change du code de l'analyse, tests et outils de mesure exclus."""
     if commit.fusion:
         return False
-    return any(f.startswith(PERTINENTS) and ".test." not in f for f in commit.fichiers)
+    return any(f.startswith(PERTINENTS) and not f.startswith(EXCLUS) and ".test." not in f for f in commit.fichiers)
 
 
 def lancer(commande: list[str], verifier: bool = True) -> subprocess.CompletedProcess:
@@ -143,7 +145,7 @@ def liste(commits: list[Commit]) -> str:
 
 
 def bloc_experience(commit: Commit) -> str:
-    fichiers = "\n".join(f"- `{f}`" for f in commit.fichiers if f.startswith(PERTINENTS))
+    fichiers = "\n".join(f"- `{f}`" for f in commit.fichiers if f.startswith(PERTINENTS) and not f.startswith(EXCLUS))
     return (
         f"Nouveauté de l'amont, ajoutée par le suivi quotidien (#28) : `{commit.sha}`, « {commit.sujet} ».\n\n"
         f"Fichiers de l'analyse touchés :\n{fichiers}\n\n"

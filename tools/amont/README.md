@@ -15,7 +15,7 @@ main depuis l'onglet Actions (« Run workflow », case « Essai » pour ne rien 
 2. **publier**, job avec le jeton, qui n'exécute que git et gh : refait la fusion des **mêmes** commits (s'ils ont bougé
    entre-temps, rien n'est publié, le passage suivant reprend), puis
    - `ok` : la fusion est poussée sur `main` du fork, puis chaque nouveau commit qui touche `src/pose/`, `src/pose3d/`, `src/analysis/`, `src/motion/`, `src/skills/` ou
-     `tools/reference/` (tests exclus) devient une issue `factory` + `claude:ok` **à préparer**, avec un bloc de réglages
+     `tools/reference/` (tests et banc de pose `src/pose/bench/` exclus) devient une issue `factory` + `claude:ok` **à préparer**, avec un bloc de réglages
      (`branche: factory/amont-<commit>`, mode `tel`) : une session écrit la branche, la factory la passe au banc au créneau
      suivant et mesure son temps (#25) ; compte rendu en commentaire de #28 (une
      expérience que GitHub a refusé de créer y est listée, à créer à la main) ;
