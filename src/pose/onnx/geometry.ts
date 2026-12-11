@@ -46,6 +46,56 @@ export function cropToImage(
   };
 }
 
+/**
+ * A crop turned so that a person who leans by `angle` degrees (clockwise in the picture, as `trunkAngle` reads it: 180 is upside down)
+ * stands upright in it: the picture is turned the other way about the crop's center. The crop is the box of the person, turned the same
+ * way, so that a body lying across a wide box gets a tall crop once upright.
+ */
+export interface TurnedCrop extends Crop {
+  angle: number;
+}
+
+const toRadians = (deg: number): number => (deg * Math.PI) / 180;
+
+/** `(x, y)` turned by `deg` degrees clockwise in the picture (y points down), about the origin. */
+function turn(x: number, y: number, deg: number): { x: number; y: number } {
+  const c = Math.cos(toRadians(deg));
+  const s = Math.sin(toRadians(deg));
+  return { x: x * c - y * s, y: x * s + y * c };
+}
+
+/** The crop of `box` once the picture is turned by `-angle` about its center: the box's corners turned, the box around them, padded and widened as usual. */
+export function turnedCropAround(box: Box, angle: number, aspect: number, padding = CROP_PADDING): TurnedCrop {
+  const hw = (box.x2 - box.x1) / 2;
+  const hh = (box.y2 - box.y1) / 2;
+  let w = 0;
+  let h = 0;
+  for (const [x, y] of [
+    [hw, hh],
+    [hw, -hh],
+  ]) {
+    const p = turn(x, y, -angle);
+    w = Math.max(w, Math.abs(p.x));
+    h = Math.max(h, Math.abs(p.y));
+  }
+  const cx = (box.x1 + box.x2) / 2;
+  const cy = (box.y1 + box.y2) / 2;
+  const crop = cropAround({ x1: cx - w, y1: cy - h, x2: cx + w, y2: cy + h, score: box.score }, aspect, padding);
+  return { ...crop, angle };
+}
+
+/** A point of the model's input (pixels of the turned crop as fed to the model) back to the image. */
+export function turnedCropToImage(
+  crop: TurnedCrop,
+  inputW: number,
+  inputH: number,
+  x: number,
+  y: number,
+): { x: number; y: number } {
+  const p = turn((x / inputW - 0.5) * crop.w, (y / inputH - 0.5) * crop.h, crop.angle);
+  return { x: crop.cx + p.x, y: crop.cy + p.y };
+}
+
 /** The pixel size of what a model reads: a video's frames (`videoWidth`), or a canvas's own size. */
 export function sourceSize(source: { videoWidth?: number; videoHeight?: number; width?: number; height?: number }): {
   width: number;

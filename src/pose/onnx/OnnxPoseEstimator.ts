@@ -2,9 +2,19 @@ import type * as Ort from 'onnxruntime-web';
 import type { BackendInfo, EstimatorOptions, PoseDetection, PoseEstimator, PoseSource } from '../types';
 import { decodeHeatmaps, decodeSimcc, mergeFlipSimcc, type Decoded } from './decode';
 import { createPersonDetector, DETECTOR_FILES, type DetectorKind } from './detector';
-import { cropAround, cropToImage, sourceSize, type Box, type Crop } from './geometry';
+import {
+  cropAround,
+  cropToImage,
+  sourceSize,
+  turnedCropAround,
+  turnedCropToImage,
+  type Box,
+  type Crop,
+  type TurnedCrop,
+} from './geometry';
 import { COCO17, HALPE26, HALPE26_FLIP, toLandmarks, type KeypointMap, type ScoredPoint } from './keypointMaps';
 import { createSession, fetchModel, loadOrt } from './runtime';
+import { hipsInside, surer, turnToTry } from './upright';
 
 /**
  * Experimental pose engines: a person detector (YOLOX), then a top-down pose model on each person's crop, run with ONNX Runtime
@@ -134,11 +144,39 @@ function drawCrop(
     ctx.drawImage(video, x0, y0, x1 - x0, y1 - y0, (x0 - left) * sx, (y0 - top) * sy, (x1 - x0) * sx, (y1 - y0) * sy);
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  readPixels(ctx, pixels, offset);
+}
+
+/** The canvas's picture into `pixels` (RGB, planes, normalized), from `offset`. */
+function readPixels(ctx: CanvasRenderingContext2D, pixels: Float32Array, offset: number): void {
+  const { width: w, height: h } = ctx.canvas;
   const rgba = ctx.getImageData(0, 0, w, h).data;
   const plane = w * h;
   for (let i = 0; i < plane; i++) {
     for (let c = 0; c < 3; c++) pixels[offset + c * plane + i] = (rgba[4 * i + c] - MEAN[c]) / STD[c];
   }
+}
+
+/** `drawCrop` for a turned crop: the picture turned by `-crop.angle` about the crop's center, so that the person stands upright. */
+function drawTurnedCrop(
+  ctx: CanvasRenderingContext2D,
+  video: PoseSource,
+  crop: TurnedCrop,
+  pixels: Float32Array,
+  offset: number,
+  mirrored: boolean,
+): void {
+  const { width: w, height: h } = ctx.canvas;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, w, h);
+  ctx.setTransform(mirrored ? -1 : 1, 0, 0, 1, mirrored ? w : 0, 0);
+  ctx.translate(w / 2, h / 2);
+  ctx.scale(w / crop.w, h / crop.h);
+  ctx.rotate((-crop.angle * Math.PI) / 180);
+  ctx.drawImage(video, -crop.cx, -crop.cy);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  readPixels(ctx, pixels, offset);
 }
 
 /**
@@ -182,7 +220,15 @@ export interface BoxPoseEstimator extends PoseEstimator {
   /** The people the detector finds in the frame, best first, in source pixels. */
   findPeople(source: PoseSource, maxBoxes: number): Promise<Box[]>;
   /** The pose of the person in each box (source pixels): one detection per box, in the same order. */
-  detectInBoxes(source: PoseSource, boxes: readonly Box[]): Promise<PoseDetection[]>;
+  detectInBoxes(source: PoseSource, boxes: readonly Box[], upright?: UprightReading): Promise<PoseDetection[]>;
+}
+
+/**
+ * Read a person who leans a second time, turned upright, and keep the surer reading (pose/onnx/upright.ts, issue #23). `hints`: how far each
+ * box's person leans, degrees, as the caller believes (null: no idea, the upright reading says).
+ */
+export interface UprightReading {
+  hints?: readonly (number | null)[];
 }
 
 export function createOnnxEstimator(engine: OnnxEngine): (options: EstimatorOptions) => Promise<BoxPoseEstimator> {
@@ -220,20 +266,52 @@ export function createOnnxEstimator(engine: OnnxEngine): (options: EstimatorOpti
       fallbackReason: detector.fallbackReason ?? pose.fallbackReason,
     };
 
-    const readBoxes = async (video: PoseSource, boxes: readonly Box[]): Promise<PoseDetection[]> => {
+    /** The model's reading of what `draw` painted, each point taken back to the picture by `back` (0 to 1 of it). */
+    const read = async (
+      draw: (offset: number, mirrored: boolean) => void,
+      back: (x: number, y: number) => { x: number; y: number },
+      width: number,
+      height: number,
+    ) => {
+      draw(0, false);
+      if (spec.flip) draw(image, true);
+      const out = await session.run({ [session.inputNames[0]]: tensor() });
+      const { xy, scores } = await spec.decode(out, session.outputNames, spec);
+      const points: ScoredPoint[] = Array.from(scores, (score, k) => {
+        const p = back(xy[2 * k], xy[2 * k + 1]);
+        return { x: p.x / width, y: p.y / height, score };
+      });
+      return toLandmarks(points, spec.map);
+    };
+
+    const readBoxes = async (
+      video: PoseSource,
+      boxes: readonly Box[],
+      upright?: UprightReading,
+    ): Promise<PoseDetection[]> => {
       const { width, height } = sourceSize(video);
       const people: PoseDetection[] = [];
-      for (const box of boxes) {
+      for (const [n, box] of boxes.entries()) {
         const crop = cropAround(box, inputW / inputH);
-        drawCrop(ctx, video, crop, pixels, 0, false);
-        if (spec.flip) drawCrop(ctx, video, crop, pixels, image, true);
-        const out = await session.run({ [session.inputNames[0]]: tensor() });
-        const { xy, scores } = await spec.decode(out, session.outputNames, spec);
-        const points: ScoredPoint[] = Array.from(scores, (score, k) => {
-          const p = cropToImage(crop, inputW, inputH, xy[2 * k], xy[2 * k + 1]);
-          return { x: p.x / width, y: p.y / height, score };
-        });
-        people.push({ landmarks: toLandmarks(points, spec.map) });
+        let landmarks = await read(
+          (offset, mirrored) => drawCrop(ctx, video, crop, pixels, offset, mirrored),
+          (x, y) => cropToImage(crop, inputW, inputH, x, y),
+          width,
+          height,
+        );
+        const angle = upright ? turnToTry(landmarks, upright.hints?.[n], width, height) : null;
+        if (angle !== null) {
+          const turned = turnedCropAround(box, angle, inputW / inputH);
+          const second = await read(
+            (offset, mirrored) => drawTurnedCrop(ctx, video, turned, pixels, offset, mirrored),
+            (x, y) => turnedCropToImage(turned, inputW, inputH, x, y),
+            width,
+            height,
+          );
+          if (hipsInside(second, box, width, height))
+            landmarks = surer(landmarks, second, upright?.hints?.[n], width, height);
+        }
+        people.push({ landmarks });
       }
       return people;
     };

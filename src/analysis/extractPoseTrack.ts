@@ -2,6 +2,7 @@ import { t } from '../i18n/core';
 import { CameraMotion } from '../motion/camera';
 import { DEFAULT_MOTION_CONFIG } from '../motion/config';
 import { grayFromRgba, workSize } from '../motion/pixels';
+import { trunkAngle, UprightTracker } from '../motion/upright';
 import { estimatorFactory, picksByTracks } from '../pose/engines';
 import type { BoxPoseEstimator } from '../pose/onnx/OnnxPoseEstimator';
 import { bodySignature, createPixelReader } from '../pose/appearance';
@@ -264,6 +265,8 @@ async function rereadFlights(
   const total = Math.max(1, Math.floor((duration * opts.sourceFps) / stride));
   const times: number[] = [];
   const frames: (Keypoint[] | null)[][] = jumpers.map(() => []);
+  // How far each jumper is turned, frame after frame: a frame read again is read upright from the angle the turn is heading for (issue #23).
+  const turns = jumpers.map(() => new UprightTracker());
   opts.onProgress?.(0, total);
   for (let k = 0; k < total; k++) {
     if (opts.signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
@@ -285,12 +288,18 @@ async function rereadFlights(
       const poses = await estimator.detectInBoxes(
         video,
         toRead.map((r) => ({ ...r.box, score: 1 })),
+        { hints: toRead.map((r) => (turns[r.a].tracking ? turns[r.a].predict() : null)) },
       );
       toRead.forEach((r, n) => {
         const points = poses[n].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility }));
         if (hipsInBox(points, r.box)) frames[r.a][k] = points;
       });
     }
+    // The points are in pixels: the picture is one pixel wide for `trunkAngle`.
+    frames.forEach((jumperFrames, a) => {
+      const pose = jumperFrames[k];
+      turns[a].update(pose ? trunkAngle(pose, 1, 1) : null);
+    });
     opts.onProgress?.(k + 1, total);
   }
   // Between the flights, the gaps the analysis bridged at the first reading's rate stay bridged at the reread's (stabilize.ts).
@@ -352,7 +361,8 @@ async function readEveryone(
       seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3)),
     );
     const boxes = await timeStep(steps, 'detection_s', () => estimator.findPeople(video, TRACK_PEOPLE));
-    const poses = await timeStep(steps, 'pose_s', () => estimator.detectInBoxes(video, boxes));
+    // Who is who is not known yet: a person who leans is read again upright at the lean of their first reading (issue #23).
+    const poses = await timeStep(steps, 'pose_s', () => estimator.detectInBoxes(video, boxes, {}));
     const here: Seen[] = boxes.map((box, k) => ({
       box: { x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 },
       points: poses[k].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility })),
