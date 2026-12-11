@@ -1,5 +1,21 @@
 # TrampoVision
 
+## État courant
+
+_Mis à jour le 2026-12-11_
+
+- **Objectif** : fiabiliser l'analyse des sauts (suivi du sauteur, vols, figures) en mesurant chaque changement sur un banc d'essai, avant de l'activer dans l'appli.
+- **En cours** :
+  - Moteur expérimental (détecteur HumanArt + rtmpose-humanart, pistes 1-2, #8 fusionnée) ; relecture des vols activée par défaut avec ce moteur (#12, #14 fusionnée). Le défaut de l'appli reste mediapipe.
+  - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu (humanart + relecture) **52,4** ; références du sauteur corrigées (#18, #19).
+  - Factory nocturne (#13), 1 h-7 h, une expérience à la fois : file #15 (choix du sauteur sur Trampoline-AQA), puis #16 (témoin : bruit du banc, mémoire). Suivi publié dans un dépôt privé (#20).
+  - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`).
+- **Prochaine étape** : lire les premières lignes de score de la factory (#15, #16) et fixer le plafond mémoire (#13).
+- **Pièges et contraintes** :
+  - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
+  - Le modèle `yolox_s_humanart.onnx` n'est pas hébergé (décision d'hébergement en attente côté club) : le moteur expérimental ne tourne pas dans l'appli en ligne.
+  - Une expérience n'est retenue qu'à +2 points sans composante en recul de plus de 0,05 ; la factory ne fusionne rien.
+
 ## Code style
 
 - Formatting is Prettier (`.prettierrc.json`), linting is oxlint. CI runs `make check` and fails on any formatting drift.
