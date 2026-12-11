@@ -1,11 +1,13 @@
-# Inscrit (ou remplace) la tâche planifiée Windows de la factory TrampoVision : tools/factory/nuit.ps1 chaque nuit, pour
-# l'utilisateur courant, sans droits d'administrateur (tâche active quand il est connecté, comme le serveur l'est toujours).
+# Inscrit (ou remplace) la tâche planifiée Windows de la factory TrampoVision : tools/factory/nuit.ps1 aux créneaux de la config
+# (#24), pour l'utilisateur courant, sans droits d'administrateur (tâche active quand il est connecté, comme le serveur l'est
+# toujours). Déclencheurs : le début de chaque créneau (lundi-vendredi), puis chaque heure jusqu'à sa fin, week-end compris, et
+# l'ouverture de session : après un redémarrage, la passe suivante reprend le créneau en cours. Une seule passe à la fois
+# (IgnoreNew) ; une passe dans un créneau déjà fini ou hors créneau s'arrête aussitôt (nuit.ps1).
 #
-#   pwsh tools/factory/installer.ps1 -Config <config.json> [-Heure 01:00] [-TaskName TrampoVision-factory]
+#   pwsh tools/factory/installer.ps1 -Config <config.json> [-TaskName TrampoVision-factory]
 #   pwsh tools/factory/installer.ps1 -Remove [-TaskName TrampoVision-factory]
 param(
   [string]$Config,
-  [string]$Heure = '01:00',
   [string]$TaskName = 'TrampoVision-factory',
   [switch]$Remove
 )
@@ -22,11 +24,27 @@ $pwsh = (Get-Command pwsh).Source
 $script = Join-Path $PSScriptRoot 'nuit.ps1'
 $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -Config `"$Config`"" `
   -WorkingDirectory (Split-Path (Split-Path $PSScriptRoot))
-$trigger = New-ScheduledTaskTrigger -Daily -At $Heure
+$c = Get-Content $Config -Raw -Encoding utf8 | ConvertFrom-Json
+$debut = $c.creneaux.debut ?? '18:00'
+$fin = $c.creneaux.fin ?? '08:00'
+$weekEnd = $c.creneaux.week_end_continu ?? $true
+# Même lecture que factory.py (reglage_creneaux) : la fin est le lendemain matin.
+$nuit = [timespan]::FromDays(1) + [timespan]$fin - [timespan]$debut
+if ($nuit -le [timespan]::Zero -or $nuit -gt [timespan]::FromDays(1)) { throw "creneaux : fin $fin le lendemain de $debut" }
+function Horaire($Trigger, [timespan]$Pendant) {
+  # Répéter le déclencheur chaque heure pendant $Pendant : une passe arrêtée (redémarrage, erreur) est relancée dans l'heure.
+  $Trigger.Repetition = (New-ScheduledTaskTrigger -Once -At 00:00 -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration $Pendant).Repetition
+  $Trigger
+}
+$jours = 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'  # un créneau commence chaque jour ouvré
+$trigger = @(Horaire (New-ScheduledTaskTrigger -Weekly -DaysOfWeek $jours -At $debut) ($nuit - (New-TimeSpan -Minutes 1)))
+# Le week-end : samedi 0 h, chaque heure jusqu'au lundi à la fin du créneau (le créneau du vendredi court jusque-là).
+if ($weekEnd) { $trigger += Horaire (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Saturday -At 00:00) ([timespan]::FromDays(2) + [timespan]$fin) }
+$trigger += New-ScheduledTaskTrigger -AtLogOn -User ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-# 7 h au plus : la nuit s'arrête d'elle-même à la fin du créneau, ce plafond n'est qu'un filet.
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 7) `
+# 3 jours au plus : une passe s'arrête d'elle-même à la fin du créneau (62 h le week-end), ce plafond n'est qu'un filet.
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Days 3) `
   -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
-  -Description 'TrampoVision : factory nocturne, une expérience à la fois sur le banc (tools/factory/nuit.ps1)' -Force | Out-Null
-Write-Output "tâche $TaskName inscrite : chaque jour à $Heure, pour $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+  -Description "TrampoVision : factory, une expérience à la fois sur le banc, en semaine $debut-$fin et le week-end en continu (tools/factory/nuit.ps1)" -Force | Out-Null
+Write-Output "tâche $TaskName inscrite : créneaux du lundi au vendredi à $debut, fin à $fin le lendemain$(if ($weekEnd) { ' (vendredi : lundi)' }), pour $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"

@@ -21,6 +21,8 @@ progrès réel). La factory ne fusionne rien : l'issue passe en `statut:à-valid
     python factory.py rapport --config <config.json>              écrit dans les issues les lignes pas encore écrites
     python factory.py publier --config <config.json> [--nuit-debut ISO --bilan TEXTE] [--sans-pousser]
                                                                   le suivi au format photo-factory, dans le dépôt PRIVÉ (#20)
+    python factory.py creneau --config <config.json> [--maintenant ISO]
+                                                                  le créneau en cours ou le prochain (JSON, #24)
 
 La configuration et tous les résultats sont hors du dépôt (fork public) : voir tools/factory/README.md.
 """
@@ -34,7 +36,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -130,7 +132,7 @@ def resume(resultat: dict) -> str:
     if resultat.get("echec"):
         return f"échec : {resultat['echec']}"
     if resultat.get("hors_experience"):
-        return f"repasse la nuit suivante : {resultat['hors_experience']}"
+        return f"repasse après la pause : {resultat['hors_experience']}"
     s, c, d, p = resultat["score"], resultat.get("contre"), resultat["decision"], resultat.get("prod")
     texte = f"{s['score']}/100"
     texte += f", {d['ecart']:+.1f} contre le dernier retenu ({c['score']})" if c else ""
@@ -146,7 +148,7 @@ def ligne_score(resultat: dict) -> str:
     s, c, d, p = resultat["score"], resultat.get("contre"), resultat["decision"], resultat.get("prod")
     verdict = "**retenue**" if d["retenue"] else "non retenue"
     texte = [
-        f"**Factory, nuit du {resultat['nuit']}** : score **{s['score']}/100**"
+        f"**Factory, créneau du {resultat['nuit']}** : score **{s['score']}/100**"
         + (f" contre {c['score']} (dernier retenu{', #' + str(c['issue']) if c.get('issue') else ''}), écart {d['ecart']:+.1f}" if c else "")
         + f" : {verdict} ({d['raison']}).",
         "",
@@ -314,7 +316,7 @@ def cmd_debut(config: dict, issue: int) -> None:
     gh("issue", "edit", str(issue), "-R", config["depot"], "--add-label", LABEL_EN_COURS)
 
 
-POSTE_MAX = 3  # nuits où une cause du poste (--poste) laisse repasser une expérience sans essai compté
+POSTE_MAX = 3  # passages où une cause du poste (--poste) laisse repasser une expérience sans essai compté
 
 
 def compter_poste(donnees: Path, cle: str) -> int:
@@ -328,7 +330,7 @@ def compter_poste(donnees: Path, cle: str) -> int:
 
 def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     """Décide, met à jour le dernier retenu et range le résultat pour le rapport du matin. Un banc sans score.json (échec du
-    code ou du poste) repasse une fois la nuit suivante ; à la deuxième sur le même commit, il est rangé comme échec : le rapport
+    code ou du poste) repasse une fois au passage suivant ; à la deuxième sur le même commit, il est rangé comme échec : le rapport
     le dit, et l'expérience n'est pas relancée sur ce commit. Jusque-là (et quand le dernier retenu est illisible), rien n'est
     rapporté ni retenu contre elle. Une cause qui tient au poste (`--poste` : mémoire manquante, analyse coupée sous la charge de
     la factory photo) ne compte pas parmi ces essais, POSTE_MAX nuits au plus sur le même commit : au-delà, la cause durable
@@ -345,7 +347,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         pass  # le poste, pas l'expérience : ni essai compté, ni verdict (POSTE_MAX nuits au plus, puis le cas ordinaire)
     elif not score_json.exists():
         # Un banc sans score peut venir du poste (base absente, port pris, créneau dépassé) autant que du code : la première
-        # fois, l'expérience repasse la nuit suivante ; la deuxième sur le même commit, c'est un échec rapporté.
+        # fois, l'expérience repasse au passage suivant ; la deuxième sur le même commit, c'est un échec rapporté.
         essais = lire_json(donnees / "essais.json", {})
         cle = f"{a.issue}@{a.commit}"
         essais[cle] = essais.get(cle, 0) + 1
@@ -379,7 +381,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         print(json.dumps({"issue": a.issue, "hors_experience": hors, "resume": resume(resultat)}, ensure_ascii=False))
         return
     if not score_json.exists():
-        resultat["echec"] = f"{getattr(a, 'cause', None) or 'pas de score'}, deux nuits de suite (voir le journal de la nuit)"
+        resultat["echec"] = f"{getattr(a, 'cause', None) or 'pas de score'}, deux bancs de suite (voir le journal de la factory)"
     else:
         score = json.loads(score_json.read_text(encoding="utf-8"))
         resultat["score"] = {k: score[k] for k in ("score", "composantes", "videos", "analysees", "calcul_par_s_video")}
@@ -420,7 +422,7 @@ def cmd_rapport(config: dict) -> None:
             continue
         if resultat.get("echec"):
             corps = (
-                f"**Factory, nuit du {resultat['nuit']}** : échec sur le commit `{resultat['commit'][:7]}` : {resultat['echec']}. "
+                f"**Factory, créneau du {resultat['nuit']}** : échec sur le commit `{resultat['commit'][:7]}` : {resultat['echec']}. "
                 "Elle ne sera pas relancée sur ce commit."
             )
         else:
@@ -442,6 +444,69 @@ def cmd_rapport(config: dict) -> None:
 
 
 # --- suivi au format photo-factory (#20) -------------------------------------------------------------------------------
+
+# --- les créneaux (décision du 11/12, #24) -------------------------------------------------------------------------------
+# En semaine, de 18 h à 8 h le lendemain ; le créneau du vendredi court tout le week-end, jusqu'au lundi 8 h. Heures locales
+# du poste (naïves) : un changement d'heure ne décale ni le début ni la fin.
+CRENEAUX = {"debut": "18:00", "fin": "08:00", "week_end_continu": True}
+VENDREDI = 4
+
+
+def lire_heure(texte: str) -> tuple[int, int]:
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(texte).strip())
+    if not m:
+        raise ValueError(f"heure « {texte} » : HH:MM attendu")
+    return int(m.group(1)), int(m.group(2))
+
+
+def reglage_creneaux(config: dict) -> dict:
+    """Les créneaux de la config (« creneaux »), complétés par les défauts. La fin est le lendemain du début : elle doit venir
+    avant lui dans la journée (sinon le créneau ferait plus de 24 h ou serait vide)."""
+    r = {**CRENEAUX, **(config.get("creneaux") or {})}
+    if lire_heure(r["fin"]) > lire_heure(r["debut"]):
+        raise ValueError(f"creneaux : la fin ({r['fin']}) est le lendemain matin, avant le début ({r['debut']}) dans la journée")
+    return r
+
+
+def creneau(maintenant: datetime, reglage: dict | None = None) -> dict:
+    """Le créneau qui contient `maintenant`, ou le prochain. Renvoie en_cours, debut, fin (datetime naïfs, heure locale) et
+    bilans : les matins intermédiaires (à l'heure de fin) d'un créneau de plusieurs jours, ceux du week-end."""
+    r = {**CRENEAUX, **(reglage or {})}
+    hd, md = lire_heure(r["debut"])
+    hf, mf = lire_heure(r["fin"])
+
+    def fin_de(debut: datetime) -> datetime:
+        jours = 3 if r["week_end_continu"] and debut.weekday() == VENDREDI else 1
+        return (debut + timedelta(days=jours)).replace(hour=hf, minute=mf)
+
+    def bornes(debut: datetime) -> dict:
+        fin = fin_de(debut)
+        bilans = [(debut + timedelta(days=j)).replace(hour=hf, minute=mf) for j in range(1, (fin.date() - debut.date()).days)]
+        return {"debut": debut, "fin": fin, "bilans": bilans}
+
+    jour = maintenant.replace(hour=hd, minute=md, second=0, microsecond=0)
+    for recul in range(4):  # un créneau commencé au plus 3 jours avant (vendredi soir pour le lundi matin)
+        debut = jour - timedelta(days=recul)
+        if debut.weekday() <= VENDREDI and debut <= maintenant < fin_de(debut):
+            return {"en_cours": True, **bornes(debut)}
+    for avance in range(8):
+        debut = jour + timedelta(days=avance)
+        if debut.weekday() <= VENDREDI and debut > maintenant:
+            return {"en_cours": False, **bornes(debut)}
+    raise AssertionError("aucun créneau dans la semaine")  # impossible : il y en a un chaque jour ouvré
+
+
+def cmd_creneau(config: dict, a: argparse.Namespace) -> None:
+    maintenant = datetime.fromisoformat(a.maintenant) if a.maintenant else datetime.now()
+    try:
+        c = creneau(maintenant.replace(tzinfo=None), reglage_creneaux(config))
+    except ValueError as e:
+        sys.exit(f"config : {e}")
+    if config.get("fin") and not config.get("creneaux"):
+        print("config : « fin » n'est plus lue, remplacée par « creneaux » (#24)", file=sys.stderr)
+    iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S")  # noqa: E731
+    print(json.dumps({"en_cours": c["en_cours"], "debut": iso(c["debut"]), "fin": iso(c["fin"]), "bilans": [iso(b) for b in c["bilans"]]}))
+
 
 JOURNAL = "journal.jsonl"  # dans les données : le journal des bancs et des nuits, publié en clock/log.jsonl
 JOURNAL_MAX = 500
@@ -624,7 +689,7 @@ def cmd_publier(config: dict, a: argparse.Namespace) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("commande", choices=("file", "debut", "fin", "rapport", "publier"))
+    p.add_argument("commande", choices=("file", "debut", "fin", "rapport", "publier", "creneau"))
     p.add_argument("--config", type=Path, required=True, help="la configuration de la factory (JSON hors du dépôt)")
     p.add_argument("--issue", type=int)
     p.add_argument("--sortie", type=Path, help="fin : le dossier du banc de l'expérience")
@@ -642,6 +707,7 @@ def main() -> None:
     p.add_argument("--titre", help="fin : le titre de l'issue (nom de l'expérience dans le suivi)")
     p.add_argument("--nuit-debut", help="publier : début de la nuit (ISO 8601), pour l'entrée de nuit du journal")
     p.add_argument("--bilan", help="publier : une ligne de bilan (journal, message du commit)")
+    p.add_argument("--maintenant", help="creneau : l'heure locale à situer (ISO 8601), maintenant sinon")
     p.add_argument("--sans-pousser", action="store_true", help="publier : montre ce qui changerait, sans rien pousser")
     a = p.parse_args()
     config = lire_config(a.config)
@@ -655,6 +721,8 @@ def main() -> None:
         cmd_fin(config, a)
     elif a.commande == "publier":
         cmd_publier(config, a)
+    elif a.commande == "creneau":
+        cmd_creneau(config, a)
     else:
         cmd_rapport(config)
 

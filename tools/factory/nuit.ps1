@@ -1,12 +1,17 @@
-# Factory TrampoVision : une nuit d'expériences sur le banc (ParisTrampo12/TrampoVision#13). Lancée chaque nuit à 1 h par la
-# tâche planifiée de tools/factory/installer.ps1, ou à la main :
+# Factory TrampoVision : un créneau d'expériences sur le banc (ParisTrampo12/TrampoVision#13). Lancée par la tâche planifiée
+# de tools/factory/installer.ps1, ou à la main :
 #
 #   pwsh tools/factory/nuit.ps1 -Config <config.json> [-Essai]
 #
-# Une expérience à la fois, tant qu'elle peut finir avant la fin du créneau (« fin », 7 h) : attendre qu'aucun calcul lourd de
+# Les créneaux (« creneaux » de la config, #24) : en semaine de 18 h à 8 h le lendemain, et du vendredi 18 h au lundi 8 h en
+# continu. Hors créneau, le script ne fait rien ; dans un créneau déjà fini, rien non plus ; dans un créneau en cours qu'aucune
+# passe n'a fini (redémarrage du poste), il le reprend là où il en était (creneau.json, dans les données).
+# Une expérience à la fois, tant qu'elle peut finir avant la fin du créneau : attendre qu'aucun calcul lourd de
 # TrampoVision ne tourne et qu'il reste assez de mémoire, mettre le commit de l'expérience dans l'arbre de travail de la factory, lancer tools/reference/banc.py contre le dernier
-# retenu en mesurant la mémoire, puis factory.py décide et écrit la ligne de score dans l'issue. -Essai montre la file et l'état
-# du poste sans rien lancer ni écrire sur GitHub. Créer le fichier « arret » dans le dossier des données suspend les nuits.
+# retenu en mesurant la mémoire, puis factory.py décide et écrit la ligne de score dans l'issue. File vide ou banc sans score :
+# nouvel essai après une pause (« pause_min »), tant que le créneau le permet. Un compte rendu à la fin du créneau, et un bilan
+# chaque matin du week-end. -Essai montre le créneau, la file et l'état du poste sans rien lancer ni écrire sur GitHub. Créer le
+# fichier « arret » dans le dossier des données suspend la factory, y compris en cours de créneau (entre deux bancs).
 # La factory tourne en même temps que la factory photo, en priorité basse (#22) : la charge du processeur ne l'arrête plus.
 # Ce script tourne depuis un clone réservé à la factory, sur main ; l'expérience, elle, est mise dans un arbre de travail de ce
 # clone (« arbre »). Tous les chemins sont dans la configuration, hors du dépôt (tools/factory/README.md).
@@ -25,10 +30,8 @@ $Py = $C.python
 $Factory = Join-Path $PSScriptRoot 'factory.py'
 $Clone = Split-Path (Split-Path $PSScriptRoot)
 $Arbre = $C.arbre ?? (Join-Path $Clone '.claude\worktrees\experience')
-$Nuit = Get-Date -Format 'yyyy-MM-dd'
-$DebutNuit = Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'
-$Fin = [datetime]::ParseExact("$Nuit $($C.fin ?? '07:00')", 'yyyy-MM-dd HH:mm', $null)
-if ($Fin -lt (Get-Date)) { $Fin = $Fin.AddDays(1) }
+# Sans expérience prête, ou après un banc sans score, la factory réessaie au bout de cette pause, tant que le créneau le permet.
+$Pause = [math]::Max(1, [int]($C.pause_min ?? 120))
 # Au-dessus de ce seuil, un démarrage est noté dans nuit.log avec la charge : elle ne bloque plus (#22).
 $ChargeMax = [int]($C.charge_max ?? 40)
 # Garde-fous de mémoire : ne pas démarrer sous memoire_libre_min_go libres, arrêter le banc sous memoire_libre_arret_go.
@@ -143,6 +146,7 @@ function Attendre([datetime]$Limite) {
     }
     if (-not $dit) { Note "attente : $raison"; $dit = $true }
     Start-Sleep -Seconds 300
+    BilanMatin  # un poste occupé tout le week-end n'empêche pas les bilans du matin
   }
   $false
 }
@@ -296,45 +300,148 @@ function AnalyseCoupee([string]$Sortie, [int]$Charge) {
   $null
 }
 
-# --- la nuit -------------------------------------------------------------------------------------------------------------
+# --- le créneau ---------------------------------------------------------------------------------------------------------
 
 function Publier {
   # Le suivi au format photo-factory, dans le dépôt privé de la config (« publication », #20) : un échec (réseau) ne coûte pas
-  # la nuit, le passage suivant republie tout.
+  # le créneau, le passage suivant republie tout.
   try { Factory publier @args | Out-Null } catch { Note "suivi non publié : $_" }
 }
+function Heure([string]$Iso) { [datetime]::ParseExact($Iso, 'yyyy-MM-ddTHH:mm:ss', $null) }
+function Jour([datetime]$D) { "$($D.ToString('dddd', [Globalization.CultureInfo]'fr-FR')) $($D.ToString('HH:mm'))" }
+function EcrireEtat {
+  # L'état du créneau (creneau.json, hors du dépôt) : une passe relancée après un redémarrage le reprend là où il en était.
+  $Etat | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 $EtatFichier
+}
+function CompteRendu([string]$Quand) {
+  # Le compte rendu du créneau, hors du dépôt : tout ce qui est passé au banc depuis son début (reprises comprises), ce qui attend.
+  $cr = @("# Factory TrampoVision, créneau du $(Jour $DebutCreneau) au $(Jour $Fin) ($Nuit)", '', "_$Quand, $(Get-Date -Format 'yyyy-MM-dd HH:mm')_", '', '## Passées au banc', '')
+  $cr += if ($Etat.passees) { $Etat.passees } else { '- aucune' }
+  $cr += @('', '## En attente', '')
+  $cr += if ($attente) { $attente | ForEach-Object { "- #$($_.issue) $($_.titre) : $($_.raison)" } } else { '- rien' }
+  $fichier = Join-Path $Donnees "nuit-$Nuit.md"
+  $cr | Set-Content -Encoding utf8 $fichier
+  if ($C.copie) { try { Copy-Item $fichier $C.copie } catch { Note "compte rendu non copié : $_" } }
+}
+function Bilan([string]$Quand) {
+  # Rapport dans les issues, compte rendu et suivi publié pour la période depuis le bilan précédent (une entrée « nuit » du
+  # journal par période : la page Factory compte chaque matin du week-end).
+  try { Factory rapport | Out-Null } catch { Note "rapport en retard : $_" }
+  CompteRendu $Quand
+  $depuis = @($Etat.passees).Count - $Etat.passees_bilan
+  Publier --nuit-debut $Etat.periode --bilan "créneau du $Nuit, $($Quand.ToLower()) : $depuis passée(s) au banc depuis le dernier bilan, $($attente.Count) en attente"
+  $Etat.periode = Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'
+  $Etat.passees_bilan = @($Etat.passees).Count
+}
+function BilanMatin {
+  # Les matins intermédiaires d'un créneau de plusieurs jours (week-end) : un bilan chacun, une seule fois, même après une reprise.
+  # Jamais pendant un banc (rapport et publication peuvent prendre quelques minutes, sans relevé de la mémoire) : après lui.
+  if ($Essai) { return }
+  $dus = @($Cr.bilans | Where-Object { (Heure $_) -le (Get-Date) -and $_ -notin $Etat.bilans })
+  if (-not $dus) { return }
+  try {
+    $Etat.bilans = @($Etat.bilans) + $dus
+    Note "bilan du matin ($(Jour (Heure $dus[-1])))"
+    Bilan "Bilan du $((Heure $dus[-1]).ToString('dddd', [Globalization.CultureInfo]'fr-FR')) matin"
+    EcrireEtat
+  } catch { Note "bilan du matin manqué : $_" }
+}
+function Patienter([string]$Raison) {
+  # Une pause dans le créneau avant un nouvel essai (bilans du matin compris). Faux si le créneau ne laisse plus le temps d'une
+  # expérience après la pause, ou si la factory est suspendue.
+  $reprise = (Get-Date).AddMinutes($Pause)
+  if ($reprise.AddMinutes((Duree)) -gt $Fin) { Note "$Raison ; plus le temps d'un autre banc avant la fin du créneau"; return $false }
+  if ($Raison -ne $script:DernierePause) { Note "$Raison ; nouvel essai toutes les $Pause min tant que le créneau le permet" }
+  $script:DernierePause = $Raison
+  while ((Get-Date) -lt $reprise) {
+    Start-Sleep -Seconds ([math]::Ceiling([math]::Min(300, [math]::Max(1, ($reprise - (Get-Date)).TotalSeconds))))
+    BilanMatin
+    if (Test-Path (Join-Path $Donnees 'arret')) { return $false }
+  }
+  $true
+}
 
-if (Test-Path (Join-Path $Donnees 'arret')) {
-  Note 'factory suspendue (fichier arret)'
-  if (-not $Essai) { Publier --bilan 'factory suspendue' }
+# Les outils de la factory suivent main : nuit.ps1 changé sert la passe suivante, factory.py et banc.py tout de suite.
+if (-not $Essai) { git -C $Clone pull --quiet --ff-only *>> $Journal }
+$sortieCr = @(Factory creneau)
+$sortieCr | Select-Object -SkipLast 1 | ForEach-Object { Note "$_" }  # un avertissement sur la config
+$Cr = $sortieCr[-1] | ConvertFrom-Json -DateKind String
+$DebutCreneau = Heure $Cr.debut
+$Fin = Heure $Cr.fin
+$Nuit = $DebutCreneau.ToString('yyyy-MM-dd')
+$EtatFichier = Join-Path $Donnees 'creneau.json'
+$Etat = if (Test-Path $EtatFichier) { Get-Content $EtatFichier -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -DateKind String } else { @{} }
+$Reprise = $Etat.debut -eq $Cr.debut
+if ($Etat.debut -and -not $Reprise -and -not $Etat.fini -and -not $Essai) {
+  # Un créneau précédent que sa passe n'a pas fini (arrêtée après le dernier déclencheur du créneau) : le clore avant tout, sans
+  # quoi son compte rendu et son entrée de journal seraient perdus.
+  $ici = $DebutCreneau, $Fin, $Nuit
+  $DebutCreneau = Heure $Etat.debut
+  $Fin = if ($Etat.fin) { Heure $Etat.fin } else { $DebutCreneau }
+  $Nuit = $DebutCreneau.ToString('yyyy-MM-dd')
+  $attente = @()
+  $Etat.passees = @($Etat.passees | Where-Object { $_ })
+  Note "créneau du $Nuit : clos à la passe suivante (passe arrêtée avant sa fin)"
+  Bilan 'Fin du créneau (close à la passe suivante)'
+  $Etat.fini = $true
+  EcrireEtat
+  $DebutCreneau, $Fin, $Nuit = $ici
+}
+if (-not $Cr.en_cours) {
+  Note "hors créneau : le prochain va du $(Jour $DebutCreneau) au $(Jour $Fin) ($Nuit)"
+  if (-not $Essai) { return }
+} elseif ($Reprise -and $Etat.fini -and -not $Essai) {
+  return  # créneau déjà fini : la tâche est relancée chaque heure du créneau, sans rien noter
+}
+$Suspendu = Test-Path (Join-Path $Donnees 'arret')
+if ($Suspendu -and -not $Essai) {
+  if (-not ($Reprise -and $Etat.suspendu)) {  # une seule note par créneau : la tâche repasse chaque heure
+    Note 'factory suspendue (fichier arret)'
+    Publier --bilan 'factory suspendue'
+    if (-not $Reprise) { $Etat = @{ debut = $Cr.debut; fin = $Cr.fin; periode = (Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'); passees = @(); passees_bilan = 0; bilans = @() } }
+    $Etat.suspendu = $true
+    EcrireEtat
+  }
   return
 }
-# Les outils de la factory suivent main : nuit.ps1 changé sert la nuit suivante, factory.py et banc.py tout de suite.
-if (-not $Essai) { git -C $Clone pull --quiet --ff-only *>> $Journal }
-Note "nuit du $Nuit : début (fin du créneau $($Fin.ToString('HH:mm')), essai : $([bool]$Essai))"
-Gourmands "début de nuit, processeur à $(Charge) %"
+if (-not $Reprise -and -not $Essai) {
+  $Etat = @{ debut = $Cr.debut; fin = $Cr.fin; periode = (Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz'); passees = @(); passees_bilan = 0; bilans = @() }
+}
+$Etat.suspendu = $false
+foreach ($k in 'passees', 'bilans') { $Etat[$k] = @($Etat[$k] | Where-Object { $_ }) }
+Note "créneau du $(Jour $DebutCreneau) au $(Jour $Fin) ($Nuit) : $(if ($Essai) { 'essai' } elseif ($Reprise) { 'reprise' } else { 'début' })"
+Gourmands "début de passe, processeur à $(Charge) %"
 if ($Essai) {
+  if ($Suspendu) { Note 'factory suspendue (fichier arret)' }
+  if ($Cr.bilans) { Note "bilans du matin : $(($Cr.bilans | ForEach-Object { Jour (Heure $_) }) -join ', ')" }
   Note "file : $(Factory file)"
   Note "poste : $((Occupe) ?? 'libre') ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go, libre $([math]::Round((MemoireLibreGo), 1)) Go ; processeur à $(Charge) % ; priorité $Priorite"
   try { Note "suivi : $(Factory publier --sans-pousser)" } catch { Note "suivi : $_" }
   return
 }
+EcrireEtat
 try { Factory rapport | Out-Null } catch { Note "rapport en retard : $_" }
-$passees = @()
 $attente = @()
+$DernierePause = $null
 while ($true) {
-  try { $suivante = (Factory file) | ConvertFrom-Json } catch { Note "file illisible : $_"; break }
+  BilanMatin
+  if (Test-Path (Join-Path $Donnees 'arret')) { Note 'factory suspendue en cours de créneau (fichier arret)'; break }
+  if ((Get-Date) -ge $Fin) { break }
+  git -C $Clone pull --quiet --ff-only *>> $Journal  # factory.py et banc.py à jour, même au milieu d'un long week-end
+  try { $suivante = (Factory file) | ConvertFrom-Json } catch { if (Patienter "file illisible : $_") { continue } else { break } }
   $attente = @($suivante.attente)
-  if (-not $suivante.issue) { Note 'plus d''expérience prête'; break }
+  if (-not $suivante.issue) { if (Patienter 'plus d''expérience prête') { continue } else { break } }
+  $DernierePause = $null
   $duree = Duree
-  if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $($Fin.ToString('HH:mm'))"; break }
+  if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $(Jour $Fin)"; break }
   if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; break }
   $charge = Charge
   if ($charge -gt $ChargeMax) {
     Note "#$($suivante.issue) démarre malgré le processeur à $charge % (au-dessus de $ChargeMax %) : priorité $Priorite, les autres calculs gardent la main"
     Gourmands "processeur à $charge % au démarrage de #$($suivante.issue)"
   }
-  $nom = "$Nuit`_$($suivante.issue)-$($suivante.commit.Substring(0, 7))"
+  # L'heure dans le nom : une expérience peut repasser dans le même créneau (week-end), chaque banc a son dossier.
+  $nom = "$(Get-Date -Format 'yyyy-MM-dd_HHmm')`_$($suivante.issue)-$($suivante.commit.Substring(0, 7))"
   $sortie = Join-Path $Donnees $nom
   Note "#$($suivante.issue) ($($suivante.titre)) : commit $($suivante.commit.Substring(0, 7)), moteur $($suivante.moteur), relecture $($suivante.relecture)"
   $debut = Get-Date
@@ -345,9 +452,8 @@ while ($true) {
   try {
     $arbre = PreparerArbre $suivante.commit
   } catch {
-    # Réseau, npm : rien n'est jugé, l'expérience repasse la nuit suivante.
-    Note "#$($suivante.issue) : arbre non préparé ($_), reprise la nuit suivante"
-    break
+    # Réseau, npm : rien n'est jugé, l'expérience repasse après la pause.
+    if (Patienter "#$($suivante.issue) : arbre non préparé ($_)") { continue } else { break }
   }
   $champ = Join-Path $Donnees 'champion.json'
   if (Test-Path $champ) {
@@ -375,7 +481,9 @@ while ($true) {
   if ($null -ne $memoire) { $finArgs += @('--memoire-go', $memoire) }
   if ($horsExp) { $finArgs += @('--hors-experience', $horsExp) }
   if ($poste) { $finArgs += '--poste' }
-  try { $decision = Factory fin @finArgs } catch { Note "#$($suivante.issue) : décision impossible ($_)"; break }
+  try { $decision = Factory fin @finArgs } catch {
+    if (Patienter "#$($suivante.issue) : décision impossible ($_)") { continue } else { break }
+  }
   Note "#$($suivante.issue) finie en $minutes min, mémoire du banc $memoire Go : $decision"
   if (-not $poste -and (Test-Path (Join-Path $sortie 'score.json'))) {  # un banc gêné par le poste ne fixe pas la durée prévue
     ConvertTo-Json -InputObject @(@(Durees) + $minutes | Select-Object -Last 20) | Set-Content (Join-Path $Donnees 'durees.json')
@@ -386,21 +494,21 @@ while ($true) {
   }
   # Le résumé de factory.py fin : contre le dernier retenu (le verdict) et contre la prod (le progrès réel).
   $resume = try { ([string]($decision | Select-Object -Last 1) | ConvertFrom-Json).resume } catch { $null }
-  $passees += "- #$($suivante.issue) $($suivante.titre) : $($resume ?? $decision)"
+  $Etat.passees = @($Etat.passees) + "- $(Jour $debut) : #$($suivante.issue) $($suivante.titre) : $($resume ?? $decision)"
+  EcrireEtat
   Publier --bilan "#$($suivante.issue) passée au banc"
-  # Un banc sans score (poste, créneau, code), ou gêné par le poste : la suite attend la nuit suivante (sans quoi la même
-  # expérience, non rangée, repasserait tout de suite).
-  if ($poste -or -not (Test-Path (Join-Path $sortie 'score.json'))) { break }
+  # Un banc sans score (poste, créneau, code), ou gêné par le poste : la suite attend une pause (sans quoi la même expérience,
+  # non rangée, repasserait tout de suite). Au deuxième banc sans score sur le même commit, factory.py la range en échec.
+  if ($poste -or -not (Test-Path (Join-Path $sortie 'score.json'))) {
+    if (Patienter "#$($suivante.issue) : banc sans verdict") { continue } else { break }
+  }
 }
-try { Factory rapport | Out-Null } catch { Note "rapport en retard (repris la nuit suivante) : $_" }
 
-# Le compte rendu de la nuit, hors du dépôt : ce qui est passé au banc, ce qui attend.
-$cr = @("# Factory TrampoVision, nuit du $Nuit", '', '## Passées au banc', '')
-$cr += if ($passees) { $passees } else { '- aucune' }
-$cr += @('', '## En attente', '')
-$cr += if ($attente) { $attente | ForEach-Object { "- #$($_.issue) $($_.titre) : $($_.raison)" } } else { '- rien' }
-$fichier = Join-Path $Donnees "nuit-$Nuit.md"
-$cr | Set-Content -Encoding utf8 $fichier
-if ($C.copie) { Copy-Item $fichier $C.copie }
-Publier --nuit-debut $DebutNuit --bilan "nuit du $Nuit : $($passees.Count) passée(s) au banc, $($attente.Count) en attente"
-Note "nuit du $Nuit : fin"
+# La fin du créneau : rapport dans les issues, compte rendu et suivi. Une suspension (fichier arret) n'est pas une fin : le
+# créneau reprendra si le fichier est retiré avant sa fin.
+$suspendu = Test-Path (Join-Path $Donnees 'arret')
+Bilan $(if ($suspendu) { 'Suspendu' } else { 'Fin du créneau' })
+$Etat.fini = -not $suspendu
+$Etat.suspendu = $suspendu
+EcrireEtat
+Note "créneau du $Nuit : $(if ($suspendu) { 'suspendu' } else { 'fin' }) ($(@($Etat.passees).Count) passée(s) au banc)"

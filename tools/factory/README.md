@@ -1,7 +1,8 @@
-# Factory : une boucle d'expériences nocturne sur le banc
+# Factory : une boucle d'expériences sur le banc, hors des heures de travail
 
-Chaque nuit, de 1 h à 7 h, le serveur passe au banc d'essai (`tools/reference/banc.py`, voir `tools/reference/README.md`)
-les expériences en file, une à la fois, et écrit le matin une ligne de score dans l'issue de chacune. Des sessions Claude
+À chaque créneau (en semaine de 18 h à 8 h le lendemain, et du vendredi 18 h au lundi 8 h en continu ; décision du 11/12,
+#24), le serveur passe au banc d'essai (`tools/reference/banc.py`, voir `tools/reference/README.md`) les expériences en
+file, une à la fois, et écrit une ligne de score dans l'issue de chacune. Des sessions Claude
 préparent le code des expériences ; deux scripts sans IA (`nuit.ps1`, `factory.py`) tiennent le score. La factory ne
 fusionne rien.
 
@@ -25,12 +26,24 @@ relecture: oui
 
 Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais sur les vidéos jugées.
 
-## Une nuit (`nuit.ps1`)
+## Un créneau (`nuit.ps1`)
 
-1. Met à jour les outils de la factory (`git pull` du clone réservé, sur `main`).
+Les créneaux sont dans la configuration (`creneaux`) :
+
+| créneau       | début | fin              | bilans                             |
+| ------------- | ----- | ---------------- | ---------------------------------- |
+| lundi à jeudi | 18 h  | 8 h le lendemain | compte rendu à la fin              |
+| vendredi      | 18 h  | lundi 8 h        | samedi et dimanche à 8 h, puis fin |
+
+La tâche planifiée part au début de chaque créneau, puis repasse chaque heure jusqu'à sa fin (week-end compris) et à
+l'ouverture de session. Une seule passe tourne à la fois (`IgnoreNew`). Une passe hors créneau ou dans un créneau déjà fini
+s'arrête aussitôt ; une passe dans un créneau en cours qu'aucune n'a fini (redémarrage du poste, erreur) le **reprend** :
+l'état du créneau (`creneau.json` des données) garde ce qui est passé au banc et les bilans déjà faits.
+
+1. Met à jour les outils de la factory (`git pull` du clone réservé, sur `main`), puis avant chaque expérience.
 2. Prend la première expérience prête (par numéro d'issue) qui n'est pas déjà passée au banc sur le même commit.
-3. La lance seulement si elle peut finir avant 7 h (durée prévue : médiane des cinq derniers bancs réussis, 150 min au
-   moins).
+3. La lance seulement si elle peut finir avant la fin du créneau (durée prévue : médiane des cinq derniers bancs réussis,
+   150 min au moins).
 4. Attend qu'aucun calcul lourd connu ne tourne (`reference.py`, `banc.py`, `base-eval`, `sports2d`, photo-cull…) et qu'il
    reste au moins 4 Go de mémoire libre, deux fois à 2 min d'écart. **La charge du processeur ne bloque plus** (décision du
    11/12, #22) : la factory tourne en même temps que la factory photo (dans WSL), en **priorité basse** (`BelowNormal`, posée
@@ -44,8 +57,8 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
    banc **de `main`** sur l'appli **de l'expérience** (`banc.py --racine`) : une expérience ne peut pas changer son juge.
 6. Mesure la mémoire du banc lui-même (somme de son arbre de processus : python, node, navigateur ; relevé chaque minute), pas
    celle du poste où tourne la factory photo : le budget mémoire se fixera sur ces mesures. Deux causes tiennent au **poste**,
-   pas à l'expérience : la nuit s'arrête et l'expérience repasse la nuit suivante sans compter comme essai
-   (`factory.py fin --poste`), trois nuits au plus sur le même commit ; au-delà, elle est traitée comme les autres (verdict, ou
+   pas à l'expérience : l'expérience repasse après la pause (`pause_min`) sans compter comme essai
+   (`factory.py fin --poste`), trois passages au plus sur le même commit ; au-delà, elle est traitée comme les autres (verdict, ou
    essai compté puis échec rapporté) :
    - la mémoire libre du poste tombe sous 1,5 Go alors que le banc lui-même reste sous `memoire_banc_max_go` (8 Go) : le banc
      est arrêté plutôt que de faire tomber la factory photo (au-dessus du budget, c'est l'expérience : essai compté) ;
@@ -53,15 +66,20 @@ Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais
      vidéos non analysées que le dernier retenu, sur le même jeu (son délai de 30 min par vidéo a pu tomber) : pas de verdict.
 7. `factory.py fin` décide : **retenue** si le score gagne au moins 2 points sur le dernier retenu et qu'aucune composante ne
    recule de plus de 0,05. Une expérience retenue devient le dernier retenu, contre lequel les suivantes sont jugées.
-8. Recommence tant qu'une autre expérience tient avant 7 h (une passe humanart prend environ 2 h : deux par nuit au plus).
+8. Recommence tant qu'une autre expérience tient avant la fin du créneau (une passe humanart prend environ 2 h : six par nuit
+   de semaine, une trentaine par week-end au plus). Sans expérience prête, ou après un banc sans verdict (poste, code), la
+   factory réessaie après une pause (`pause_min`, 120 min) tant que le créneau laisse le temps d'un banc : une expérience
+   préparée le samedi passe le samedi.
 9. `factory.py rapport` écrit dans chaque issue la ligne de score (score, écart, composantes, verdict, durée, mémoire ; jamais
    d'id de vidéo ni de chemin : le fork est public) et la passe en `statut:à-valider`. Deux écarts y figurent : contre le
    **dernier retenu**, qui décide (règle des 2 points, pour ne pas reculer), et contre la **version en prod** (`prod` de la
    configuration), qui donne le progrès réel sans jamais décider. Un commentaire qui échoue (réseau) est
-   repris la nuit suivante.
-10. Écrit le compte rendu de la nuit, `nuit-<date>.md` (passées au banc avec leurs deux écarts, en attente et pourquoi), hors du
-    dépôt.
-11. Publie le suivi (après chaque expérience et en fin de nuit, voir plus bas).
+   repris au passage suivant.
+10. Écrit le compte rendu du créneau, `nuit-<date du début>.md` (passées au banc depuis le début du créneau avec leurs deux
+    écarts, en attente et pourquoi), hors du dépôt : à la fin du créneau, et chaque matin du week-end à 8 h (bilan
+    intermédiaire, à 8 h, ou à la fin du banc en cours : rapport et publication ne se font jamais pendant un banc).
+11. Publie le suivi (après chaque expérience, à chaque bilan du matin et à la fin du créneau, voir plus bas) : une entrée
+    `run: nuit` du journal par période, depuis le bilan précédent.
 
 ## Le suivi (`factory.py publier`, #20)
 
@@ -83,8 +101,9 @@ marqué « dernier retenu » dans `what`. Seuls des scores, des titres d'issues,
 image, ni nom, ni chemin (un chemin dans un message d'erreur est remplacé par `<chemin>`). En essai (`nuit.ps1 -Essai`), la
 publication montre ce qui changerait sans rien pousser. git ne demande jamais d'identifiants (il échoue, et la nuit continue) et n'attend jamais plus de 5 min.
 
-Un banc sans score (poste occupé ou mal monté, banc arrêté à 7 h 30, code en échec) repasse la nuit suivante ; à la deuxième
-fois sur le même commit, il est rapporté comme échec et n'est plus relancé. Un nouveau commit sur la branche (ou retirer
+Un banc sans score (poste occupé ou mal monté, banc arrêté 30 min après la fin du créneau, code en échec) repasse après la
+pause, dans le même créneau s'il en reste le temps ; à la deuxième fois sur le même commit, il est rapporté comme échec et
+n'est plus relancé. Un nouveau commit sur la branche (ou retirer
 `statut:à-valider`) remet l'expérience en file. Sans le score du dernier retenu, rien ne se lance.
 
 ## Installer (serveur)
@@ -100,7 +119,8 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
   "python": "<python du venv de tools/reference/requirements.txt>",
   "champion_initial": "<score.json du dernier passage retenu avant la factory>",
   "prod": "<score.json de la version en prod sur le même jeu, facultatif>",
-  "fin": "07:00",
+  "creneaux": { "debut": "18:00", "fin": "08:00", "week_end_continu": true },
+  "pause_min": 120,
   "duree_min": 150,
   "charge_max": 40,
   "memoire_libre_min_go": 4,
@@ -110,6 +130,10 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
   "publication": "ParisTrampo12/trampovision-factory"
 }
 ```
+
+`creneaux` : début et fin de chaque créneau (heure locale du poste ; la fin est le lendemain), et `week_end_continu` : le
+créneau du vendredi court jusqu'au lundi. Valeurs par défaut : celles de l'exemple. L'ancienne clé `fin` n'est plus lue (un
+avertissement le note dans `nuit.log`). Après un changement de `creneaux`, relancer `installer.ps1` pour les déclencheurs.
 
 `prod` : le point de départ de la factory (décision du 10/12, #13) : la version en prod, moteur par défaut de l'appli
 (`mediapipe`, sans relecture), mesurée sur le jeu de la factory. Sur le jeu `banc-2026-12-10-sauteurs` : **29,2/100**. Sur un
@@ -125,13 +149,14 @@ rien n'est publié) et `publication_clone` (son clone, par défaut `publication`
 git clone https://github.com/ParisTrampo12/TrampoVision.git <clone réservé à la factory>
 cd <clone réservé à la factory>
 pwsh tools/factory/nuit.ps1 -Config <config.json> -Essai          # montre la file et l'état du poste, ne lance rien
-pwsh tools/factory/installer.ps1 -Config <config.json>           # tâche TrampoVision-factory, chaque jour à 1 h
+pwsh tools/factory/installer.ps1 -Config <config.json>           # tâche TrampoVision-factory, aux créneaux de la config
 pwsh tools/factory/installer.ps1 -Remove                         # la retirer
 ```
 
 Le clone est réservé à la factory : les sessions de travail n'y touchent pas (il suit `main` tout seul). `gh` doit y être
 connecté avec un compte qui peut commenter et étiqueter les issues du dépôt. Pour suspendre la factory sans la désinstaller,
-créer un fichier `arret` dans le dossier des données ; le supprimer pour reprendre. Journal : `nuit.log` du même dossier.
+créer un fichier `arret` dans le dossier des données (pris en compte entre deux bancs, même au milieu d'un créneau) ; le
+supprimer pour reprendre (la passe suivante, dans l'heure, reprend le créneau en cours). Journal : `nuit.log` du même dossier.
 
 **Changer de jeu** (un jeu corrigé est un nouveau jeu daté, règle du banc) : mettre le nouveau jeu dans `jeu`, rejuger sur lui
 les analyses du dernier retenu (`make banc JEU=<nouveau jeu> OUT=<copie des analyses>`), mettre ce `score.json` dans
@@ -139,7 +164,7 @@ les analyses du dernier retenu (`make banc JEU=<nouveau jeu> OUT=<copie des anal
 mediapipe>`, dans `prod`). Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
 retenue (« pas comparable ») : deux juges différents, l'écart ne dirait rien du code.
 
-Fichiers d'état (dans `donnees`) : `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
+Fichiers d'état (dans `donnees`) : `creneau.json` (le créneau en cours : passées au banc, bilans faits, fini), `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
 `essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees.json` (durées des
 bancs réussis), `journal.jsonl` (bancs et nuits, publié en `clock/log.jsonl`), `publication/` (le clone du dépôt de suivi).
 

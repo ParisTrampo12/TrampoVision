@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from argparse import Namespace
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -157,6 +158,62 @@ class LigneScore(unittest.TestCase):
         self.assertNotRegex(texte, r"\b[va]\d{3}\b")
 
 
+class Creneaux(unittest.TestCase):
+    """Décision du 11/12 (#24) : en semaine 18 h-8 h le lendemain, du vendredi 18 h au lundi 8 h en continu."""
+
+    def situer(self, texte: str, reglage=None) -> dict:
+        return factory.creneau(datetime.fromisoformat(texte), reglage)
+
+    def test_soir_de_semaine(self):
+        c = self.situer("2026-12-15T22:00")  # mardi
+        self.assertTrue(c["en_cours"])
+        self.assertEqual((c["debut"], c["fin"]), (datetime(2026, 12, 15, 18), datetime(2026, 12, 16, 8)))
+        self.assertEqual(c["bilans"], [])
+
+    def test_matin_avant_la_fin(self):
+        c = self.situer("2026-12-16T07:59")  # mercredi matin : le créneau de mardi
+        self.assertEqual((c["en_cours"], c["debut"]), (True, datetime(2026, 12, 15, 18)))
+
+    def test_journee_hors_creneau(self):
+        c = self.situer("2026-12-16T08:00")  # mercredi 8 h : fini, le prochain est mercredi 18 h
+        self.assertFalse(c["en_cours"])
+        self.assertEqual(c["debut"], datetime(2026, 12, 16, 18))
+
+    def test_week_end_continu(self):
+        for moment in ("2026-12-11T18:00", "2026-12-12T13:00", "2026-12-13T08:30", "2026-12-14T07:59"):
+            c = self.situer(moment)
+            self.assertTrue(c["en_cours"], moment)
+            self.assertEqual((c["debut"], c["fin"]), (datetime(2026, 12, 11, 18), datetime(2026, 12, 14, 8)), moment)
+            self.assertEqual(c["bilans"], [datetime(2026, 12, 12, 8), datetime(2026, 12, 13, 8)])
+
+    def test_lundi(self):
+        self.assertFalse(self.situer("2026-12-14T08:00")["en_cours"])
+        c = self.situer("2026-12-14T18:30")
+        self.assertEqual((c["debut"], c["fin"]), (datetime(2026, 12, 14, 18), datetime(2026, 12, 15, 8)))
+
+    def test_vendredi_journee_attend_le_soir(self):
+        c = self.situer("2026-12-11T09:00")
+        self.assertEqual((c["en_cours"], c["debut"], c["fin"]), (False, datetime(2026, 12, 11, 18), datetime(2026, 12, 14, 8)))
+
+    def test_sans_week_end_continu(self):
+        reglage = {"week_end_continu": False}
+        self.assertFalse(self.situer("2026-12-12T13:00", reglage)["en_cours"])
+        self.assertEqual(self.situer("2026-12-12T13:00", reglage)["debut"], datetime(2026, 12, 14, 18))
+        self.assertEqual(self.situer("2026-12-11T20:00", reglage)["fin"], datetime(2026, 12, 12, 8))
+
+    def test_changement_d_heure(self):
+        # Nuit du passage à l'heure d'été (dimanche 29/03/2026, puis lundi) : heures locales, pas de décalage.
+        c = self.situer("2026-03-30T23:00")
+        self.assertEqual(c["fin"], datetime(2026, 3, 31, 8))
+
+    def test_reglage_de_la_config(self):
+        self.assertEqual(factory.reglage_creneaux({"creneaux": {"debut": "19:30"}})["fin"], "08:00")
+        with self.assertRaises(ValueError):
+            factory.reglage_creneaux({"creneaux": {"debut": "07:00", "fin": "08:00"}})
+        with self.assertRaises(ValueError):
+            factory.reglage_creneaux({"creneaux": {"debut": "18h"}})
+
+
 def effacer(dossier: Path) -> None:
     # Les objets git sont en lecture seule sous Windows.
     shutil.rmtree(dossier, onerror=lambda f, p, _: (os.chmod(p, stat.S_IWRITE), f(p)))
@@ -241,7 +298,7 @@ class Etat(unittest.TestCase):
         sortie.rename(sortie.with_name("banc-14-ccc-1"))
         sortie = self.fin(0, 14, "ccc", ecrire=False)
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-        self.assertIn("deux nuits", r["echec"])
+        self.assertIn("deux bancs", r["echec"])
         faits = json.loads((self.config["donnees"] / "faits.json").read_text(encoding="utf-8"))
         self.assertIn("14@ccc", faits)
 
