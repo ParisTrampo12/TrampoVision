@@ -300,7 +300,7 @@ export function ModerationPage() {
   return (
     <main className="mod">
       <header className="mod__head">
-        <a href="/">← Home</a>
+        <a href="./">← Home</a>
         <h1 className="mod__title">Moderation</h1>
         <Button size="sm" onClick={() => signOut()}>
           Sign out

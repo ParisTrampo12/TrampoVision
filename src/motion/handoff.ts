@@ -14,8 +14,9 @@ import type { MotionConfig } from './config';
  * And the page's settings, with which the app analyzes the clip the way the page showed it (`PageSettings`).
  */
 
-/** Where the motion page sends the person: the app, told that a video is waiting for it. */
-export const APP_WITH_RESULT = '/?from=motion';
+/** Where the motion page sends the person: the app, told that a video is waiting for it. Relative: the app may be served under a
+ * sub-path (vite --base), next to this page. */
+export const APP_WITH_RESULT = './?from=motion';
 
 const DB_NAME = 'trampovision-motion-handoff';
 const STORE = 'result';

@@ -272,7 +272,7 @@ describe('the first screen', () => {
 
   it('links the motion detector only with the advanced tools', () => {
     const html = landing(true);
-    expect(html).toContain('href="/motion.html"');
+    expect(html).toContain('href="./motion.html"');
     expect(html).toContain('Motion detector');
     expect(landing(false)).not.toContain('/motion.html');
   });
@@ -304,7 +304,7 @@ describe('the first screen', () => {
             onSecondLook: () => {},
           }),
         );
-      expect(render(true)).toContain('href="/moderation.html"');
+      expect(render(true)).toContain('href="./moderation.html"');
       expect(render(true)).toContain('Moderate shared clips');
       expect(render(false)).not.toContain('/moderation.html');
     } finally {
