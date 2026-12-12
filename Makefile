@@ -175,6 +175,11 @@ notation-clips: node_modules ## Short clips per jump for the PT12 jump rating pa
 	$(call require,VIDEO,make notation-clips FILE=eval/x.dataset.json VIDEO=clip.mp4 [OUT=dir] [DRY_RUN=1])
 	npx vite-node scripts/notation-clips.ts $(FILE) --video $(VIDEO) $(if $(OUT),--out $(OUT)) $(if $(DRY_RUN),--dry-run)
 
+notation-pistes: node_modules ## Pistes for rating-page jumps cut without a proposition (website#199): JUMPS= RESULTS= [OUT=eval/notation-pistes]
+	$(call require,JUMPS,make notation-pistes JUMPS=jumps.json RESULTS=<folder>[,<folder>] [OUT=dir])
+	$(call require,RESULTS,make notation-pistes JUMPS=jumps.json RESULTS=<folder>[,<folder>] [OUT=dir])
+	npx vite-node scripts/notation-pistes.ts --jumps "$(JUMPS)" --results "$(RESULTS)" $(if $(OUT),--out "$(OUT)")
+
 notation-plan: node_modules ## Replace the rating page's clips without losing a rating (website#181): ONLINE= CLIPS= RESULTS= [REFERENCE=] [WRITE=1]
 	$(call require,ONLINE,make notation-plan ONLINE=online.json CLIPS=<folder of make notation-clips> RESULTS=<folder>[,<folder>] [REFERENCE=<folder>] [WRITE=1])
 	$(call require,CLIPS,make notation-plan ONLINE=online.json CLIPS=<folder> RESULTS=<folder> [REFERENCE=<folder>] [WRITE=1])

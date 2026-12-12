@@ -15,13 +15,10 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { computeAnalysis } from '../src/analysis/computeAnalysis';
-import { SERIES_SCHEMA, parsePoseSeries } from '../src/analysis/timeSeries';
-import { buildJumpRecord } from '../src/dataset/record';
-import type { JumpRecord } from '../src/dataset/types';
+import { SERIES_SCHEMA } from '../src/analysis/timeSeries';
+import { seriesRecords } from '../src/dataset/seriesRecords';
+import { propositionOf } from '../src/eval/notationPistes';
 import { parseLabelled } from '../src/eval/replay';
-import { analyzeTwist } from '../src/pose3d/twist';
-import { analyzeSkills } from '../src/skills/analyzeSkills';
 
 const MARGIN_S = 0.4;
 const HALF_S = 1;
@@ -51,35 +48,11 @@ function isSeries(text: string): boolean {
   }
 }
 
-/** The jumps of a pose series, analyzed again with the current code (its first athlete), as the app would save them. */
-function seriesRecords(text: string, file: string): JumpRecord[] {
-  const { track, calibration, settings, source } = parsePoseSeries(text);
-  const result = computeAnalysis(track, {
-    athleteHeightM: settings.athleteHeightM,
-    scaleSource: settings.scaleSource,
-    minVisibility: settings.minVisibility,
-    calibration: calibration ?? undefined,
-  });
-  const twist = analyzeTwist({
-    world: track.world,
-    time: result.time,
-    fps: result.meta.fps,
-    cycles: result.jumps.cycles,
-  });
-  const skills = analyzeSkills(result, { twist });
-  const ctx = {
-    videoId: source.videoId ?? basename(file).replace(/\.pose\.json$|\.json$/, ''),
-    fileName: source.fileName,
-    result,
-    skills,
-    twist,
-  };
-  return skills.jumps.map((_, k) => buildJumpRecord(ctx, k, k + 1));
-}
-
 const records = files.flatMap((f) => {
   const text = readFileSync(f, 'utf8');
-  return isSeries(text) ? seriesRecords(text, f) : parseLabelled(text).map((j) => j.record);
+  return isSeries(text)
+    ? seriesRecords(text, basename(f).replace(/\.pose\.json$|\.json$/, '')).records
+    : parseLabelled(text).map((j) => j.record);
 });
 const videoIds = [...new Set(records.map((r) => r.videoId))];
 // One video file for a dataset of one video is that video; with several, the jumps of the video whose file name matches.
@@ -128,19 +101,12 @@ for (const r of mine) {
   console.log(`${file}: ${start.toFixed(2)}–${end.toFixed(2)} s`);
   if (dryRun) continue;
   execFileSync('ffmpeg', ffmpeg, { stdio: 'inherit' });
-  const p = r.prediction;
-  const m = p.movement;
   const entry = {
     videoId: r.videoId,
     apexS: t.apexS,
     jumpId: r.jumpId,
     file,
-    proposition: {
-      ...(p.elementId ? { elementId: p.elementId } : {}),
-      ...(m
-        ? { somersaults: m.somersaults, direction: m.direction, halfTwists: m.twists * 2, position: m.position }
-        : {}),
-    },
+    proposition: propositionOf(r.prediction),
   };
   list.clips = [...list.clips.filter((c) => c.file !== file), entry];
 }
