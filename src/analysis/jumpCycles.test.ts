@@ -182,7 +182,7 @@ describe('detectJumps', () => {
       near(cycles[1].landingTimeS, read[1].landingTimeS!, 0.03);
     });
 
-    it('leaves the flight as it was when the new end would run into the jump next to it, or the flight would be too long', () => {
+    it('leaves the flight as it was when the new end would run into the jump next to it, or the flight would be too long, or the neighbour lacks its end, or the fit is not plausible', () => {
       const a = lost('takeoff');
       a.cycles[0] = { ...a.cycles[0], landingTimeS: a.read[1].takeoffTimeS! - 0.05 };
       completeHalfFlights(a.cycles, a.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
@@ -190,6 +190,14 @@ describe('detectJumps', () => {
       const b = lost('takeoff');
       completeHalfFlights(b.cycles, b.input, 0.5);
       expect(b.cycles[1].complete).toBe(false);
+      const c = lost('takeoff');
+      c.cycles[0] = { ...c.cycles[0], landingTimeS: null };
+      completeHalfFlights(c.cycles, c.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(c.cycles[1].complete).toBe(false);
+      const d = lost('takeoff');
+      d.cycles[1] = { ...d.cycles[1], impliedGravityMps2: 2 };
+      completeHalfFlights(d.cycles, d.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(d.cycles[1].complete).toBe(false);
     });
 
     it('does not complete a flight cut off by the start or the end of the clip', () => {

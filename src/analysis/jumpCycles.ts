@@ -66,9 +66,10 @@ const MIN_CONTACT_S = 0.1;
 
 /**
  * Gives the missing end of the flights seen from the apex to one end only (`JumpOptions.completeHalfFlights`), in place: the
- * missing end is as far from the apex as the end that was seen. Only with a fitted apex (a parabola through the flight: the apex
- * time is then known between frames), a flight no longer than `maxFlightS`, the new end inside the clip's data and clear of the
- * jumps next to it. The rotation is measured when the orientation is known at the new end. The time on the bed between two
+ * missing end is as far from the apex as the end that was seen. Only with a fitted apex of plausible gravity (a parabola through the
+ * flight: the apex time is then known between frames), a flight no longer than `maxFlightS`, and the new end `MIN_CONTACT_S` at
+ * least after the clip's first data or the landing of the jump before (before the clip's last data or the takeoff of the jump
+ * after); a jump next to it that lacks that end leaves the flight as it was. The rotation is measured when the orientation is known at the new end. The time on the bed between two
  * flights stays as it was read; only the side that was not seen is drawn by the physics.
  */
 export function completeHalfFlights(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
@@ -78,19 +79,24 @@ export function completeHalfFlights(cycles: JumpCycle[], input: JumpInput, maxFl
   while (lastIndex > 0 && !Number.isFinite(height[lastIndex])) lastIndex--;
   const last = time[lastIndex];
   cycles.forEach((c, k) => {
-    if (c.complete || c.impliedGravityMps2 === null || (c.takeoffTimeS === null) === (c.landingTimeS === null)) return;
+    if (c.complete || (c.takeoffTimeS === null) === (c.landingTimeS === null)) return;
+    // The apex time of a fit whose gravity is not plausible (detectJumps falls back to g then) is not trusted either.
+    const g = c.impliedGravityMps2;
+    if (g === null || !(g > 0.4 * GRAVITY && g < 2.5 * GRAVITY)) return;
     const half = c.takeoffTimeS === null ? c.landingTimeS! - c.apexTimeS : c.apexTimeS - c.takeoffTimeS!;
     if (!(half > 0) || 2 * half > maxFlightS) return;
-    const prevLanding = k > 0 ? (cycles[k - 1].landingTimeS ?? cycles[k - 1].apexTimeS) : first;
-    const nextTakeoff = k < cycles.length - 1 ? (cycles[k + 1].takeoffTimeS ?? cycles[k + 1].apexTimeS) : last;
+    // The bed contact before (or after) the new end: the jump next to it, which must have that end, or the clip's edge, which must
+    // leave room for a contact (a flight cut off by the clip is not completed).
     let takeoffTimeS = c.takeoffTimeS;
     let landingTimeS = c.landingTimeS;
     if (takeoffTimeS === null) {
+      const prevLanding = k > 0 ? cycles[k - 1].landingTimeS : first;
       takeoffTimeS = c.apexTimeS - half;
-      if (takeoffTimeS < prevLanding + (k > 0 ? MIN_CONTACT_S : 0)) return;
+      if (prevLanding === null || takeoffTimeS < prevLanding + MIN_CONTACT_S) return;
     } else {
+      const nextTakeoff = k < cycles.length - 1 ? cycles[k + 1].takeoffTimeS : last;
       landingTimeS = c.apexTimeS + half;
-      if (landingTimeS > nextTakeoff - (k < cycles.length - 1 ? MIN_CONTACT_S : 0)) return;
+      if (nextTakeoff === null || landingTimeS > nextTakeoff - MIN_CONTACT_S) return;
     }
     const tT = takeoffTimeS;
     const tL = landingTimeS!;
