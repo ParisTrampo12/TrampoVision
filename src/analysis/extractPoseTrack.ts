@@ -261,6 +261,9 @@ async function rereadFlights(
   const first = jumpers.map((j) => toPoseTrack(choice, j).frames);
   const series = jumpers.map((j) => jumperSeries(j.seen, choice.original, choice.times));
   const spans = series.map((s) => flightWindows(choice.times, s.hips, s.boxHeights));
+  // The flights alone, without the bed contacts read around them (CONTACT_MARGIN_S): a gap the reread could not fill on a contact
+  // is bridged as before (factory issue #38).
+  const strict = series.map((s) => flightWindows(choice.times, s.hips, s.boxHeights, 0));
   const total = Math.max(1, Math.floor((duration * opts.sourceFps) / stride));
   const times: number[] = [];
   const frames: (Keypoint[] | null)[][] = jumpers.map(() => []);
@@ -296,7 +299,9 @@ async function rereadFlights(
   // Between the flights, the gaps the analysis bridged at the first reading's rate stay bridged at the reread's (stabilize.ts).
   const firstStep = firstStride / opts.sourceFps;
   const maxSpanS = (Math.max(1, Math.round(DEFAULT_STABILIZE_OPTIONS.maxGapS / firstStep)) + 1) * firstStep;
-  frames.forEach((jumperFrames, a) => bridgeOutsideFlights(times, jumperFrames, (t) => inSpans(spans[a], t), maxSpanS));
+  frames.forEach((jumperFrames, a) =>
+    bridgeOutsideFlights(times, jumperFrames, (t) => inSpans(strict[a], t), maxSpanS),
+  );
   return frames.map((jumperFrames) => ({
     width,
     height,
