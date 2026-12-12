@@ -62,7 +62,14 @@ for (const dir of results.split(',')) {
 
 const videos = new Map<string, AnalyzedVideo>();
 for (const [videoId, f] of analysis) {
-  videos.set(videoId, seriesRecords(readFileSync(f, 'utf8'), basename(f).replace(/\.pose\.json$/, '')));
+  // One analysis the current code cannot read (other series version, no frame) leaves its jumps as `no-analysis`.
+  try {
+    videos.set(videoId, seriesRecords(readFileSync(f, 'utf8'), basename(f).replace(/\.pose\.json$/, '')));
+  } catch (e) {
+    console.error(
+      `${f}: not read again (${e instanceof Error ? e.message : String(e)}); its jumps stay without a piste.`,
+    );
+  }
 }
 const { pistes, without } = findPistes(wanted, videos);
 
