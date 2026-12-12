@@ -346,14 +346,17 @@ function analyzeTrack(
   // The flights, found a first time on the orientation as measured: only there can the trunk have been turned over by the pose model.
   const tracked = (() => {
     if (opts.repairOrientation === false) return null;
-    const first = detectJumps({
-      fps,
-      time: Float64Array.from(track.times),
-      height,
-      vy,
-      x,
-      orientation: unwrapDegrees(trunk),
-    });
+    const first = detectJumps(
+      {
+        fps,
+        time: Float64Array.from(track.times),
+        height,
+        vy,
+        x,
+        orientation: unwrapDegrees(trunk),
+      },
+      opts.jumps,
+    );
     const inFlight = Uint8Array.from(first.phase, (p) => (p === PHASE.ground || p === PHASE.unknown ? 0 : 1));
     return {
       trunk: trackOrientation({

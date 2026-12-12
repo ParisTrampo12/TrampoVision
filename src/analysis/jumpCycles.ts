@@ -65,13 +65,20 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
 const END_HEIGHT_TOLERANCE_M = 0.3;
 /** A moved end stays at least this far from the bed contact of the jump next to it, seconds (a bed contact lasts longer). */
 const MIN_CONTACT_S = 0.1;
+/** A height this close to the flight's parabola (meters) was read in the air (alignFlightEnds). */
+const PARABOLA_TOLERANCE_M = 0.25;
 
 /**
  * Moves the end of a flight read too high (`JumpOptions.alignFlightEnds`), in place: when the takeoff and the landing are more than
  * `END_HEIGHT_TOLERANCE_M` apart in height, the higher one is put where the flight's parabola (its fitted apex and gravity) comes
  * down to the lower one's height. Only outward (a flight only gets longer), with a fitted apex of plausible gravity, the new end
  * `MIN_CONTACT_S` at least inside the clip's data and clear of the bed contact of the jump next to it (which must have that end),
- * and the flight no longer than `maxFlightS`. The rotation is measured again between the new ends.
+ * and the flight no longer than `maxFlightS`. The rotation is measured again between the new ends, and must still be known there.
+ *
+ * Two ends at different heights are not always a misread: a drop (seat, back, front) lands, or takes off, with the center of mass
+ * lower than on the feet. So the lower end must itself sit on the parabola (read at its bed contact, not inside the bed's
+ * depression), and every height read between the old and the new place of the moved end must sit on the parabola too (the athlete
+ * in the air, or not seen at all): a frame on the bed there means the end was right.
  */
 export function alignFlightEnds(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
   const { time, height, x, orientation } = input;
@@ -89,8 +96,11 @@ export function alignFlightEnds(cycles: JumpCycle[], input: JumpInput, maxFlight
     const bed = Math.min(c.takeoffHeightM, c.landingHeightM);
     const drop = c.apexHeightM - bed;
     if (!(drop > 0)) return;
-    const half = Math.sqrt((2 * drop) / g);
+    const parabola = (t: number) => c.apexHeightM - 0.5 * g * (t - c.apexTimeS) ** 2;
     const moveTakeoff = c.takeoffHeightM > c.landingHeightM;
+    const low = moveTakeoff ? c.landingTimeS! : c.takeoffTimeS!;
+    if (Math.abs(bed - parabola(low)) > PARABOLA_TOLERANCE_M) return;
+    const half = Math.sqrt((2 * drop) / g);
     const takeoffTimeS = moveTakeoff ? Math.min(c.takeoffTimeS!, c.apexTimeS - half) : c.takeoffTimeS!;
     const landingTimeS = moveTakeoff ? c.landingTimeS! : Math.max(c.landingTimeS!, c.apexTimeS + half);
     if (takeoffTimeS === c.takeoffTimeS && landingTimeS === c.landingTimeS) return;
@@ -102,12 +112,28 @@ export function alignFlightEnds(cycles: JumpCycle[], input: JumpInput, maxFlight
       ? prevLanding !== null && takeoffTimeS >= prevLanding + MIN_CONTACT_S
       : nextTakeoff !== null && landingTimeS <= nextTakeoff - MIN_CONTACT_S;
     if (!clear) return;
+    const [from, to] = moveTakeoff ? [takeoffTimeS, c.takeoffTimeS!] : [c.landingTimeS!, landingTimeS];
+    for (let i = 0; i < time.length; i++)
+      if (
+        time[i] >= from &&
+        time[i] <= to &&
+        finite(i) &&
+        Math.abs(height[i] - parabola(time[i])) > PARABOLA_TOLERANCE_M
+      )
+        return;
     const oT = interpolateAt(time, orientation, takeoffTimeS);
     const oL = interpolateAt(time, orientation, landingTimeS);
     const rotationDeg = oT !== null && oL !== null ? oL - oT : null;
     const quarterTurns = rotationDeg === null ? null : Math.round(rotationDeg / 90);
     const xT = interpolateAt(time, x, takeoffTimeS);
     const xL = interpolateAt(time, x, landingTimeS);
+    // A rotation or a position known at the old end and not at the new one: the move would lose more than it gives.
+    if (
+      (c.rotationDeg !== null && rotationDeg === null) ||
+      (c.xTakeoffM !== null && xT === null) ||
+      (c.xLandingM !== null && xL === null)
+    )
+      return;
     cycles[k] = {
       ...c,
       takeoff: moveTakeoff ? Math.min(nearestIndex(time, takeoffTimeS), c.apex - 1) : c.takeoff,

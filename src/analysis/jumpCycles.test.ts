@@ -196,6 +196,21 @@ describe('detectJumps', () => {
       alignFlightEnds(d.cycles, d.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
       expect(d.cycles[1].takeoffTimeS).toBeCloseTo(d.read[1].takeoffTimeS! + 0.25, 6);
     });
+
+    it('leaves an end whose other end is not on the parabola, or with the athlete on the bed in between (a drop, not a misread)', () => {
+      const low = cutShort('takeoff');
+      low.cycles[1] = { ...low.cycles[1], landingHeightM: low.cycles[1].landingHeightM! - 0.6 };
+      alignFlightEnds(low.cycles, low.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(low.cycles[1].takeoffTimeS).toBeCloseTo(low.read[1].takeoffTimeS! + 0.25, 6);
+      const bed = cutShort('takeoff');
+      const c = bed.read[1];
+      // Heights on the bed's level where the athlete was in fact in the air: what a takeoff from a drop looks like.
+      for (let i = 0; i < bed.input.time.length; i++)
+        if (bed.input.time[i] >= c.takeoffTimeS! - 0.05 && bed.input.time[i] < c.takeoffTimeS! + 0.2)
+          bed.input.height[i] = c.takeoffHeightM!;
+      alignFlightEnds(bed.cycles, bed.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(bed.cycles[1].takeoffTimeS).toBeCloseTo(c.takeoffTimeS! + 0.25, 6);
+    });
   });
 
   it('reports nothing for a clip without jumps', () => {
