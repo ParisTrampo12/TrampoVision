@@ -1,3 +1,4 @@
+import { picksByTracks } from '../pose/engines';
 import type { Keypoint, PoseEngineId } from '../pose/types';
 import type { PersonBox, Seen } from './jumperTracks';
 
@@ -20,7 +21,7 @@ export type FlightRereadSetting = (typeof FLIGHT_REREAD)[number];
 
 /** Whether the flights are reread for this engine and setting. The other engines never reread (extractPoseTrack.ts). */
 export function rereadsFlights(setting: FlightRereadSetting, engine: PoseEngineId | undefined): boolean {
-  return setting === 'on' || (setting === 'auto' && engine === 'rtmpose-humanart');
+  return setting === 'on' || (setting === 'auto' && picksByTracks(engine));
 }
 
 /** Hips higher than the bed by this share of the jumper's height: in the air. Half of what makes a flight in tools/reference. */

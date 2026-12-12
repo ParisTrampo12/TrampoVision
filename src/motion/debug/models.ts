@@ -21,6 +21,12 @@ export const POSE_MODELS: readonly PoseModel[] = [
   { id: 'rtmpose', label: 'RTMPose-m', engine: 'rtmpose', variant: 'full' },
   { id: 'vitpose', label: 'ViTPose-B', engine: 'vitpose', variant: 'full' },
   { id: 'vitpose-repogen', label: 'ViTPose-S (RePoGen)', engine: 'vitpose-repogen', variant: 'full' },
+  {
+    id: 'fusion3-humanart',
+    label: 'RTMPose-m + ViTPose-B + RePoGen (fused) + HumanArt',
+    engine: 'fusion3-humanart',
+    variant: 'full',
+  },
 ];
 
 /** The model ticked when the page opens: the app's own. */

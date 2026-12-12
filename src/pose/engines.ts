@@ -12,6 +12,7 @@ export const POSE_ENGINES: readonly PoseEngineId[] = [
   'rtmpose-x',
   'vitpose',
   'vitpose-repogen',
+  'fusion3-humanart',
 ];
 
 export function estimatorFactory(engine: PoseEngineId = 'mediapipe'): PoseEstimatorFactory {
@@ -26,4 +27,5 @@ export function estimatorFactory(engine: PoseEngineId = 'mediapipe'): PoseEstima
  * Engines whose jumper is chosen over the whole clip from everyone the detector found (analysis/jumperTracks.ts), instead of frame
  * by frame by the tracker and the motion detector: what was measured best on the local test videos (tools/reference).
  */
-export const picksByTracks = (engine: PoseEngineId | undefined): boolean => engine === 'rtmpose-humanart';
+export const picksByTracks = (engine: PoseEngineId | undefined): boolean =>
+  engine === 'rtmpose-humanart' || engine === 'fusion3-humanart';

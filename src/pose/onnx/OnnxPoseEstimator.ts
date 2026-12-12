@@ -1,9 +1,10 @@
 import type * as Ort from 'onnxruntime-web';
-import type { BackendInfo, EstimatorOptions, PoseDetection, PoseEstimator, PoseSource } from '../types';
+import type { BackendInfo, EstimatorOptions, Keypoint, PoseDetection, PoseEstimator, PoseSource } from '../types';
 import { decodeHeatmaps, decodeSimcc, mergeFlipSimcc, type Decoded } from './decode';
 import { createPersonDetector, DETECTOR_FILES, type DetectorKind } from './detector';
 import { cropAround, cropToImage, sourceSize, type Box, type Crop } from './geometry';
 import { COCO17, HALPE26, HALPE26_FLIP, toLandmarks, type KeypointMap, type ScoredPoint } from './keypointMaps';
+import { fuseReadings } from './fuseReadings';
 import { createSession, fetchModel, loadOrt } from './runtime';
 
 /**
@@ -11,11 +12,9 @@ import { createSession, fetchModel, loadOrt } from './runtime';
  * Web (WebGPU when possible, else WebAssembly). The models give 2D points only: the 3D (world) landmarks that MediaPipe returns,
  * and the twist estimate that needs them, are not available with these engines.
  */
-interface Spec {
-  name: string;
+/** One pose model: the file, the points it gives and the crop it reads. */
+interface PoseModel {
   file: string;
-  /** The person detector in front of it (default `coco`). */
-  detector?: DetectorKind;
   map: KeypointMap;
   /** The crop the model reads, pixels. */
   inputW: number;
@@ -26,7 +25,18 @@ interface Spec {
    */
   flip?: readonly number[];
   /** Decodes item `item` of a batch. */
-  decode(outputs: Ort.InferenceSession.OnnxValueMapType, names: readonly string[], spec: Spec): Promise<Decoded>;
+  decode(outputs: Ort.InferenceSession.OnnxValueMapType, names: readonly string[], spec: PoseModel): Promise<Decoded>;
+}
+
+interface Spec extends PoseModel {
+  name: string;
+  /** The person detector in front of it (default `coco`). */
+  detector?: DetectorKind;
+  /**
+   * Other pose models that read the same boxes: the readings are merged joint by joint (fuseReadings.ts), this spec's own model
+   * first, which is kept where the others do not settle a joint.
+   */
+  others?: readonly PoseModel[];
 }
 
 /** What the models were trained on: RGB, minus the mean, over the standard deviation (the usual ImageNet values × 255). */
@@ -34,7 +44,7 @@ const MEAN = [123.675, 116.28, 103.53];
 const STD = [58.395, 57.12, 57.375];
 
 /** RTMPose's two outputs, the x and y classifications, told apart by their length (the input width and height, times 2). */
-async function simccOf(outputs: Ort.InferenceSession.OnnxValueMapType, names: readonly string[], spec: Spec) {
+async function simccOf(outputs: Ort.InferenceSession.OnnxValueMapType, names: readonly string[], spec: PoseModel) {
   const a = outputs[names[0]];
   const b = outputs[names[1]];
   const [x, y] = a.dims[2] === spec.inputW * 2 ? [a, b] : [b, a];
@@ -47,40 +57,60 @@ async function simccOf(outputs: Ort.InferenceSession.OnnxValueMapType, names: re
   };
 }
 
-async function decodeRtmpose(outputs: Ort.InferenceSession.OnnxValueMapType, names: readonly string[], spec: Spec) {
+async function decodeRtmpose(
+  outputs: Ort.InferenceSession.OnnxValueMapType,
+  names: readonly string[],
+  spec: PoseModel,
+) {
   const s = await simccOf(outputs, names, spec);
   const { x, y } = spec.flip ? mergeFlipSimcc(s.x, s.y, s.keypoints, s.binsX, s.binsY, spec.flip) : s;
   return decodeSimcc(x, y, s.keypoints, s.binsX, s.binsY);
 }
 
 /** ViTPose: heatmaps `[N, 17, 64, 48]` for a 192 × 256 crop. */
-async function decodeVitpose(outputs: Ort.InferenceSession.OnnxValueMapType, names: readonly string[], spec: Spec) {
+async function decodeVitpose(
+  outputs: Ort.InferenceSession.OnnxValueMapType,
+  names: readonly string[],
+  spec: PoseModel,
+) {
   const heat = outputs[names[0]];
   const [, keypoints, height, width] = heat.dims;
   return decodeHeatmaps((await heat.getData()) as Float32Array, keypoints, height, width, spec.inputW, spec.inputH);
 }
 
+// RTMPose-m, body7 pre-training, Halpe 26 points (feet included). From OpenMMLab's rtmlib release; see scripts/fetch-assets.mjs.
+const RTMPOSE_M: PoseModel = {
+  file: 'rtmpose_m_halpe26.onnx',
+  map: HALPE26,
+  inputW: 192,
+  inputH: 256,
+  decode: decodeRtmpose,
+};
+
+// ViTPose-base ("simple" decoder), COCO 17 points (no feet beyond the ankle). From the ONNX export on Hugging Face.
+const VITPOSE_B: PoseModel = {
+  file: 'vitpose_base_simple.onnx',
+  map: COCO17,
+  inputW: 192,
+  inputH: 256,
+  decode: decodeVitpose,
+};
+
+// ViTPose-small (classic decoder), COCO 17 points, trained on COCO plus synthetic people in rare poses and camera views (RePoGen,
+// github.com/MiraPurkrabek/RePoGen, GPL-3.0). Same input and output as ViTPose-B. Not downloaded: scripts/export-repogen.py makes it.
+const VITPOSE_S_REPOGEN: PoseModel = {
+  file: 'vitpose_small_repogen.onnx',
+  map: COCO17,
+  inputW: 192,
+  inputH: 256,
+  decode: decodeVitpose,
+};
+
 const SPECS = {
-  // RTMPose-m, body7 pre-training, Halpe 26 points (feet included). From OpenMMLab's rtmlib release; see scripts/fetch-assets.mjs.
-  rtmpose: {
-    name: 'RTMPose-m Halpe26 + YOLOX-s',
-    file: 'rtmpose_m_halpe26.onnx',
-    map: HALPE26,
-    inputW: 192,
-    inputH: 256,
-    decode: decodeRtmpose,
-  },
+  rtmpose: { name: 'RTMPose-m Halpe26 + YOLOX-s', ...RTMPOSE_M },
   // The same pose model behind OpenMMLab's YOLOX-s trained on Human-Art, which finds the athlete in the air far more often. The
   // jumper is then chosen over the whole clip from everyone found (analysis/jumperTracks.ts), not frame by frame.
-  'rtmpose-humanart': {
-    name: 'RTMPose-m Halpe26 + YOLOX-s HumanArt',
-    file: 'rtmpose_m_halpe26.onnx',
-    detector: 'humanart',
-    map: HALPE26,
-    inputW: 192,
-    inputH: 256,
-    decode: decodeRtmpose,
-  },
+  'rtmpose-humanart': { name: 'RTMPose-m Halpe26 + YOLOX-s HumanArt', detector: 'humanart', ...RTMPOSE_M },
   // RTMPose-x on a 288 × 384 crop, read plain and mirrored: rtmlib's "performance" pose model (its detector, YOLOX-x, is 368 MB
   // and is not used: the crops come from the track the first model followed, see analysis/refinePose.ts).
   'rtmpose-x': {
@@ -92,24 +122,16 @@ const SPECS = {
     flip: HALPE26_FLIP,
     decode: decodeRtmpose,
   },
-  // ViTPose-base ("simple" decoder), COCO 17 points (no feet beyond the ankle). From the ONNX export on Hugging Face.
-  vitpose: {
-    name: 'ViTPose-B + YOLOX-s',
-    file: 'vitpose_base_simple.onnx',
-    map: COCO17,
-    inputW: 192,
-    inputH: 256,
-    decode: decodeVitpose,
-  },
-  // ViTPose-small (classic decoder), COCO 17 points, trained on COCO plus synthetic people in rare poses and camera views (RePoGen,
-  // github.com/MiraPurkrabek/RePoGen, GPL-3.0). Same input and output as ViTPose-B. Not downloaded: scripts/export-repogen.py makes it.
-  'vitpose-repogen': {
-    name: 'ViTPose-S RePoGen + YOLOX-s',
-    file: 'vitpose_small_repogen.onnx',
-    map: COCO17,
-    inputW: 192,
-    inputH: 256,
-    decode: decodeVitpose,
+  vitpose: { name: 'ViTPose-B + YOLOX-s', ...VITPOSE_B },
+  'vitpose-repogen': { name: 'ViTPose-S RePoGen + YOLOX-s', ...VITPOSE_S_REPOGEN },
+  // The rtmpose-humanart pipeline with three readings of each box in the reread of the flights, merged joint by joint
+  // (fuseReadings.ts, `fuseInBoxes`): RTMPose-m, ViTPose-B and ViTPose-S RePoGen, the upstream "third look" plan (factory
+  // experiment, issue #34). The detector runs once; the first reading of everyone is RTMPose-m's alone.
+  'fusion3-humanart': {
+    name: 'RTMPose-m + ViTPose-B + ViTPose-S RePoGen (fused) + YOLOX-s HumanArt',
+    detector: 'humanart',
+    ...RTMPOSE_M,
+    others: [VITPOSE_B, VITPOSE_S_REPOGEN],
   },
 } satisfies Record<string, Spec>;
 
@@ -196,57 +218,43 @@ export interface BoxPoseEstimator extends PoseEstimator {
   findPeople(source: PoseSource, maxBoxes: number): Promise<Box[]>;
   /** The pose of the person in each box (source pixels): one detection per box, in the same order. */
   detectInBoxes(source: PoseSource, boxes: readonly Box[]): Promise<PoseDetection[]>;
+  /**
+   * Same, every pose model of the engine reading each box and the readings merged (`others` of the engine, fuseReadings.ts). Only
+   * the engines with several pose models have it; the reread of the flights uses it (extractPoseTrack.ts), not the first reading
+   * of everyone: three readings everywhere cost 2.3 times the computing, and the competition videos would outlast the bench's
+   * 30 min per video (issue #34).
+   */
+  fuseInBoxes?(source: PoseSource, boxes: readonly Box[]): Promise<PoseDetection[]>;
 }
 
 export function createOnnxEstimator(engine: OnnxEngine): (options: EstimatorOptions) => Promise<BoxPoseEstimator> {
   const spec: Spec = SPECS[engine];
+  const models: readonly PoseModel[] = [spec, ...(spec.others ?? [])];
   return async (options: EstimatorOptions) => {
-    const [ort] = await Promise.all([
-      loadOrt(),
-      downloadModels([DETECTOR_FILES[spec.detector ?? 'coco'], spec.file], options.onLoad),
-    ]);
+    const files = [...new Set([DETECTOR_FILES[spec.detector ?? 'coco'], ...models.map((m) => m.file)])];
+    const [ort] = await Promise.all([loadOrt(), downloadModels(files, options.onLoad)]);
     const webgpuAvailable = typeof navigator !== 'undefined' && 'gpu' in navigator;
-    const { inputW, inputH } = spec;
-    const batch = spec.flip ? 2 : 1;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = inputW;
-    canvas.height = inputH;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('No 2D canvas');
-    const image = 3 * inputW * inputH;
-    const pixels = new Float32Array(batch * image);
-    const tensor = () => new ort.Tensor('float32', pixels, [batch, 3, inputH, inputW]);
 
     const detector = await createPersonDetector(ort, options.preferGpu, spec.detector);
-    const pose = await createSession(ort, spec.file, options.preferGpu, (s) => {
-      pixels.fill(0);
-      return s.run({ [s.inputNames[0]]: tensor() });
-    });
-    const { session } = pose;
+    const readers: Reader[] = [];
+    for (const model of models) readers.push(await createReader(ort, model, options.preferGpu));
 
-    const onGpu = detector.provider === 'webgpu' && pose.provider === 'webgpu';
+    const onGpu = detector.provider === 'webgpu' && readers.every((r) => r.provider === 'webgpu');
     const backend: BackendInfo = {
       engine: spec.name,
       delegate: onGpu ? 'GPU' : 'CPU',
       webgpuAvailable,
-      fallbackReason: detector.fallbackReason ?? pose.fallbackReason,
+      fallbackReason: detector.fallbackReason ?? readers.find((r) => r.fallbackReason)?.fallbackReason,
     };
 
-    const readBoxes = async (video: PoseSource, boxes: readonly Box[]): Promise<PoseDetection[]> => {
-      const { width, height } = sourceSize(video);
+    // `fuse`: every model reads the box and the readings are merged; otherwise the first model alone.
+    const readBoxes = async (video: PoseSource, boxes: readonly Box[], fuse = false): Promise<PoseDetection[]> => {
+      const size = sourceSize(video);
       const people: PoseDetection[] = [];
       for (const box of boxes) {
-        const crop = cropAround(box, inputW / inputH);
-        drawCrop(ctx, video, crop, pixels, 0, false);
-        if (spec.flip) drawCrop(ctx, video, crop, pixels, image, true);
-        const out = await session.run({ [session.inputNames[0]]: tensor() });
-        const { xy, scores } = await spec.decode(out, session.outputNames, spec);
-        const points: ScoredPoint[] = Array.from(scores, (score, k) => {
-          const p = cropToImage(crop, inputW, inputH, xy[2 * k], xy[2 * k + 1]);
-          return { x: p.x / width, y: p.y / height, score };
-        });
-        people.push({ landmarks: toLandmarks(points, spec.map) });
+        const readings: Keypoint[][] = [];
+        for (const reader of fuse ? readers : readers.slice(0, 1)) readings.push(await reader.read(video, box, size));
+        people.push({ landmarks: readings.length > 1 ? fuseReadings(readings, size) : readings[0] });
       }
       return people;
     };
@@ -257,12 +265,62 @@ export function createOnnxEstimator(engine: OnnxEngine): (options: EstimatorOpti
         return readBoxes(video, await detector.detect(video, options.numPoses));
       },
       findPeople: (video, maxBoxes) => detector.detect(video, maxBoxes),
-      detectInBoxes: readBoxes,
+      detectInBoxes: (video, boxes) => readBoxes(video, boxes),
+      ...(readers.length > 1 && { fuseInBoxes: (video, boxes) => readBoxes(video, boxes, true) }),
       dispose() {
         detector.dispose();
-        void session.release();
+        readers.forEach((r) => r.dispose());
       },
     };
     return estimator;
+  };
+}
+
+/** One pose model ready to read a box. */
+interface Reader {
+  provider: 'webgpu' | 'wasm';
+  fallbackReason?: string;
+  /** The pose of the person in the box, as the app's landmarks normalized to the picture. */
+  read(video: PoseSource, box: Box, size: { width: number; height: number }): Promise<Keypoint[]>;
+  dispose(): void;
+}
+
+/** A pose model's session, with the canvas and the input its crops are drawn in. */
+async function createReader(
+  ort: Awaited<ReturnType<typeof loadOrt>>,
+  model: PoseModel,
+  preferGpu: boolean,
+): Promise<Reader> {
+  const { inputW, inputH } = model;
+  const batch = model.flip ? 2 : 1;
+  const canvas = document.createElement('canvas');
+  canvas.width = inputW;
+  canvas.height = inputH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('No 2D canvas');
+  const image = 3 * inputW * inputH;
+  const pixels = new Float32Array(batch * image);
+  const tensor = () => new ort.Tensor('float32', pixels, [batch, 3, inputH, inputW]);
+  const pose = await createSession(ort, model.file, preferGpu, (s) => {
+    pixels.fill(0);
+    return s.run({ [s.inputNames[0]]: tensor() });
+  });
+  const { session } = pose;
+  return {
+    provider: pose.provider,
+    fallbackReason: pose.fallbackReason,
+    async read(video, box, size) {
+      const crop = cropAround(box, inputW / inputH);
+      drawCrop(ctx, video, crop, pixels, 0, false);
+      if (model.flip) drawCrop(ctx, video, crop, pixels, image, true);
+      const out = await session.run({ [session.inputNames[0]]: tensor() });
+      const { xy, scores } = await model.decode(out, session.outputNames, model);
+      const points: ScoredPoint[] = Array.from(scores, (score, k) => {
+        const p = cropToImage(crop, inputW, inputH, xy[2 * k], xy[2 * k + 1]);
+        return { x: p.x / size.width, y: p.y / size.height, score };
+      });
+      return toLandmarks(points, model.map);
+    },
+    dispose: () => void session.release(),
   };
 }

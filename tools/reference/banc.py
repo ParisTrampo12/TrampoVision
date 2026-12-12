@@ -394,7 +394,7 @@ def relit_les_vols(moteur: str | None, relecture: str | None) -> bool | None:
         return relecture == "on"
     if not moteur:
         return None
-    return moteur == "rtmpose-humanart"
+    return moteur in ("rtmpose-humanart", "fusion3-humanart")  # picksByTracks (src/pose/engines.ts)
 
 
 def analyser(partie: dict, dossier: Path, moteur: str, relecture: str | None, port: int, racine: Path = RACINE) -> None:

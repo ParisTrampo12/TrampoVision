@@ -282,10 +282,11 @@ async function rereadFlights(
     });
     if (toRead.length) {
       await seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3));
-      const poses = await estimator.detectInBoxes(
-        video,
-        toRead.map((r) => ({ ...r.box, score: 1 })),
-      );
+      const boxes = toRead.map((r) => ({ ...r.box, score: 1 }));
+      // An engine with several pose models merges their readings here, in the flights, where the poses are hard (issue #34).
+      const poses = await (estimator.fuseInBoxes
+        ? estimator.fuseInBoxes(video, boxes)
+        : estimator.detectInBoxes(video, boxes));
       toRead.forEach((r, n) => {
         const points = poses[n].landmarks.map((p) => ({ x: p.x * width, y: p.y * height, visibility: p.visibility }));
         if (hipsInBox(points, r.box)) frames[r.a][k] = points;

@@ -146,6 +146,11 @@ describe('rereadsFlights', () => {
     expect(rereadsFlights('auto', undefined)).toBe(false);
   });
 
+  it('rereads by default with the three fused readings behind HumanArt too, which choose the jumper over the clip (issue #34)', () => {
+    expect(rereadsFlights('auto', 'fusion3-humanart')).toBe(true);
+    expect(rereadsFlights('off', 'fusion3-humanart')).toBe(false);
+  });
+
   it('can be turned off, or forced', () => {
     expect(rereadsFlights('off', 'rtmpose-humanart')).toBe(false);
     expect(rereadsFlights('on', 'rtmpose-humanart')).toBe(true);

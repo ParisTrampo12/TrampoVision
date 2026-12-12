@@ -331,8 +331,9 @@ class Temps(unittest.TestCase):
 
 class RelectureParDefaut(unittest.TestCase):
     def test_defaut_de_l_appli(self):
-        # Même règle que rereadsFlights (src/analysis/flightReread.ts) : relecture par défaut avec rtmpose-humanart seulement.
+        # Même règle que rereadsFlights (src/analysis/flightReread.ts) : relecture par défaut avec les moteurs qui choisissent le sauteur sur le clip.
         self.assertTrue(relit_les_vols("rtmpose-humanart", None))
+        self.assertTrue(relit_les_vols("fusion3-humanart", None))
         self.assertFalse(relit_les_vols("mediapipe", None))
         # Analyses rejugées sans --moteur : on ne sait pas comment elles ont été faites.
         self.assertIsNone(relit_les_vols(None, None))
