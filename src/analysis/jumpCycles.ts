@@ -41,6 +41,12 @@ export interface JumpOptions {
    * applied to a clip whose flights are mostly longer: that is slow motion played at normal speed, and its times are not real ones.
    */
   maxFlightS: number;
+  /**
+   * A flight seen from its apex to one end only, in the middle of the clip (the athlete lost near the bed on the other side), gets
+   * that other end by the symmetry of free fall: as long from the takeoff to the apex as from the apex to the landing, both on the
+   * bed (completeHalfFlights). Issue #36 of the factory: such flights were dropped from the count of skills and the time in the air.
+   */
+  completeHalfFlights: boolean;
 }
 
 /**
@@ -48,7 +54,77 @@ export interface JumpOptions {
  * than anyone jumps. Longer "flights" come from a lost apex: with the athlete missed high in the air, the search ran over a bed contact
  * into the jump before or after.
  */
-export const DEFAULT_JUMP_OPTIONS: JumpOptions = { minRiseM: 0.3, minApexSeparationS: 0.3, maxFlightS: 2.5 };
+export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
+  minRiseM: 0.3,
+  minApexSeparationS: 0.3,
+  maxFlightS: 2.5,
+  completeHalfFlights: true,
+};
+
+/** A completed end stays at least this far from the bed contact of the jump next to it, seconds (a bed contact lasts longer). */
+const MIN_CONTACT_S = 0.1;
+
+/**
+ * Gives the missing end of the flights seen from the apex to one end only (`JumpOptions.completeHalfFlights`), in place: the
+ * missing end is as far from the apex as the end that was seen. Only with a fitted apex (a parabola through the flight: the apex
+ * time is then known between frames), a flight no longer than `maxFlightS`, the new end inside the clip's data and clear of the
+ * jumps next to it. The rotation is measured when the orientation is known at the new end. The time on the bed between two
+ * flights stays as it was read; only the side that was not seen is drawn by the physics.
+ */
+export function completeHalfFlights(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
+  const { time, height, x, orientation } = input;
+  const first = time[Math.max(0, height.findIndex(Number.isFinite))];
+  let lastIndex = height.length - 1;
+  while (lastIndex > 0 && !Number.isFinite(height[lastIndex])) lastIndex--;
+  const last = time[lastIndex];
+  cycles.forEach((c, k) => {
+    if (c.complete || c.impliedGravityMps2 === null || (c.takeoffTimeS === null) === (c.landingTimeS === null)) return;
+    const half = c.takeoffTimeS === null ? c.landingTimeS! - c.apexTimeS : c.apexTimeS - c.takeoffTimeS!;
+    if (!(half > 0) || 2 * half > maxFlightS) return;
+    const prevLanding = k > 0 ? (cycles[k - 1].landingTimeS ?? cycles[k - 1].apexTimeS) : first;
+    const nextTakeoff = k < cycles.length - 1 ? (cycles[k + 1].takeoffTimeS ?? cycles[k + 1].apexTimeS) : last;
+    let takeoffTimeS = c.takeoffTimeS;
+    let landingTimeS = c.landingTimeS;
+    if (takeoffTimeS === null) {
+      takeoffTimeS = c.apexTimeS - half;
+      if (takeoffTimeS < prevLanding + (k > 0 ? MIN_CONTACT_S : 0)) return;
+    } else {
+      landingTimeS = c.apexTimeS + half;
+      if (landingTimeS > nextTakeoff - (k < cycles.length - 1 ? MIN_CONTACT_S : 0)) return;
+    }
+    const tT = takeoffTimeS;
+    const tL = landingTimeS!;
+    const oT = interpolateAt(time, orientation, tT);
+    const oL = interpolateAt(time, orientation, tL);
+    const rotationDeg = oT !== null && oL !== null ? oL - oT : null;
+    const quarterTurns = rotationDeg === null ? null : Math.round(rotationDeg / 90);
+    const xT = interpolateAt(time, x, tT);
+    const xL = interpolateAt(time, x, tL);
+    // The end that was not seen is on the bed, at the height of the one that was.
+    const bed = c.takeoffHeightM ?? c.landingHeightM;
+    cycles[k] = {
+      ...c,
+      takeoff: c.takeoff ?? Math.min(nearestIndex(time, tT), c.apex - 1),
+      landing: c.landing ?? Math.max(nearestIndex(time, tL), c.apex + 1),
+      takeoffTimeS: tT,
+      landingTimeS: tL,
+      flightTimeS: tL - tT,
+      timeToApexS: c.apexTimeS - tT,
+      takeoffHeightM: c.takeoffHeightM ?? bed,
+      landingHeightM: c.landingHeightM ?? bed,
+      riseM: bed === null ? null : c.apexHeightM - bed,
+      ballisticTakeoffVyMps: GRAVITY * (c.apexTimeS - tT),
+      xTakeoffM: xT,
+      xLandingM: xL,
+      horizontalDisplacementM: xT !== null && xL !== null ? xL - xT : null,
+      rotationDeg,
+      turns: rotationDeg === null ? null : rotationDeg / 360,
+      quarterTurns,
+      completedRotations: quarterTurns === null ? null : Math.trunc(quarterTurns / 4),
+      complete: true,
+    };
+  });
+}
 
 export interface JumpCycle {
   /** 0-based order in the clip. */
@@ -401,6 +477,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
       complete: both,
     };
   });
+  if (o.completeHalfFlights) completeHalfFlights(measured, input, o.maxFlightS);
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c) => !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)

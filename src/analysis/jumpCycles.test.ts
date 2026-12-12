@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_JUMP_OPTIONS,
+  completeHalfFlights,
   detectJumps,
   GRAVITY,
   JUMP_PHASES,
@@ -142,6 +143,65 @@ describe('detectJumps', () => {
     expect(JUMP_PHASES[phase[phase.length - 1]]).toBe('descent');
     expect(cycles[1].complete).toBe(true);
     void input;
+  });
+
+  describe('completeHalfFlights (factory issue #36)', () => {
+    /** The routine's flights as read, with the second one's takeoff (or landing) lost, as when the athlete is missed near the bed. */
+    function lost(end: 'takeoff' | 'landing') {
+      const { input } = inputFrom(routine);
+      const read = detectJumps(input, { completeHalfFlights: false }).cycles;
+      const cycles = read.map((c) => ({ ...c }));
+      cycles[1] = {
+        ...cycles[1],
+        [end]: null,
+        [`${end}TimeS`]: null,
+        [`${end}HeightM`]: null,
+        flightTimeS: null,
+        rotationDeg: null,
+        turns: null,
+        complete: false,
+      };
+      return { input, read, cycles };
+    }
+
+    it('gives a lost takeoff back, as far before the apex as the landing is after it', () => {
+      const { input, read, cycles } = lost('takeoff');
+      completeHalfFlights(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(cycles[1].complete).toBe(true);
+      near(cycles[1].takeoffTimeS, read[1].takeoffTimeS!, 0.03);
+      near(cycles[1].flightTimeS, read[1].flightTimeS!, 0.03);
+      near(cycles[1].turns, read[1].turns!, 0.05);
+      expect(cycles[1].takeoffHeightM).toBe(cycles[1].landingHeightM);
+      expect(cycles[1].takeoff).toBeLessThan(cycles[1].apex);
+    });
+
+    it('gives a lost landing back the same way', () => {
+      const { input, read, cycles } = lost('landing');
+      completeHalfFlights(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(cycles[1].complete).toBe(true);
+      near(cycles[1].landingTimeS, read[1].landingTimeS!, 0.03);
+    });
+
+    it('leaves the flight as it was when the new end would run into the jump next to it, or the flight would be too long', () => {
+      const a = lost('takeoff');
+      a.cycles[0] = { ...a.cycles[0], landingTimeS: a.read[1].takeoffTimeS! - 0.05 };
+      completeHalfFlights(a.cycles, a.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(a.cycles[1].complete).toBe(false);
+      const b = lost('takeoff');
+      completeHalfFlights(b.cycles, b.input, 0.5);
+      expect(b.cycles[1].complete).toBe(false);
+    });
+
+    it('does not complete a flight cut off by the start or the end of the clip', () => {
+      const { truth, fps } = inputFrom(routine);
+      const cut = inputFrom(routine, 0, 5, [
+        Math.round((truth.takeoff[0] + 0.1) * fps),
+        Math.round((truth.apex[2] + 0.3) * fps),
+      ]);
+      const { cycles } = detectJumps(cut.input);
+      expect(cycles[0].complete).toBe(false);
+      expect(cycles[2].complete).toBe(false);
+    });
   });
 
   it('reports nothing for a clip without jumps', () => {
