@@ -283,7 +283,9 @@ async function rereadFlights(
     if (toRead.length) {
       await seekTo(video, Math.min(frameSeekTime(frame, opts.sourceFps), duration - 1e-3));
       const boxes = toRead.map((r) => ({ ...r.box, score: 1 }));
-      // An engine with several pose models merges their readings here, in the flights, where the poses are hard (issue #34).
+      // An engine with several pose models merges their readings here, in the flights, where the poses are hard (issue #34). Only
+      // the frames read here: those the first reading gave (one in two or three) stay the first model's, to keep the analysis of a
+      // competition video under the bench's 30 min; the orientation tracker puts right a flip left on one of them (orientation.ts).
       const poses = await (estimator.fuseInBoxes
         ? estimator.fuseInBoxes(video, boxes)
         : estimator.detectInBoxes(video, boxes));

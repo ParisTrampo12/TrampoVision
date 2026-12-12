@@ -67,6 +67,25 @@ describe('fuseReadings (three readings of one box, issue #34)', () => {
     expect(fused[LM.R_ANKLE].visibility).toBe(0.6);
   });
 
+  it("leaves the heel and toe unseen when the first reading's ankle on that side was voted out", () => {
+    const flipped = body(0.9);
+    flipped[LM.L_ANKLE] = { x: 0.46, y: 0.2, visibility: 0.9 };
+    flipped[LM.L_HEEL] = { x: 0.45, y: 0.18, visibility: 0.9 };
+    const fused = fuseReadings([flipped, body(0.5), body(0.5)], SIZE);
+    expect(fused[LM.L_ANKLE].y).toBeCloseTo(0.8, 6);
+    expect(fused[LM.L_HEEL].visibility).toBe(0);
+    expect(fused[LM.R_HEEL]).toEqual(flipped[LM.R_HEEL]);
+  });
+
+  it('does not let a joint read below the vote score vote', () => {
+    const hidden = (pose: Keypoint[], x: number) => {
+      pose[LM.R_KNEE] = { x, y: 0.5, visibility: 0.1 };
+      return pose;
+    };
+    const fused = fuseReadings([hidden(body(), 0.3), hidden(body(), 0.7), hidden(body(), 0.7)], SIZE);
+    expect(fused[LM.R_KNEE]).toEqual({ x: 0.3, y: 0.5, visibility: 0.1 });
+  });
+
   it('returns the first reading when no torso is seen', () => {
     const noTorso = (dx: number) => {
       const pose = body(0.8, dx);

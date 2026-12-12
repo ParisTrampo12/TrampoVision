@@ -7,7 +7,8 @@ import { COCO17 } from './keypointMaps';
  * (closer than `agreeTorso` torso lengths) are averaged, a reading alone against two that agree is left out, and where none agree
  * the first reading (RTMPose-m, the app's own) is kept. On the upstream pose bench, no box was grossly wrong for two models at
  * once: a vote of two against one puts right the head/feet flips of a single model. Only the COCO 17 joints are voted on (all
- * three models give them); the heels and toes, which only the first model gives, are its own. Pure function: no model, no video.
+ * three models give them); the heels and toes, which only the first model gives, are its own, unless its ankle on that side was
+ * voted out (then they are left unseen). Pure function: no model, no video.
  */
 
 export interface FuseOptions {
@@ -19,9 +20,17 @@ export interface FuseOptions {
    * Above the 0.4 below which the analysis drops a joint.
    */
   agreedScore: number;
+  /** A reading of a joint below this score does not vote: two models guessing a hidden joint at the same wrong spot make no joint. */
+  minVoteScore: number;
 }
 
-export const DEFAULT_FUSE_OPTIONS: FuseOptions = { agreeTorso: 0.2, agreedScore: 0.6 };
+export const DEFAULT_FUSE_OPTIONS: FuseOptions = { agreeTorso: 0.2, agreedScore: 0.6, minVoteScore: 0.3 };
+
+/** The heel and the toe of each side, which only the first model gives: they follow its ankle (see `fuseReadings`). */
+const FEET: readonly [ankle: number, heel: number, toe: number][] = [
+  [LM.L_ANKLE, LM.L_HEEL, LM.L_FOOT],
+  [LM.R_ANKLE, LM.R_HEEL, LM.R_FOOT],
+];
 
 /** The joints voted on: those of COCO 17, which every model of the vote gives. */
 const VOTED = COCO17;
@@ -73,7 +82,7 @@ export function fuseReadings(
   const close = (a: Keypoint, b: Keypoint) => Math.hypot((a.x - b.x) * size.width, (a.y - b.y) * size.height) <= near;
 
   for (const k of VOTED) {
-    const points = readings.map((r) => r[k]).filter(seen);
+    const points = readings.map((r) => r[k]).filter((p) => seen(p) && p.visibility >= o.minVoteScore);
     if (points.length < 2) continue;
     // The largest group of readings that all agree with each other, the tightest one between groups of the same size.
     let best: Keypoint[] = [];
@@ -102,6 +111,15 @@ export function fuseReadings(
     if (!best.length) continue; // no two agree: the first reading stays
     const visibility = Math.max(seen(first[k]) ? first[k].visibility : 0, o.agreedScore);
     out[k] = { ...mean(best), visibility };
+  }
+  // A first reading whose ankle was voted out (a head/feet flip) has its heel and toe on the wrong side too: they are left unseen
+  // rather than kept a torso length away from the ankle.
+  for (const [ankle, heel, toe] of FEET) {
+    const own = first[ankle];
+    if (seen(own) && !close(own, out[ankle])) {
+      out[heel] = { ...out[heel], visibility: 0 };
+      out[toe] = { ...out[toe], visibility: 0 };
+    }
   }
   return out;
 }
