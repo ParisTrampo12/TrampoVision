@@ -1,6 +1,6 @@
 import type { Keypoint, WorldPoint } from '../pose/types';
 import type { TrampolineCalibration } from './calibration';
-import type { JumpAnalysis } from './jumpCycles';
+import type { JumpAnalysis, JumpOptions } from './jumpCycles';
 import type { StabilizeStats } from './stabilize';
 
 /** Raw output of the pose stage: one entry per analyzed video frame. Pixel coordinates. */
@@ -59,6 +59,8 @@ export interface AnalysisOptions {
    * true; false keeps the landmarks as the pose model gave them (only the orientation is repaired), to see what the second reading is worth.
    */
   repairFrames?: boolean;
+  /** Overrides of the jump detection's options (jumpCycles.ts), to compare with and without one of its steps. */
+  jumps?: Partial<JumpOptions>;
 }
 
 export const DEFAULT_ANALYSIS_OPTIONS: AnalysisOptions = {

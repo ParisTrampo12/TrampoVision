@@ -61,7 +61,11 @@ describe('synthetic evaluation', () => {
   it('names the somersaults of an athlete the model turned over, once the frames are turned back', () => {
     const turned: Condition = { ...base, name: 'pose flip (rotate180), jitter 1%', noise: 0.01, flip: 'rotate180' };
     const repaired = evaluate(turned, { routines: ROUTINES });
-    const orientationOnly = evaluate(turned, { routines: ROUTINES, analysis: { repairFrames: false } });
+    // As before: the flights' ends taken as read (alignFlightEnds, factory issue #37, also firms up some somersaults of this case).
+    const orientationOnly = evaluate(turned, {
+      routines: ROUTINES,
+      analysis: { repairFrames: false, jumps: { alignFlightEnds: false } },
+    });
     const plain = evaluate(turned, { routines: ROUTINES, analysis: { repairOrientation: false } });
     log(repaired);
     expect(repaired.confidentWrong).toBe(0);

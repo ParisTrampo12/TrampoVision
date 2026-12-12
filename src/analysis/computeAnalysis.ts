@@ -387,7 +387,7 @@ function analyzeTrack(
 
   // 6. Jump cycles: takeoff, apex, landing, phases, rotation counts.
   const time = Float64Array.from(track.times);
-  const jumps = detectJumps({ fps, time, height, vy, x, orientation });
+  const jumps = detectJumps({ fps, time, height, vy, x, orientation }, opts.jumps);
 
   // 7. Summary.
   const finite = (a: Float64Array) => Array.from(a).filter(Number.isFinite);

@@ -41,6 +41,12 @@ export interface JumpOptions {
    * applied to a clip whose flights are mostly longer: that is slow motion played at normal speed, and its times are not real ones.
    */
   maxFlightS: number;
+  /**
+   * The takeoff and the landing of a flight are on the same bed, at the same height: an end read well above the other one was read
+   * in the air, and is moved out along the flight's parabola down to the other one's height (alignFlightEnds). Factory issue #37:
+   * flights read 0.2 to 0.5 s short on the competition videos.
+   */
+  alignFlightEnds: boolean;
 }
 
 /**
@@ -48,7 +54,84 @@ export interface JumpOptions {
  * than anyone jumps. Longer "flights" come from a lost apex: with the athlete missed high in the air, the search ran over a bed contact
  * into the jump before or after.
  */
-export const DEFAULT_JUMP_OPTIONS: JumpOptions = { minRiseM: 0.3, minApexSeparationS: 0.3, maxFlightS: 2.5 };
+export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
+  minRiseM: 0.3,
+  minApexSeparationS: 0.3,
+  maxFlightS: 2.5,
+  alignFlightEnds: true,
+};
+
+/** Two ends of a flight further apart in height than this (meters) are not both on the bed (alignFlightEnds). */
+const END_HEIGHT_TOLERANCE_M = 0.3;
+/** A moved end stays at least this far from the bed contact of the jump next to it, seconds (a bed contact lasts longer). */
+const MIN_CONTACT_S = 0.1;
+
+/**
+ * Moves the end of a flight read too high (`JumpOptions.alignFlightEnds`), in place: when the takeoff and the landing are more than
+ * `END_HEIGHT_TOLERANCE_M` apart in height, the higher one is put where the flight's parabola (its fitted apex and gravity) comes
+ * down to the lower one's height. Only outward (a flight only gets longer), with a fitted apex of plausible gravity, the new end
+ * `MIN_CONTACT_S` at least inside the clip's data and clear of the bed contact of the jump next to it (which must have that end),
+ * and the flight no longer than `maxFlightS`. The rotation is measured again between the new ends.
+ */
+export function alignFlightEnds(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
+  const { time, height, x, orientation } = input;
+  const finite = (i: number) => Number.isFinite(height[i]);
+  let firstIndex = 0;
+  while (firstIndex < height.length - 1 && !finite(firstIndex)) firstIndex++;
+  let lastIndex = height.length - 1;
+  while (lastIndex > 0 && !finite(lastIndex)) lastIndex--;
+  cycles.forEach((c, k) => {
+    // The parabola of a fit whose gravity is not plausible (detectJumps falls back to g then) is not followed.
+    const g = c.impliedGravityMps2;
+    if (!c.complete || g === null || !(g > 0.4 * GRAVITY && g < 2.5 * GRAVITY)) return;
+    if (c.takeoffHeightM === null || c.landingHeightM === null) return;
+    if (Math.abs(c.takeoffHeightM - c.landingHeightM) <= END_HEIGHT_TOLERANCE_M) return;
+    const bed = Math.min(c.takeoffHeightM, c.landingHeightM);
+    const drop = c.apexHeightM - bed;
+    if (!(drop > 0)) return;
+    const half = Math.sqrt((2 * drop) / g);
+    const moveTakeoff = c.takeoffHeightM > c.landingHeightM;
+    const takeoffTimeS = moveTakeoff ? Math.min(c.takeoffTimeS!, c.apexTimeS - half) : c.takeoffTimeS!;
+    const landingTimeS = moveTakeoff ? c.landingTimeS! : Math.max(c.landingTimeS!, c.apexTimeS + half);
+    if (takeoffTimeS === c.takeoffTimeS && landingTimeS === c.landingTimeS) return;
+    if (landingTimeS - takeoffTimeS > maxFlightS) return;
+    // The bed contact the moved end must stay clear of: the jump next to it, which must have that end, or the clip's edge.
+    const prevLanding = k > 0 ? cycles[k - 1].landingTimeS : time[firstIndex];
+    const nextTakeoff = k < cycles.length - 1 ? cycles[k + 1].takeoffTimeS : time[lastIndex];
+    const clear = moveTakeoff
+      ? prevLanding !== null && takeoffTimeS >= prevLanding + MIN_CONTACT_S
+      : nextTakeoff !== null && landingTimeS <= nextTakeoff - MIN_CONTACT_S;
+    if (!clear) return;
+    const oT = interpolateAt(time, orientation, takeoffTimeS);
+    const oL = interpolateAt(time, orientation, landingTimeS);
+    const rotationDeg = oT !== null && oL !== null ? oL - oT : null;
+    const quarterTurns = rotationDeg === null ? null : Math.round(rotationDeg / 90);
+    const xT = interpolateAt(time, x, takeoffTimeS);
+    const xL = interpolateAt(time, x, landingTimeS);
+    cycles[k] = {
+      ...c,
+      takeoff: moveTakeoff ? Math.min(nearestIndex(time, takeoffTimeS), c.apex - 1) : c.takeoff,
+      landing: moveTakeoff ? c.landing : Math.max(nearestIndex(time, landingTimeS), c.apex + 1),
+      takeoffTimeS,
+      landingTimeS,
+      flightTimeS: landingTimeS - takeoffTimeS,
+      timeToApexS: c.apexTimeS - takeoffTimeS,
+      takeoffHeightM: bed,
+      landingHeightM: bed,
+      riseM: drop,
+      takeoffVyMps: moveTakeoff ? g * half : c.takeoffVyMps,
+      landingVyMps: moveTakeoff ? c.landingVyMps : -g * half,
+      ballisticTakeoffVyMps: GRAVITY * (c.apexTimeS - takeoffTimeS),
+      xTakeoffM: xT,
+      xLandingM: xL,
+      horizontalDisplacementM: xT !== null && xL !== null ? xL - xT : null,
+      rotationDeg,
+      turns: rotationDeg === null ? null : rotationDeg / 360,
+      quarterTurns,
+      completedRotations: quarterTurns === null ? null : Math.trunc(quarterTurns / 4),
+    };
+  });
+}
 
 export interface JumpCycle {
   /** 0-based order in the clip. */
@@ -401,6 +484,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
       complete: both,
     };
   });
+  if (o.alignFlightEnds) alignFlightEnds(measured, input, o.maxFlightS);
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c) => !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)

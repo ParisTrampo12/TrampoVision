@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  alignFlightEnds,
   DEFAULT_JUMP_OPTIONS,
   detectJumps,
   GRAVITY,
@@ -142,6 +143,59 @@ describe('detectJumps', () => {
     expect(JUMP_PHASES[phase[phase.length - 1]]).toBe('descent');
     expect(cycles[1].complete).toBe(true);
     void input;
+  });
+
+  describe('alignFlightEnds (factory issue #37)', () => {
+    /** The routine's flights as read, with one end of the second flight read `lateS` inside the flight (in the air). */
+    function cutShort(end: 'takeoff' | 'landing', lateS = 0.25) {
+      const { input } = inputFrom(routine);
+      const read = detectJumps(input, { alignFlightEnds: false }).cycles;
+      const cycles = read.map((c) => ({ ...c }));
+      const c = cycles[1];
+      const t = end === 'takeoff' ? c.takeoffTimeS! + lateS : c.landingTimeS! - lateS;
+      const i = Math.round(t * input.fps);
+      cycles[1] =
+        end === 'takeoff'
+          ? { ...c, takeoff: i, takeoffTimeS: t, takeoffHeightM: input.height[i], flightTimeS: c.landingTimeS! - t }
+          : { ...c, landing: i, landingTimeS: t, landingHeightM: input.height[i], flightTimeS: t - c.takeoffTimeS! };
+      return { input, read, cycles };
+    }
+
+    it('moves a takeoff read in the air back to the height of the landing, along the parabola', () => {
+      const { input, read, cycles } = cutShort('takeoff');
+      expect(cycles[1].flightTimeS! < read[1].flightTimeS! - 0.2).toBe(true);
+      alignFlightEnds(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      near(cycles[1].takeoffTimeS, read[1].takeoffTimeS!, 0.04);
+      near(cycles[1].flightTimeS, read[1].flightTimeS!, 0.04);
+      near(cycles[1].turns, read[1].turns!, 0.05);
+      expect(cycles[1].takeoffHeightM).toBe(cycles[1].landingHeightM);
+    });
+
+    it('moves a landing read in the air the same way', () => {
+      const { input, read, cycles } = cutShort('landing');
+      alignFlightEnds(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      near(cycles[1].landingTimeS, read[1].landingTimeS!, 0.04);
+    });
+
+    it('leaves the flights whose ends are at one height, and those it would make too long or run into the next jump', () => {
+      const clean = inputFrom(routine);
+      expect(detectJumps(clean.input).cycles).toEqual(detectJumps(clean.input, { alignFlightEnds: false }).cycles);
+      const a = cutShort('takeoff');
+      alignFlightEnds(a.cycles, a.input, 0.5);
+      expect(a.cycles[1].takeoffTimeS).toBeCloseTo(a.read[1].takeoffTimeS! + 0.25, 6);
+      const b = cutShort('landing');
+      b.cycles[2] = { ...b.cycles[2], takeoffTimeS: b.read[1].landingTimeS! + 0.05 };
+      alignFlightEnds(b.cycles, b.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(b.cycles[1].landingTimeS).toBeCloseTo(b.read[1].landingTimeS! - 0.25, 6);
+      const c = cutShort('takeoff');
+      c.cycles[1] = { ...c.cycles[1], impliedGravityMps2: 2 };
+      alignFlightEnds(c.cycles, c.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(c.cycles[1].takeoffTimeS).toBeCloseTo(c.read[1].takeoffTimeS! + 0.25, 6);
+      const d = cutShort('takeoff');
+      d.cycles[0] = { ...d.cycles[0], landingTimeS: null };
+      alignFlightEnds(d.cycles, d.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(d.cycles[1].takeoffTimeS).toBeCloseTo(d.read[1].takeoffTimeS! + 0.25, 6);
+    });
   });
 
   it('reports nothing for a clip without jumps', () => {
