@@ -34,6 +34,9 @@ if ($nuit -le [timespan]::Zero -or $nuit -gt [timespan]::FromDays(1)) { throw "c
 function Horaire($Trigger, [timespan]$Pendant) {
   # Répéter le déclencheur chaque heure pendant $Pendant : une passe arrêtée (redémarrage, erreur) est relancée dans l'heure.
   $Trigger.Repetition = (New-ScheduledTaskTrigger -Once -At 00:00 -RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration $Pendant).Repetition
+  # Sans arrêt à la fin de la répétition : sinon le planificateur tue la passe en cours (0x41306), comme le samedi 12/12
+  # au matin quand la répétition du vendredi s'est close (#13). La passe s'arrête d'elle-même à la fin du créneau.
+  $Trigger.Repetition.StopAtDurationEnd = $false
   $Trigger
 }
 $jours = 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'  # un créneau commence chaque jour ouvré

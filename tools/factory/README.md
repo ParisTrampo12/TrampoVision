@@ -41,6 +41,8 @@ La tâche planifiée part au début de chaque créneau, puis repasse chaque heur
 l'ouverture de session. Une seule passe tourne à la fois (`IgnoreNew`). Une passe hors créneau ou dans un créneau déjà fini
 s'arrête aussitôt ; une passe dans un créneau en cours qu'aucune n'a fini (redémarrage du poste, erreur) le **reprend** :
 l'état du créneau (`creneau.json` des données) garde ce qui est passé au banc et les bilans déjà faits.
+Les répétitions des déclencheurs n'arrêtent pas la passe à leur fin (`StopAtDurationEnd` à faux) : sinon le planificateur
+tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi, le samedi matin, ou à 8 h en semaine (#13).
 
 1. Met à jour les outils de la factory (`git pull` du clone réservé, sur `main`), puis avant chaque expérience.
 2. Prend la première expérience prête (par numéro d'issue) qui n'est pas déjà passée au banc sur le même commit.

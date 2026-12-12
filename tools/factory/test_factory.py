@@ -595,5 +595,16 @@ class Publication(unittest.TestCase):
         self.assertEqual((nuit["run"], nuit["at"]), ("nuit", "2026-12-11T00:00:00Z"))
 
 
+class Installeur(unittest.TestCase):
+    def test_repetition_sans_arret_a_la_fin(self) -> None:
+        # Un déclencheur hebdomadaire avec StopAtDurationEnd (défaut de New-ScheduledTaskTrigger) tue la passe en cours à la
+        # fin de sa répétition (0x41306, samedi 12/12) : installer.ps1 doit le désactiver sur chaque répétition (#13).
+        texte = (Path(__file__).parent / "installer.ps1").read_text(encoding="utf-8")
+        horaire = texte[texte.index("function Horaire") :]
+        horaire = horaire[: horaire.index("\n}\n")]
+        self.assertIn("$Trigger.Repetition.StopAtDurationEnd = $false", horaire)
+        self.assertEqual(texte.count("Horaire (New-ScheduledTaskTrigger"), 2)  # les deux déclencheurs répétés passent par Horaire
+
+
 if __name__ == "__main__":
     unittest.main()
