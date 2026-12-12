@@ -154,6 +154,10 @@ describe('detectJumps', () => {
       const c = cycles[1];
       const t = end === 'takeoff' ? c.takeoffTimeS! + lateS : c.landingTimeS! - lateS;
       const i = Math.round(t * input.fps);
+      // The athlete not seen between the true end and the one read (lost near the bed).
+      const [from, to] = end === 'takeoff' ? [c.takeoffTimeS!, t] : [t, c.landingTimeS!];
+      for (let j = 0; j < input.time.length; j++)
+        if (input.time[j] >= from - 0.05 && input.time[j] <= to + 0.05 && j !== i) input.height[j] = NaN;
       cycles[1] =
         end === 'takeoff'
           ? { ...c, takeoff: i, takeoffTimeS: t, takeoffHeightM: input.height[i], flightTimeS: c.landingTimeS! - t }

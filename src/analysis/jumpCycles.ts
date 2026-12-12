@@ -77,8 +77,8 @@ const PARABOLA_TOLERANCE_M = 0.25;
  *
  * Two ends at different heights are not always a misread: a drop (seat, back, front) lands, or takes off, with the center of mass
  * lower than on the feet. So the lower end must itself sit on the parabola (read at its bed contact, not inside the bed's
- * depression), and every height read between the old and the new place of the moved end must sit on the parabola too (the athlete
- * in the air, or not seen at all): a frame on the bed there means the end was right.
+ * depression), and the athlete must not have been seen at all between the new and the old place of the moved end (lost near the
+ * bed, the case of the competition videos): a height read there may be a bed contact, and means the end was right.
  */
 export function alignFlightEnds(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
   const { time, height, x, orientation } = input;
@@ -113,14 +113,16 @@ export function alignFlightEnds(cycles: JumpCycle[], input: JumpInput, maxFlight
       : nextTakeoff !== null && landingTimeS <= nextTakeoff - MIN_CONTACT_S;
     if (!clear) return;
     const [from, to] = moveTakeoff ? [takeoffTimeS, c.takeoffTimeS!] : [c.landingTimeS!, landingTimeS];
-    for (let i = 0; i < time.length; i++)
-      if (
-        time[i] >= from &&
-        time[i] <= to &&
-        finite(i) &&
-        Math.abs(height[i] - parabola(time[i])) > PARABOLA_TOLERANCE_M
-      )
-        return;
+    // Only over a stretch where the athlete was not seen: a height read there, even close to the parabola, may be a bed contact
+    // (a seat drop's takeoff leaves the parabola by less than the tolerance in its first hundredths of a second).
+    let unseen = 0;
+    const oldEnd = moveTakeoff ? c.takeoff : c.landing;
+    for (let i = 0; i < time.length; i++) {
+      if (time[i] < from || time[i] > to || i === oldEnd) continue;
+      if (finite(i)) return;
+      unseen++;
+    }
+    if (!unseen) return;
     const oT = interpolateAt(time, orientation, takeoffTimeS);
     const oL = interpolateAt(time, orientation, landingTimeS);
     const rotationDeg = oT !== null && oL !== null ? oL - oT : null;
