@@ -1,0 +1,372 @@
+"""Researcher de la factory TrampoVision (#39) : quand la file a moins d'expériences prêtes que le seuil, une passe de recherche
+part seule (une session Claude sans surveillance, agent `factory-researcher` de .claude/agents), qui relit les résultats, fait
+une revue d'erreurs sur le jeu du banc, regarde l'amont et la littérature, puis prépare de nouvelles expériences (issue +
+branche testée). Elle tient un fichier findings hors du dépôt, publié dans le dépôt privé du suivi.
+
+    python recherche.py doit  --config <config.json> [--maintenant ISO]   faut-il une passe maintenant ? (JSON, ne lance rien)
+    python recherche.py passe --config <config.json> [--essai]            lance une passe si elle est due, et attend sa fin
+
+Le coût est borné : une passe à la fois (verrou et tâche planifiée IgnoreNew), un plafond par jour, un écart minimal entre
+deux passes, et hors créneau une passe seulement si le prochain créneau approche avec une file trop courte. Deux passes vides
+de suite (finies sans expérience nouvelle) arrêtent le researcher (fichier `recherche/arret` des données) jusqu'à ce qu'un humain le retire.
+La passe ne fusionne rien. Voir tools/factory/README.md, « Le researcher ».
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import factory  # noqa: E402
+import suivi  # noqa: E402
+
+RACINE = Path(__file__).resolve().parents[2]  # le clone réservé à la factory
+
+REGLAGE = {
+    "actif": False,  # la tâche planifiée n'est inscrite que si « actif » est vrai (installer.ps1)
+    "seuil": 2,  # une passe part quand la file a moins d'expériences prêtes que cela
+    "a_preparer": 3,  # combien la passe en prépare (2 à 3 demandées par #39)
+    "max_par_jour": 2,  # passes commencées par jour (heure locale du poste)
+    "ecart_min_h": 2,  # entre le début de deux passes
+    "avance_h": 6,  # hors créneau : une passe seulement si le prochain créneau commence dans ce délai
+    "duree_max_min": 240,  # au-delà, la passe est arrêtée (tout l'arbre de processus)
+    "commande": ["claude"],  # la commande Claude Code du poste
+    "modele": None,  # sinon celui de l'agent
+    "permissions": "bypassPermissions",  # personne ne répond aux demandes : la passe tourne sans
+    "agent": "factory-researcher",
+    # Faux : les expériences du researcher attendent qu'un humain ajoute `claude:ok` pour entrer en file (label `recherche`).
+    # Vrai : il pose `claude:ok` lui-même et elles passent au banc sans relecture. Une session sans surveillance qui lit le web
+    # pousse du code que le serveur exécute : c'est à l'humain d'accepter ce risque (#39).
+    "file_auto": False,
+    "compte": None,  # le compte GitHub de la passe : `claude:ok` posé par lui ne vaut pas relecture (factory.refus_relecture)
+    "env": {},  # variables ajoutées à la passe, par exemple GH_CONFIG_DIR d'un gh connecté à ce compte
+    "arbre": None,  # l'arbre de travail de la passe, par défaut .claude/worktrees/recherche du clone
+}
+ENTIERS = ("seuil", "a_preparer", "max_par_jour", "ecart_min_h", "avance_h", "duree_max_min")
+LABEL_RECHERCHE = factory.LABEL_RECHERCHE  # les issues ouvertes par le researcher
+VIDES_MAX = 2  # passes de suite finies sans expérience nouvelle avant l'arrêt
+
+
+def reglage(config: dict) -> dict:
+    r = {**REGLAGE, **(config.get("recherche") or {})}
+    for cle in ENTIERS:
+        if not isinstance(r[cle], (int, float)) or isinstance(r[cle], bool) or r[cle] < 0:
+            raise ValueError(f"recherche.{cle} : un nombre positif attendu, pas {r[cle]!r}")
+    if not isinstance(r["file_auto"], bool):
+        raise ValueError("recherche.file_auto : vrai ou faux")
+    if not r["file_auto"] and not (isinstance(r["compte"], str) and r["compte"].strip()):
+        # Sans compte propre, rien ne distingue le label posé par la passe de celui d'un humain : la relecture serait vide.
+        raise ValueError("recherche.compte : le compte GitHub de la passe, distinct de celui qui relit (ou file_auto à vrai)")
+    if not isinstance(r["env"], dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in r["env"].items()):
+        raise ValueError("recherche.env : des variables texte")
+    if r["seuil"] < 1 or r["a_preparer"] < 1 or r["duree_max_min"] < 10:
+        raise ValueError("recherche : seuil et a_preparer au moins 1, duree_max_min au moins 10")
+    if isinstance(r["commande"], str):
+        r["commande"] = [r["commande"]]
+    if not r["commande"] or not all(isinstance(c, str) and c for c in r["commande"]):
+        raise ValueError("recherche.commande : une liste de mots non vide")
+    return r
+
+
+def dossier(config: dict) -> Path:
+    d = config["donnees"] / "recherche"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# --- la décision (pure, testée) -------------------------------------------------------------------------------------------
+
+
+def decider(maintenant: datetime, passes: list[dict], pretes: int, cren: dict, r: dict, a_relire: int = 0) -> tuple[bool, str]:
+    """(lancer, raison). `passes` : les passes déjà faites ({"debut": ISO local, ...}), `pretes` : expériences prêtes et pas
+    encore passées au banc, `a_relire` : propositions du researcher qui attendent `claude:ok`, `cren` : factory.creneau(maintenant).
+    Les arrêts et le verrou sont vus avant, par `etat_bloquant`."""
+    if pretes >= r["seuil"]:
+        return False, f"file fournie : {pretes} expérience(s) prête(s), seuil {r['seuil']}"
+    if pretes + a_relire >= r["seuil"]:
+        return False, f"{a_relire} proposition(s) du researcher attendent {factory.LABEL_OK} (relecture humaine)"
+    debuts = sorted(datetime.fromisoformat(p["debut"]) for p in passes if p.get("debut"))
+    du_jour = [d for d in debuts if d.date() == maintenant.date()]
+    if len(du_jour) >= r["max_par_jour"]:
+        return False, f"plafond du jour atteint : {len(du_jour)} passe(s) sur {r['max_par_jour']}"
+    if debuts and maintenant - debuts[-1] < timedelta(hours=r["ecart_min_h"]):
+        return False, f"dernière passe commencée à {debuts[-1]:%H:%M}, écart minimal {r['ecart_min_h']} h"
+    if cren["en_cours"]:
+        return True, f"créneau en cours, {pretes} expérience(s) prête(s) pour un seuil de {r['seuil']}"
+    reste = cren["debut"] - maintenant
+    heures = reste.total_seconds() / 3600
+    if reste <= timedelta(hours=r["avance_h"]):
+        return True, f"créneau dans {heures:.1f} h, {pretes} expérience(s) prête(s) pour un seuil de {r['seuil']}"
+    return False, f"hors créneau, rien ne presse : prochain créneau dans {heures:.1f} h (passe à moins de {r['avance_h']} h)"
+
+
+def issue_passe(code: int | None, nouvelles: list[int]) -> str:
+    """ok : au moins une expérience nouvelle (issue + branche poussée) ; vide : la passe a fini sans en préparer ; echec : erreur ou délai dépassé."""
+    if code != 0:
+        return "echec"
+    return "ok" if nouvelles else "vide"
+
+
+def vides_de_suite(passes: list[dict]) -> int:
+    """Les dernières passes vides de suite. Une passe en échec (réseau, Claude introuvable, délai) n'en est pas une et ne remet
+    pas le compte à zéro : le plafond du jour borne déjà son coût, et une panne passagère n'arrête pas le researcher."""
+    n = 0
+    for p in reversed(passes):
+        if p.get("issue") == "ok":
+            break
+        if p.get("issue") == "vide":
+            n += 1
+    return n
+
+
+def commande(r: dict, prompt: str) -> list[str]:
+    exe = shutil.which(r["commande"][0]) or r["commande"][0]
+    modele = ["--model", r["modele"]] if r.get("modele") else []
+    # « -- » termine les options : le texte de la demande n'est jamais lu comme une option.
+    return [exe, *r["commande"][1:], "--agent", r["agent"], "--permission-mode", r["permissions"], *modele, "-p", "--", prompt]
+
+
+def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
+    file = ", ".join(f"#{e['issue']} ({e['branche']})" for e in pretes) or "aucune"
+    labels = f"{factory.LABEL_FILE}, {LABEL_RECHERCHE}" + (f", {factory.LABEL_OK}" if r["file_auto"] else "")
+    entree = "elles entrent seules en file" if r["file_auto"] else f"un humain ajoutera {factory.LABEL_OK} pour les mettre en file"
+    return (
+        "Passe de recherche de la factory (tools/factory/README.md, « Le researcher »). "
+        f"Configuration de la factory : {config['chemin']}. Données : {config['donnees']}. Findings : {findings}. "
+        f"Expériences prêtes en file : {file}. Prépare {r['a_preparer']} expérience(s) nouvelle(s), "
+        f"labels de leurs issues : {labels} ({entree}), puis mets les findings à jour."
+    )
+
+
+# --- l'état et le verrou --------------------------------------------------------------------------------------------------
+
+
+def vivant(pid: int) -> bool:
+    """Le processus existe et c'est un python (un pid est réutilisé après un redémarrage). Jamais os.kill(pid, 0) sous
+    Windows : il y termine le processus."""
+    if os.name == "nt":
+        sortie = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=False).stdout
+        return "python" in sortie.lower()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) -> str | None:
+    """La raison de ne rien lancer avant même de regarder la file : factory suspendue, researcher arrêté, passe en cours."""
+    if (Path(config["donnees"]) / "arret").exists():
+        return "factory suspendue (fichier arret)"
+    d = dossier(config)
+    arret = d / "arret"
+    if arret.exists():
+        return "researcher arrêté : " + arret.read_text(encoding="utf-8").strip().splitlines()[0]
+    verrou = factory.lire_json(d / "verrou.json", None)
+    if verrou:
+        debut = datetime.fromisoformat(verrou["debut"])
+        if vivant(int(verrou["pid"])) and maintenant - debut < timedelta(minutes=r["duree_max_min"] + 30):
+            return f"une passe est en cours depuis {debut:%H:%M}"
+        (d / "verrou.json").unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+    return None
+
+
+def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
+    """Les issues factory ouvertes pendant la passe dont la branche est sur GitHub, qu'elles soient déjà passées au banc ou en
+    attente de `claude:ok` : la factory peut en avoir jugé une avant la fin de la passe."""
+    sorties = []
+    for issue in sorted(issues, key=lambda i: i["number"]):
+        if issue["number"] in avant:
+            continue
+        try:
+            spec = factory.lire_spec(issue.get("body") or "")
+        except ValueError:
+            continue
+        if spec and factory.branche_existe(config["depot"], spec["branche"]):
+            sorties.append(issue["number"])
+    return sorties
+
+
+def issues_factory(config: dict, etat: str = "all") -> list[dict]:
+    """Les issues factory (les plus récentes d'abord) : `open` pour la file, `all` pour repérer celles qu'ouvre une passe."""
+    return json.loads(
+        factory.gh(
+            "issue", "list", "-R", config["depot"], "--state", etat, "--label", factory.LABEL_FILE,
+            "--limit", "200", "--json", "number,title,body,labels,state",
+        )  # fmt: skip
+    )
+
+
+def a_relire(issues: list[dict]) -> list[int]:
+    """Les propositions ouvertes du researcher qui attendent `claude:ok` (et pas encore jugées)."""
+    sorties = []
+    for issue in issues:
+        labels = {l["name"] for l in issue.get("labels") or []}
+        ouverte = issue.get("state", "OPEN").upper() == "OPEN"
+        if ouverte and LABEL_RECHERCHE in labels and not labels & {factory.LABEL_OK, factory.LABEL_A_VALIDER}:
+            sorties.append(issue["number"])
+    return sorted(sorties)
+
+
+def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
+    """(les expériences prêtes pas encore passées au banc, les numéros de toutes les issues factory, fermées comprises, les
+    propositions du researcher à relire)."""
+    toutes = issues_factory(config)
+    issues = issues_factory(config, "open")
+    faits = factory.lire_json(config["donnees"] / "faits.json", {})
+    candidates, _ = factory.candidates(issues)
+    par_numero = {i["number"]: i for i in issues}
+    pretes, relire = [], a_relire(issues)
+    for exp in candidates:
+        if factory.refus_relecture(config, par_numero[exp["issue"]]):
+            relire.append(exp["issue"])  # `claude:ok` posé par la passe elle-même : la factory ne la prendra pas
+            continue
+        commit = factory.branche_existe(config["depot"], exp["branche"])
+        if commit and f"{exp['issue']}@{commit}" not in faits:
+            pretes.append({**exp, "commit": commit})
+    return pretes, {i["number"] for i in toutes}, sorted(relire)
+
+
+def empreinte(chemin: Path) -> str | None:
+    return hashlib.sha256(chemin.read_bytes()).hexdigest() if chemin.exists() else None
+
+
+# --- la passe -------------------------------------------------------------------------------------------------------------
+
+
+def preparer_arbre(r: dict) -> Path:
+    """Un arbre de travail détaché sur origin/main, propre (les dépendances ignorées par git restent)."""
+    arbre = Path(r["arbre"]) if r.get("arbre") else RACINE / ".claude" / "worktrees" / "recherche"
+    factory.git("-C", str(RACINE), "fetch", "--quiet", "origin")
+    if not (arbre / ".git").exists():
+        factory.git("-C", str(RACINE), "worktree", "prune")
+        factory.git("-C", str(RACINE), "worktree", "add", "--quiet", "--detach", "--force", str(arbre), "origin/main")
+    else:
+        factory.git("-C", str(arbre), "checkout", "--quiet", "--detach", "--force", "origin/main")
+        factory.git("-C", str(arbre), "reset", "--quiet", "--hard")
+        factory.git("-C", str(arbre), "clean", "-fdq")
+    return arbre
+
+
+def executer(cmd: list[str], arbre: Path, journal: Path, delai_s: int, config_chemin: str, env_passe: dict | None = None) -> int | None:
+    """Lance la session et attend sa fin, en priorité basse (héritée par ses enfants). None : délai dépassé, arbre tué."""
+    env = {**os.environ, **(env_passe or {}), **factory.SANS_INVITE, "TRAMPOVISION_FACTORY_CONFIG": config_chemin}
+    options = {}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NEW_PROCESS_GROUP
+    with open(journal, "w", encoding="utf-8") as sortie:
+        p = subprocess.Popen(cmd, cwd=arbre, env=env, stdin=subprocess.DEVNULL, stdout=sortie, stderr=subprocess.STDOUT, **options)
+        try:
+            return p.wait(timeout=delai_s)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+            p.kill()
+            p.wait()
+            return None
+
+
+def resume_passe(passe: dict) -> str:
+    nouvelles = ", ".join(f"#{n}" for n in passe.get("nouvelles") or []) or "aucune"
+    texte = {"ok": "expériences prêtes", "vide": "aucune expérience prête", "echec": "échec"}[passe["issue"]]
+    return f"recherche : {texte} ({nouvelles}) ; file avant : {passe.get('file_avant', 0)}" + (f" ; {passe['erreur']}" if passe.get("erreur") else "")
+
+
+def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = None, executer=executer, vivant=vivant) -> dict:
+    maintenant = maintenant or datetime.now()
+    d = dossier(config)
+    bloque = etat_bloquant(config, r, maintenant, vivant)
+    if bloque:
+        return {"lancer": False, "raison": bloque}
+    etat = factory.lire_json(d / "etat.json", {"passes": []})
+    pretes, ouvertes, relire = experiences(config)
+    cren = factory.creneau(maintenant, factory.reglage_creneaux(config))
+    lancer, raison = decider(maintenant, etat["passes"], len(pretes), cren, r, len(relire))
+    if not lancer or essai:
+        sortie = {"lancer": lancer, "raison": raison, "pretes": [e["issue"] for e in pretes], "a_relire": relire}
+        return {**sortie, **({"essai": True} if essai else {})}
+
+    findings = d / "findings.md"
+    passe = {"debut": maintenant.isoformat(timespec="seconds"), "file_avant": len(pretes), "raison": raison}
+    factory.ecrire_json(d / "verrou.json", {"pid": os.getpid(), "debut": passe["debut"]})
+    etat["passes"].append(passe)
+    factory.ecrire_json(d / "etat.json", etat)  # le plafond compte la passe dès son début, même si elle meurt
+    avant = empreinte(findings)
+    code = None
+    try:
+        arbre = preparer_arbre(r)
+        cmd = commande(r, demande(config, r, findings, pretes))
+        journal = d / f"passe-{maintenant:%Y-%m-%d-%H%M}.log"
+        code = executer(cmd, arbre, journal, int(r["duree_max_min"] * 60), str(config["chemin"]), r["env"])
+        if code is None:
+            passe["erreur"] = f"arrêtée après {r['duree_max_min']} min"
+        elif code:
+            passe["erreur"] = f"code de sortie {code}"
+        passe["nouvelles"] = nouvelles(config, ouvertes, issues_factory(config))
+    except (RuntimeError, OSError, ValueError) as e:
+        passe["erreur"] = suivi.sans_chemin(str(e))[:300]
+        passe.setdefault("nouvelles", [])
+        if code == 0:
+            code = 1  # une passe dont on ne peut pas lire le résultat n'est pas réussie
+    fin = datetime.now()
+    passe.update(
+        {
+            "fin": fin.isoformat(timespec="seconds"),
+            "issue": issue_passe(code, passe.get("nouvelles") or []),
+            "findings_modifie": empreinte(findings) != avant,
+        }
+    )
+    factory.ecrire_json(d / "etat.json", etat)
+    (d / "verrou.json").unlink(missing_ok=True)
+    factory.noter_journal(
+        config["donnees"],
+        {
+            "at": suivi.iso(maintenant.astimezone(timezone.utc)),
+            "run": "research-agent",
+            "outcome": passe["issue"],
+            "duration_s": max(0, int((fin - maintenant).total_seconds())),
+            "entry": suivi.sans_chemin(resume_passe(passe))[:400],
+        },
+    )
+    if vides_de_suite(etat["passes"]) >= VIDES_MAX:
+        (d / "arret").write_text(
+            f"{VIDES_MAX} passes vides de suite (dernière : {passe['debut']}). Lire les findings et le journal de la "
+            "passe, puis supprimer ce fichier pour reprendre.\n",
+            encoding="utf-8",
+        )
+    return {"lancer": True, "raison": raison, "passe": passe}
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("commande", choices=("doit", "passe"))
+    p.add_argument("--config", type=Path, required=True)
+    p.add_argument("--essai", action="store_true", help="passe : montre la décision sans rien lancer")
+    p.add_argument("--maintenant", help="l'heure locale à juger (ISO 8601), maintenant sinon")
+    a = p.parse_args()
+    config = factory.lire_config(a.config)
+    config["chemin"] = str(a.config.resolve())
+    try:
+        r = reglage(config)
+    except ValueError as e:
+        sys.exit(f"config : {e}")
+    maintenant = datetime.fromisoformat(a.maintenant).replace(tzinfo=None) if a.maintenant else None
+    try:
+        resultat = cmd_passe(config, r, essai=a.essai or a.commande == "doit", maintenant=maintenant)
+    except RuntimeError as e:  # GitHub injoignable : rien n'est lancé, la passe suivante réessaie
+        sys.exit(f"[recherche] {suivi.sans_chemin(str(e))}")
+    print(json.dumps(resultat, ensure_ascii=False, default=str))
+
+
+if __name__ == "__main__":
+    main()

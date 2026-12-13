@@ -154,6 +154,10 @@ amont-test: ## Unit tests of the daily upstream follow-up (tools/amont, stdlib o
 amont: ## Try the merge of the upstream repo and run the checks, writing nothing (tools/amont/README.md): [VERIFIER="make check"]
 	$(PYTHON) tools/amont/amont.py verifier --verifier "$(or $(VERIFIER),make check)"
 
+factory-recherche: ## Whether a research pass of the factory is due, or run one (tools/factory/README.md, #39): CONFIG= [PASSE=1]
+	$(call require,CONFIG,make factory-recherche CONFIG=<factory config .json outside the repo> [PASSE=1]  (see tools/factory/README.md))
+	$(PYTHON) tools/factory/recherche.py $(if $(PASSE),passe,doit) --config "$(CONFIG)"
+
 factory-night: ## One night of the experiment factory, by hand (tools/factory/README.md): CONFIG= [ESSAI=1]
 	$(call require,CONFIG,make factory-night CONFIG=<factory config .json outside the repo> [ESSAI=1]  (see tools/factory/README.md))
 	pwsh -NoProfile -File tools/factory/nuit.ps1 -Config "$(CONFIG)" $(if $(ESSAI),-Essai)

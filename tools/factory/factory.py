@@ -24,6 +24,8 @@ progrès réel). La factory ne fusionne rien : l'issue passe en `statut:à-valid
     python factory.py creneau --config <config.json> [--maintenant ISO]
                                                                   le créneau en cours ou le prochain (JSON, #24)
 
+Le researcher, qui remplit la file quand elle se vide, est tools/factory/recherche.py (#39).
+
 La configuration et tous les résultats sont hors du dépôt (fork public) : voir tools/factory/README.md.
 """
 
@@ -52,6 +54,7 @@ LABEL_FILE = "factory"
 LABEL_OK = "claude:ok"
 LABEL_EN_COURS = "statut:en-cours"
 LABEL_A_VALIDER = "statut:à-valider"
+LABEL_RECHERCHE = "recherche"  # issue ouverte par le researcher (#39, recherche.py)
 
 DEFAUTS = {"branche": "main", "moteur": "rtmpose-humanart", "relecture": "oui", "mode": "tel"}
 # Où tourne le calcul de l'expérience (#25, docs/attente-telephone.md) : affiché avec son temps, jamais un critère de décision.
@@ -307,6 +310,36 @@ def candidates(issues: list[dict]) -> tuple[list[dict], list[dict]]:
     return pretes, signalees
 
 
+def poseurs_ok(depot: str, issue: int) -> list[str]:
+    """Les comptes GitHub qui ont posé `claude:ok` sur l'issue, du plus ancien au plus récent."""
+    sortie = gh(
+        "api", "--paginate", f"repos/{depot}/issues/{issue}/events",
+        "--jq", f'.[] | select(.event == "labeled" and .label.name == "{LABEL_OK}") | .actor.login',
+    )  # fmt: skip
+    return [l.strip() for l in sortie.splitlines() if l.strip()]
+
+
+def refus_relecture(config: dict, issue: dict, poseurs=None) -> str | None:
+    """Une proposition du researcher (label `recherche`) n'entre en file que relue : `claude:ok` posé en dernier par un autre
+    compte que le sien (`recherche.compte`), sauf `recherche.file_auto`. La consigne de l'agent ne suffit pas : une page web
+    piégée pourrait lui faire poser le label lui-même (#39). None : acceptée ; sinon la raison de l'attente."""
+    if LABEL_RECHERCHE not in {l["name"] for l in issue.get("labels") or []}:
+        return None
+    r = config.get("recherche") or {}
+    if r.get("file_auto") is True:
+        return None
+    compte = (r.get("compte") or "").strip().lower()
+    if not compte:
+        return "proposition du researcher : recherche.compte absent de la config, relecture invérifiable"
+    try:
+        derniers = (poseurs or poseurs_ok)(config["depot"], issue["number"])
+    except RuntimeError as e:
+        return f"proposition du researcher : relecture invérifiable ({e})"
+    if not derniers or derniers[-1].lower() == compte:
+        return f"proposition du researcher : {LABEL_OK} à poser par un humain après relecture"
+    return None
+
+
 def cmd_file(config: dict) -> None:
     champ = champion(config)
     if champ and not Path(champ["score_json"]).exists():
@@ -318,7 +351,12 @@ def cmd_file(config: dict) -> None:
     faits = lire_json(config["donnees"] / "faits.json", {})
     pretes, signalees = candidates(sortie)
     attente = list(signalees)
+    par_numero = {i["number"]: i for i in sortie}
     for exp in pretes:
+        refus = refus_relecture(config, par_numero[exp["issue"]])
+        if refus:
+            attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": refus})
+            continue
         commit = branche_existe(config["depot"], exp["branche"])
         if not commit:
             attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": f"branche {exp['branche']} absente : à préparer"})
@@ -608,7 +646,10 @@ def fichiers_suivi(config: dict) -> dict[str, str | None]:
     mesures, courant = mesures_suivi(config)
     journal = (donnees / JOURNAL).read_text(encoding="utf-8").splitlines()[-JOURNAL_MAX:] if (donnees / JOURNAL).exists() else []
     arret = donnees / "arret"
+    # Les findings du researcher (#39, tools/factory/recherche.py), au chemin de photo-factory : le pilote les relève là.
+    findings = donnees / "recherche" / "findings.md"
     return {
+        "research-agent/findings.md": suivi.sans_chemin(findings.read_text(encoding="utf-8")) if findings.exists() else None,
         "tester/leaderboard.md": suivi.leaderboard(mesures, courant or ""),
         "tester/scores.jsonl": suivi.scores_jsonl(mesures),
         "clock/log.jsonl": "".join(l + "\n" for l in journal if l.strip()),

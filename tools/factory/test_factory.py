@@ -603,7 +603,8 @@ class Installeur(unittest.TestCase):
         horaire = texte[texte.index("function Horaire") :]
         horaire = horaire[: horaire.index("\n}\n")]
         self.assertIn("$Trigger.Repetition.StopAtDurationEnd = $false", horaire)
-        self.assertEqual(texte.count("Horaire (New-ScheduledTaskTrigger"), 2)  # les deux déclencheurs répétés passent par Horaire
+        # Les déclencheurs répétés passent tous par Horaire : semaine, week-end et researcher (#39).
+        self.assertEqual(texte.count("Horaire (New-ScheduledTaskTrigger"), 3)
 
 
 if __name__ == "__main__":

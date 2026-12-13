@@ -2,13 +2,14 @@
 
 ## État courant
 
-_Mis à jour le 2026-12-13_
+_Mis à jour le 2026-12-14_
 
 - **Objectif** : fiabiliser l'analyse des sauts (suivi du sauteur, vols, figures) en mesurant chaque changement sur un banc d'essai, avant de l'activer dans l'appli.
 - **En cours** :
   - Moteur expérimental (détecteur HumanArt + rtmpose-humanart, pistes 1-2, #8 fusionnée) ; relecture des vols activée par défaut avec ce moteur (#12, #14 fusionnée). Le défaut de l'appli reste mediapipe.
   - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu **57,5** (#15, choix du sauteur sur AQA, retenue et fusionnée le 11/12, PR #27 ; avant : 52,4) ; références du sauteur corrigées (#18, #19).
   - Factory (#13) en semaine 18 h-8 h et du vendredi 18 h au lundi 8 h (#24), en priorité basse sans blocage sur la charge (#22), une expérience à la fois ; les répétitions des déclencheurs ne tuent plus la passe (12/12). #16 (témoin) : 57,5, écart nul ; #23 (axe du tronc) 55,2 et #30 (RePoGen) 54,2, non retenues ; en file #34, #36, #37, #38. Suivi publié dans un dépôt privé (#20).
+  - Researcher automatique (#39, `tools/factory/recherche.py`, agent `factory-researcher`) : quand la file a moins de 2 expériences prêtes, une passe Claude prépare 2-3 expériences (issue + branche testée) et tient des findings publiés dans le dépôt privé du suivi ; 2 passes/jour au plus, hors créneau seulement à moins de 6 h du prochain, arrêt après 2 passes vides ; ses issues (label `recherche`) attendent `claude:ok` d'un humain sauf `file_auto` (risque d'injection depuis le web : décision de Nicolas ; la factory vérifie que le label vient d'un autre compte que `recherche.compte`). **Pas encore activé** : il faut un compte GitHub propre à la passe sur le serveur (`recherche.actif` de la config, puis `installer.ps1`).
   - Suivi de l'amont (#28, workflow « Amont », `tools/amont/`) : chaque jour à 14 h UTC, fusionne l'amont dans `main` si la fusion est propre et la CI verte ; sinon, issue « amont : conflit ». Les nouveautés de l'analyse entrent dans la file de la factory. Amont à jour le 11/12 (#29 RePoGen, #35 banc de pose et plan « third look »). Expériences : #30 (RePoGen, poids sous GPL-3.0), #34 (fusion de trois lectures, branche `factory/fusion-3-lectures`).
   - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`) ; pistes ajoutées après coup aux sauts sans proposition (`make notation-pistes`, website#199).
   - Temps de traitement (#25, `docs/attente-telephone.md`) : temps par étape au banc et au classement ; calcul par s de vidéo prod 5,8 s, dernier retenu 20,6 s (60 % dans le détecteur HumanArt). Attente sur tel : facteur à mesurer sur iPhone par Nicolas. Budget fixé : attente au plus égale à la durée de la vidéo, si les mesures le permettent (#25).

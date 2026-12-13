@@ -6,16 +6,27 @@
 #
 #   pwsh tools/factory/installer.ps1 -Config <config.json> [-TaskName TrampoVision-factory]
 #   pwsh tools/factory/installer.ps1 -Remove [-TaskName TrampoVision-factory]
+#
+# Le researcher (#39, tools/factory/recherche.py) a sa propre tâche, `<TaskName>-recherche`, inscrite seulement si la config a
+# « recherche.actif » à vrai (retirée sinon) : chaque heure, tous les jours, elle regarde si une passe de recherche est due.
 param(
   [string]$Config,
   [string]$TaskName = 'TrampoVision-factory',
   [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
+$TaskRecherche = "$TaskName-recherche"
+
+function Retirer([string]$Nom) {
+  if (Get-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue) {
+    Unregister-ScheduledTask -TaskName $Nom -Confirm:$false
+    Write-Output "tâche $Nom retirée"
+  }
+}
 
 if ($Remove) {
-  Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-  Write-Output "tâche $TaskName retirée"
+  Retirer $TaskName
+  Retirer $TaskRecherche
   return
 }
 if (-not $Config -or -not (Test-Path $Config)) { throw 'il faut -Config <config.json> (voir tools/factory/README.md)' }
@@ -51,3 +62,21 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Execution
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
   -Description "TrampoVision : factory, une expérience à la fois sur le banc, en semaine $debut-$fin et le week-end en continu (tools/factory/nuit.ps1)" -Force | Out-Null
 Write-Output "tâche $TaskName inscrite : créneaux du lundi au vendredi à $debut, fin à $fin le lendemain$(if ($weekEnd) { ' (vendredi : lundi)' }), pour $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+
+# --- le researcher (#39) : chaque heure, tous les jours ; recherche.py décide s'il faut une passe (file, plafonds, créneau).
+if ($c.recherche.actif -eq $true) {
+  $python = $c.python ?? (Get-Command python).Source
+  $duree = [int]($c.recherche.duree_max_min ?? 240)
+  $actionR = New-ScheduledTaskAction -Execute $python `
+    -Argument "`"$(Join-Path $PSScriptRoot 'recherche.py')`" passe --config `"$Config`"" -WorkingDirectory (Split-Path (Split-Path $PSScriptRoot))
+  $triggerR = Horaire (New-ScheduledTaskTrigger -Daily -At 00:00) (New-TimeSpan -Hours 23 -Minutes 59)
+  # Une passe à la fois (IgnoreNew, en plus du verrou de recherche.py) ; le plafond de la tâche laisse à recherche.py le temps
+  # d'arrêter lui-même une passe trop longue.
+  $settingsR = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes ($duree + 60)) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
+  Register-ScheduledTask -TaskName $TaskRecherche -Action $actionR -Trigger $triggerR -Principal $principal -Settings $settingsR `
+    -Description 'TrampoVision : researcher de la factory, une passe de recherche quand la file se vide (tools/factory/recherche.py)' -Force | Out-Null
+  Write-Output "tâche $TaskRecherche inscrite : chaque heure, une passe de recherche si la file a besoin d'expériences"
+} else {
+  Retirer $TaskRecherche
+}

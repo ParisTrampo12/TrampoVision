@@ -93,12 +93,13 @@ Le suivi de la factory est publié au format de photo-factory, pour la page Fact
 seul rédacteur : chaque passage réécrit tout depuis l'état des données, si bien qu'une publication manquée (réseau) est rattrapée
 par la suivante.
 
-| fichier                 | contenu                                                                                                                                                                                                                                              |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tester/leaderboard.md` | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids). Avec le score : le mode, le calcul par s de vidéo et l'attente estimée sur tel (#25, `docs/attente-telephone.md`), qui ne changent pas l'ordre |
-| `tester/scores.jsonl`   | une ligne par mesure : expériences (`#<issue>/<commit>`), prod (`prod/mediapipe`), départ (`retenu/…`)                                                                                                                                               |
-| `clock/log.jsonl`       | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début                                                                                                                                            |
-| `clock/stopped`         | présent quand le fichier `arret` des données existe                                                                                                                                                                                                  |
+| fichier                      | contenu                                                                                                                                                                                                                                              |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tester/leaderboard.md`      | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids). Avec le score : le mode, le calcul par s de vidéo et l'attente estimée sur tel (#25, `docs/attente-telephone.md`), qui ne changent pas l'ordre |
+| `tester/scores.jsonl`        | une ligne par mesure : expériences (`#<issue>/<commit>`), prod (`prod/mediapipe`), départ (`retenu/…`)                                                                                                                                               |
+| `clock/log.jsonl`            | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début                                                                                                                                            |
+| `research-agent/findings.md` | les findings du researcher (#39), quand il y en a                                                                                                                                                                                                    |
+| `clock/stopped`              | présent quand le fichier `arret` des données existe                                                                                                                                                                                                  |
 
 Ici le score est sur 100 et **plus haut = mieux** (la factory photo mesure une erreur : plus bas = mieux). Le dernier retenu est
 marqué « dernier retenu » dans `what`. Seuls des scores, des titres d'issues, des commits et des dates sortent : ni vidéo, ni
@@ -109,6 +110,88 @@ Un banc sans score (poste occupé ou mal monté, banc arrêté 30 min après la 
 pause, dans le même créneau s'il en reste le temps ; à la deuxième fois sur le même commit, il est rapporté comme échec et
 n'est plus relancé. Un nouveau commit sur la branche (ou retirer
 `statut:à-valider`) remet l'expérience en file. Sans le score du dernier retenu, rien ne se lance.
+
+## Le researcher (`recherche.py`, #39)
+
+Sans lui, la file ne se remplit que par des sessions lancées à la main, et la factory s'est retrouvée à vide deux fois le
+week-end du 12/12. Le researcher est une session Claude sans surveillance (agent `factory-researcher`,
+`.claude/agents/factory-researcher.md`, sur le modèle du research-agent de photo-factory) qui part seule quand la file a
+moins de `seuil` expériences prêtes (pas encore passées au banc sur le commit de leur branche). Une passe :
+
+1. relit les derniers résultats de la factory et les composantes faibles du dernier retenu, vidéo par vidéo ;
+2. fait une revue d'erreurs sur le jeu du banc, une question par passe ;
+3. regarde l'amont (nouveautés de l'auteur d'origine pas encore essayées, suivi quotidien #28) et la littérature ;
+4. prépare `a_preparer` expériences, une idée chacune : branche `factory/<nom>` testée (`make check`) et poussée sur le fork,
+   issue `factory` + `recherche` avec son bloc de réglages. Elle ne fusionne rien et ne touche pas au juge ;
+5. réécrit les **findings** (`recherche/findings.md` des données, hors du dépôt) : questions pour Nicolas en tête, où en est la
+   factory, où se perd le score, expériences essayées, genres écartés, pistes ouvertes, sources. Ils sont publiés dans le
+   dépôt privé du suivi (`research-agent/findings.md`) au passage suivant de `factory.py publier` ; le pilote les relève là.
+
+**Relecture humaine (par défaut).** Une session sans surveillance qui lit le web et pousse du code que le serveur exécute peut
+être détournée par une page piégée. Par défaut (`file_auto` à faux), ses issues n'ont donc **pas** `claude:ok` : elles entrent
+en file quand un humain a relu la branche et ajouté le label. Avec `file_auto` à vrai, le researcher le pose lui-même et ses
+expériences passent au banc sans relecture : c'est une décision de Nicolas. Dans les deux cas, ses propositions en attente
+de relecture comptent avec la file : tant qu'il y en a assez, aucune passe ne repart.
+
+La relecture est vérifiée par la factory, pas seulement demandée à l'agent : `factory.py file` ne prend une issue `recherche`
+que si le dernier `claude:ok` a été posé par un autre compte GitHub que celui de la passe (`recherche.compte`, lu dans les
+événements de l'issue) ; sans `compte`, `recherche.py` refuse de démarrer. La passe doit donc travailler avec **son propre
+compte GitHub** (`env`, par exemple `GH_CONFIG_DIR` d'un `gh` connecté à ce compte, aussi utilisé par git), qui peut ouvrir des
+issues et pousser des branches sur le fork. **Reste ouvert** : si ce compte peut pousser sur `main`, une passe détournée pourrait
+y pousser du code que la factory exécute ; une protection de `main` (ou un compte sans ce droit) le ferme.
+
+Quand une passe part (`recherche.py doit` le dit sans rien lancer) :
+
+| règle             | réglage (`recherche` de la config) | défaut                                                                                                 |
+| ----------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| file trop courte  | `seuil`                            | moins de 2 expériences prêtes ou à relire                                                              |
+| une à la fois     | verrou + tâche `IgnoreNew`         | une passe morte (redémarrage) ne bloque plus                                                           |
+| plafond par jour  | `max_par_jour`                     | 2 passes commencées par jour                                                                           |
+| écart minimal     | `ecart_min_h`                      | 2 h entre deux débuts                                                                                  |
+| hors créneau      | `avance_h`                         | seulement si le prochain créneau commence dans les 6 h                                                 |
+| durée             | `duree_max_min`                    | 240 min, puis la session et ses enfants sont arrêtés                                                   |
+| deux passes vides | `recherche/arret` des données      | deux passes vides de suite : arrêt jusqu'à ce qu'un humain retire le fichier ; une panne ne compte pas |
+
+Une passe **réussit** quand au moins une issue `factory` ouverte pendant la passe a sa branche sur GitHub (même déjà passée au
+banc ou en attente de relecture) ; finie sans cela, elle est **vide** ; erreur, délai dépassé ou GitHub injoignable,
+**échec** (compté dans le plafond du jour, pas dans l'arrêt). Chaque passe écrit une ligne `run: research-agent` dans le journal
+(publié en `clock/log.jsonl`) et son journal complet dans `recherche/passe-<date>.log` des données. Le fichier `arret` de la
+factory suspend aussi le researcher.
+
+Réglages (facultatifs sauf `actif`) :
+
+```json
+"recherche": {
+  "actif": true,
+  "file_auto": false,
+  "compte": "<compte GitHub de la passe>",
+  "env": { "GH_CONFIG_DIR": "<gh connecté à ce compte>" },
+  "seuil": 2,
+  "a_preparer": 3,
+  "max_par_jour": 2,
+  "ecart_min_h": 2,
+  "avance_h": 6,
+  "duree_max_min": 240,
+  "commande": ["claude"],
+  "modele": null,
+  "permissions": "bypassPermissions",
+  "arbre": null
+}
+```
+
+`commande` : Claude Code tel qu'il se lance sur le poste (connecté au compte qui paie les passes) ; `modele` : sinon celui de
+l'agent (opus) ; `arbre` : l'arbre de travail de la passe, par défaut `.claude/worktrees/recherche` du clone de la factory,
+remis sur `origin/main` à chaque passe. La session tourne en priorité basse, sans demande d'autorisation (personne ne
+répondrait) : `gh` et git doivent pouvoir créer des issues et pousser des branches sur le fork, jamais chez l'auteur d'origine
+(`upstream` sans adresse de poussée).
+
+```powershell
+pwsh tools/factory/installer.ps1 -Config <config.json>                                  # inscrit aussi TrampoVision-factory-recherche si recherche.actif
+python tools/factory/recherche.py doit --config <config.json>                           # faut-il une passe maintenant ? ne lance rien
+python tools/factory/recherche.py passe --config <config.json>                          # une passe si elle est due (ce que fait la tâche)
+```
+
+Sans `recherche.actif` à vrai, `installer.ps1` retire la tâche du researcher : la factory tourne comme avant.
 
 ## Installer (serveur)
 
@@ -171,7 +254,8 @@ les analyses du dernier retenu (`make banc JEU=<nouveau jeu> OUT=<copie des anal
 mediapipe>`, dans `prod`). Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
 retenue (« pas comparable ») : deux juges différents, l'écart ne dirait rien du code.
 
-Fichiers d'état (dans `donnees`) : `creneau.json` (le créneau en cours : passées au banc, bilans faits, fini), `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
+Fichiers d'état (dans `donnees`) : `recherche/` (le researcher : `findings.md`, `etat.json`, `verrou.json`, `arret`,
+journaux des passes), `creneau.json` (le créneau en cours : passées au banc, bilans faits, fini), `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
 `essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees.json` (durées des
 bancs réussis), `journal.jsonl` (bancs et nuits, publié en `clock/log.jsonl`), `publication/` (le clone du dépôt de suivi).
 
