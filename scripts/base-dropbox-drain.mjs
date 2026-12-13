@@ -47,6 +47,7 @@ import {
   freeName,
   isVideo,
   knownEntries,
+  nextId,
   parseCsv,
   safeName,
   settledFiles,
@@ -186,7 +187,8 @@ async function replace(tmp, path) {
 async function appendToManifest(record) {
   const { header, rows, sep } = readManifest(manifestPath);
   if (knownEntries(header, rows).hashes.has(record.empreinte)) return false;
-  rows.push(toRow(header, record));
+  // The id is given against the file as it is now, like base-add.ts does.
+  rows.push(toRow(header, { ...record, id: nextId(header, rows) }));
   mkdirSync(dirname(manifestPath), { recursive: true });
   const tmp = `${manifestPath}.tmp`;
   writeFileSync(tmp, '﻿' + writeCsv([header, ...rows], sep), 'utf8');
@@ -275,6 +277,8 @@ for (const key of ready) {
         empreinte: hash,
         ...(tech ?? {}),
         utilisable: 'a evaluer',
+        indice: 'depot Dropbox',
+        ajoute_le: new Date().toLocaleDateString('sv-SE'), // local date, AAAA-MM-JJ
         raison: tech ? 'depot Dropbox, pas encore regarde' : 'depot Dropbox, ffprobe ne lit pas le fichier',
       });
     } catch (err) {
