@@ -2,17 +2,17 @@
 
 ## État courant
 
-_Mis à jour le 2026-12-11_
+_Mis à jour le 2026-12-13_
 
 - **Objectif** : fiabiliser l'analyse des sauts (suivi du sauteur, vols, figures) en mesurant chaque changement sur un banc d'essai, avant de l'activer dans l'appli.
 - **En cours** :
   - Moteur expérimental (détecteur HumanArt + rtmpose-humanart, pistes 1-2, #8 fusionnée) ; relecture des vols activée par défaut avec ce moteur (#12, #14 fusionnée). Le défaut de l'appli reste mediapipe.
   - Banc d'essai (#10, `make banc`) : score sur 100 sur un jeu figé. Prod (mediapipe) **29,2**, dernier retenu **57,5** (#15, choix du sauteur sur AQA, retenue et fusionnée le 11/12, PR #27 ; avant : 52,4) ; références du sauteur corrigées (#18, #19).
-  - Factory (#13) en semaine 18 h-8 h et du vendredi 18 h au lundi 8 h (#24), en priorité basse sans blocage sur la charge (#22), une expérience à la fois : file #16 (témoin : bruit du banc, mémoire), puis #23 (lecture redressée selon l'axe du tronc, branche `factory/axe-tronc`). Suivi publié dans un dépôt privé (#20).
-  - Suivi de l'amont (#28, workflow « Amont », `tools/amont/`) : chaque jour à 14 h UTC, fusionne l'amont dans `main` si la fusion est propre et la CI verte ; sinon, issue « amont : conflit ». Les nouveautés de l'analyse entrent dans la file de la factory. Amont à jour le 11/12 (#29 RePoGen, #35 banc de pose et plan « third look »). Expériences : #30 (RePoGen, modèle fabriqué sur le serveur, poids sous GPL-3.0), #34 (fusion de trois lectures, à préparer).
-  - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`).
-  - Temps de traitement (#25, `docs/attente-telephone.md`) : temps par étape au banc et au classement ; calcul par s de vidéo prod 5,8 s, dernier retenu 20,6 s (60 % dans le détecteur HumanArt). Attente sur tel : facteur à mesurer sur iPhone par Nicolas. Le temps ne décide encore de rien : budget d'attente à fixer par Nicolas.
-- **Prochaine étape** : lire #16 (témoin sur `main`, qui contient #15 : bruit du banc, à comparer à 57,5), puis #23 (`factory/axe-tronc`, rebasée sur ce `main`), et fixer le plafond mémoire (#13 ; banc humanart : 2,2 Go).
+  - Factory (#13) en semaine 18 h-8 h et du vendredi 18 h au lundi 8 h (#24), en priorité basse sans blocage sur la charge (#22), une expérience à la fois ; les répétitions des déclencheurs ne tuent plus la passe (12/12). #16 (témoin) : 57,5, écart nul ; #23 (axe du tronc) 55,2 et #30 (RePoGen) 54,2, non retenues ; en file #34, #36, #37, #38. Suivi publié dans un dépôt privé (#20).
+  - Suivi de l'amont (#28, workflow « Amont », `tools/amont/`) : chaque jour à 14 h UTC, fusionne l'amont dans `main` si la fusion est propre et la CI verte ; sinon, issue « amont : conflit ». Les nouveautés de l'analyse entrent dans la file de la factory. Amont à jour le 11/12 (#29 RePoGen, #35 banc de pose et plan « third look »). Expériences : #30 (RePoGen, poids sous GPL-3.0), #34 (fusion de trois lectures, branche `factory/fusion-3-lectures`).
+  - Clips de notation : plan de remplacement sans perdre de note (#17, `make notation-plan`) ; pistes ajoutées après coup aux sauts sans proposition (`make notation-pistes`, website#199).
+  - Temps de traitement (#25, `docs/attente-telephone.md`) : temps par étape au banc et au classement ; calcul par s de vidéo prod 5,8 s, dernier retenu 20,6 s (60 % dans le détecteur HumanArt). Attente sur tel : facteur à mesurer sur iPhone par Nicolas. Budget fixé : attente au plus égale à la durée de la vidéo, si les mesures le permettent (#25).
+- **Prochaine étape** : lire #34, puis #36 à #38, et fixer le plafond mémoire (#13 ; banc humanart : 2,2 Go).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
   - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai du fork en ligne sur https://paristrampo12.com/trampovision/ (website#192) : défaut MediaPipe, moteur HumanArt dans les outils avancés ; republier un commit (simulation sans `envoyer=true`) : `gh workflow run trampovision-appli.yml -R ParisTrampo12/website -f ref=<commit> -f envoyer=true`, jamais automatiquement. Le lien « vision » du site reste sur l'appli de l'auteur d'origine. Liens entre pages relatifs (`./review.html`) : l'appli vit sous un sous-chemin.
