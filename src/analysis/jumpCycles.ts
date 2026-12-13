@@ -620,8 +620,10 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
         turnsSinceTakeoff[i] = held;
         completedRotations[i] = heldDone;
       }
-      const base = interpolateAt(time, orientation, c.takeoffTimeS!) ?? orientation[c.takeoff];
       const last = c.landing ?? n - 1;
+      // A takeoff placed where the athlete was not seen (completeHalfFlights, bedLevelEnds): the count starts at the first orientation read.
+      let base = interpolateAt(time, orientation, c.takeoffTimeS!) ?? orientation[c.takeoff];
+      for (let i = c.takeoff; !Number.isFinite(base) && i <= last; i++) base = orientation[i];
       for (let i = c.takeoff; i <= last; i++) {
         const deg = orientation[i] - base;
         turnsSinceTakeoff[i] = Number.isFinite(deg) ? deg / 360 : NaN;
