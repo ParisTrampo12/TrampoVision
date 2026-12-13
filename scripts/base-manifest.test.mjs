@@ -8,6 +8,7 @@ import {
   freeName,
   isVideo,
   knownEntries,
+  nextId,
   parseCsv,
   safeName,
   settledFiles,
@@ -42,6 +43,26 @@ describe('manifest columns', () => {
     const header = ["Chemin d'origine", 'Durée', 'Angle de vue', 'Notes'];
     expect(columnIndex(header)).toMatchObject({ chemin: 0, duree_s: 1, angle: 2, drive_id: -1 });
     expect(toRow(header, { chemin: 'p', duree_s: '3.0', drive_id: 'x' })).toEqual(['p', '3.0', '', '']);
+  });
+
+  it('fills the columns base-add.ts fills: id, width, height, hint, date added', () => {
+    const header = ['id', 'chemin', 'largeur', 'hauteur', 'indice', 'ajoute_le'];
+    const row = { id: 'v010', chemin: 'p', largeur: '1080', hauteur: '1920', indice: 'depot', ajoute_le: '2026-12-14' };
+    expect(toRow(header, row)).toEqual(['v010', 'p', '1080', '1920', 'depot', '2026-12-14']);
+  });
+
+  it('gives the next vNNN id, and none without an id column', () => {
+    const header = ['chemin', 'id'];
+    expect(nextId(header, [])).toBe('v001');
+    expect(
+      nextId(header, [
+        ['a', 'v009'],
+        ['b', ''],
+        ['c', 'x12'],
+        ['d', 'v539'],
+      ]),
+    ).toBe('v540');
+    expect(nextId(['chemin'], [['a']])).toBe('');
   });
 
   it('knows the videos already listed, by Drive id or by path (case-insensitive)', () => {
@@ -90,6 +111,8 @@ describe('describeProbe', () => {
       date: '2026-11-30',
       duree_s: '12.3',
       resolution: '1920x1080',
+      largeur: '1920',
+      hauteur: '1080',
       fps: '29.97',
       codec: 'hevc',
       orientation: 'paysage',
@@ -99,7 +122,12 @@ describe('describeProbe', () => {
   it('swaps width and height for a phone video turned a quarter', () => {
     const turned = structuredClone(base);
     turned.streams[1].side_data_list = [{ rotation: -90 }];
-    expect(describeProbe(turned)).toMatchObject({ resolution: '1080x1920', orientation: 'portrait' });
+    expect(describeProbe(turned)).toMatchObject({
+      resolution: '1080x1920',
+      largeur: '1080',
+      hauteur: '1920',
+      orientation: 'portrait',
+    });
     const tagged = structuredClone(base);
     tagged.streams[1].tags = { rotate: '270' };
     expect(describeProbe(tagged)).toMatchObject({ orientation: 'portrait' });

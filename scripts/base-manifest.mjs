@@ -38,6 +38,12 @@ const ALIASES = {
   contexte: ['contexte', 'competition_ou_entrainement', 'type'],
   utilisable: ['utilisable'],
   raison: ['raison', 'pourquoi', 'commentaire', 'remarque'],
+  // Columns that base-add.ts (src/eval/videoBase.ts) fills: a row without its id is not named by base-eval.
+  id: ['id'],
+  largeur: ['largeur', 'width'],
+  hauteur: ['hauteur', 'height'],
+  indice: ['indice'],
+  ajoute_le: ['ajoute_le', 'date_ajout'],
 };
 
 /** Lowercase, strip accents and punctuation: "Chemin d'origine" -> "chemin_d_origine". */
@@ -120,6 +126,17 @@ export function toRow(header, record) {
   return row;
 }
 
+/**
+ * The id of a new row, as base-add.ts gives it (src/eval/videoBase.ts nextId): v + one more than the highest vNNN of the
+ * id column, on three digits at least. Empty when the manifest has no id column.
+ */
+export function nextId(header, rows) {
+  const i = columnIndex(header).id;
+  if (i < 0) return '';
+  const max = rows.reduce((m, r) => Math.max(m, Number(/^v(\d+)$/.exec(r[i] ?? '')?.[1] ?? 0)), 0);
+  return `v${String(max + 1).padStart(3, '0')}`;
+}
+
 /** Drive ids, paths and content hashes already in the manifest, to skip videos imported before. */
 export function knownEntries(header, rows) {
   const index = columnIndex(header);
@@ -194,6 +211,8 @@ export function describeProbe(probe, fallbackDate = '') {
     date: created ? String(created).slice(0, 10) : '',
     duree_s: Number.isFinite(duration) ? duration.toFixed(1) : '',
     resolution: width && height ? `${width}x${height}` : '',
+    largeur: width ? String(width) : '',
+    hauteur: height ? String(height) : '',
     fps: rate(video.avg_frame_rate) || rate(video.r_frame_rate),
     codec: video.codec_name ?? '',
     orientation: !width || !height ? '' : width > height ? 'paysage' : width < height ? 'portrait' : 'carre',
