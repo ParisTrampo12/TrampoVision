@@ -47,6 +47,12 @@ export interface JumpOptions {
    * bed (completeHalfFlights). Issue #36 of the factory: such flights were dropped from the count of skills and the time in the air.
    */
   completeHalfFlights: boolean;
+  /**
+   * A takeoff or a landing read high in the air, at the edge of a stretch where the athlete was not seen (lost near the bed), is moved
+   * along the flight's parabola down to the clip's bed level (bedLevelEnds). Factory experiment: such flights came out up to 0.5 s
+   * short, and the time in the air with them.
+   */
+  bedLevelEnds: boolean;
 }
 
 /**
@@ -59,6 +65,7 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
   minApexSeparationS: 0.3,
   maxFlightS: 2.5,
   completeHalfFlights: true,
+  bedLevelEnds: true,
 };
 
 /** A completed end stays at least this far from the bed contact of the jump next to it, seconds (a bed contact lasts longer). */
@@ -128,6 +135,102 @@ export function completeHalfFlights(cycles: JumpCycle[], input: JumpInput, maxFl
       quarterTurns,
       completedRotations: quarterTurns === null ? null : Math.trunc(quarterTurns / 4),
       complete: true,
+    };
+  });
+}
+
+/** An end read more than this above the clip's bed level was read in the air (bedLevelEnds), meters. */
+const BED_TOLERANCE_M = 0.3;
+/** The bed level is this quantile of the heights of the ends read on fitted flights: most ends are read near the bed. */
+const BED_QUANTILE = 0.25;
+/** Fewer ends than this, and the bed level is not estimated. */
+const BED_MIN_ENDS = 4;
+
+/**
+ * Moves the ends of the flights read high in the air down to the bed (`JumpOptions.bedLevelEnds`), in place. The athlete lost near
+ * the bed is seen again only in the air: the takeoff is then read at the first frame seen, metres above the bed, and the flight comes
+ * out short. Every flight leaves and meets the same bed, so the clip has one bed level: the lower quartile of the end heights of the
+ * flights with a fitted apex of plausible gravity. An end more than `BED_TOLERANCE_M` above it is moved along the flight's parabola
+ * (apex and gravity as fitted) down to that level, only:
+ *  - if the athlete was not seen at all between the new and the old place of the end (a height read there means the end was right,
+ *    or the jump is a drop that leaves the bed lower);
+ *  - away from the apex (a flight only gets longer), within the clip, `MIN_CONTACT_S` at least from the bed contact of the jump next
+ *    to it, and for a flight no longer than `maxFlightS`.
+ * Unlike the other ends, the moved one lies where nothing was seen: the rotation keeps the value read between the ends that were
+ * seen (a lower bound: an unknown rotation would lose the flight from the count of skills).
+ */
+export function bedLevelEnds(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
+  const { time, height, x } = input;
+  const plausible = (g: number | null): g is number => g !== null && g > 0.4 * GRAVITY && g < 2.5 * GRAVITY;
+  const ends = cycles
+    .filter((c) => c.complete && plausible(c.impliedGravityMps2))
+    .flatMap((c) => [c.takeoffHeightM, c.landingHeightM])
+    .filter((h): h is number => h !== null && Number.isFinite(h))
+    .sort((a, b) => a - b);
+  if (ends.length < BED_MIN_ENDS) return;
+  const bed = ends[Math.floor(BED_QUANTILE * (ends.length - 1))];
+  const first = time[Math.max(0, height.findIndex(Number.isFinite))];
+  let lastIndex = height.length - 1;
+  while (lastIndex > 0 && !Number.isFinite(height[lastIndex])) lastIndex--;
+  const last = time[lastIndex];
+  // Not seen at all strictly between two times (the frame of the old end excepted), and at least one frame there.
+  const unseen = (from: number, to: number, oldEnd: number | null) => {
+    let frames = 0;
+    for (let i = 0; i < time.length; i++) {
+      if (time[i] <= from || time[i] >= to || i === oldEnd) continue;
+      if (Number.isFinite(height[i])) return false;
+      frames++;
+    }
+    return frames > 0;
+  };
+  cycles.forEach((c, k) => {
+    const g = c.impliedGravityMps2;
+    if (!c.complete || !plausible(g) || c.apexHeightM - bed <= BED_TOLERANCE_M) return;
+    const half = Math.sqrt((2 * (c.apexHeightM - bed)) / g);
+    let tT = c.takeoffTimeS!;
+    let tL = c.landingTimeS!;
+    const prevLanding = k > 0 ? cycles[k - 1].landingTimeS : first;
+    const nextTakeoff = k < cycles.length - 1 ? cycles[k + 1].takeoffTimeS : last;
+    const high = (h: number | null) => h !== null && h > bed + BED_TOLERANCE_M;
+    if (
+      high(c.takeoffHeightM) &&
+      c.apexTimeS - half < tT &&
+      prevLanding !== null &&
+      c.apexTimeS - half >= prevLanding + MIN_CONTACT_S &&
+      unseen(c.apexTimeS - half, tT, c.takeoff)
+    )
+      tT = c.apexTimeS - half;
+    if (
+      high(c.landingHeightM) &&
+      c.apexTimeS + half > tL &&
+      nextTakeoff !== null &&
+      c.apexTimeS + half <= nextTakeoff - MIN_CONTACT_S &&
+      unseen(tL, c.apexTimeS + half, c.landing)
+    )
+      tL = c.apexTimeS + half;
+    if ((tT === c.takeoffTimeS && tL === c.landingTimeS) || tL - tT > maxFlightS) return;
+    const movedT = tT !== c.takeoffTimeS;
+    const movedL = tL !== c.landingTimeS;
+    const xT = movedT ? interpolateAt(time, x, tT) : c.xTakeoffM;
+    const xL = movedL ? interpolateAt(time, x, tL) : c.xLandingM;
+    const takeoffHeightM = movedT ? bed : c.takeoffHeightM;
+    cycles[k] = {
+      ...c,
+      takeoff: movedT ? Math.min(nearestIndex(time, tT), c.apex - 1) : c.takeoff,
+      landing: movedL ? Math.max(nearestIndex(time, tL), c.apex + 1) : c.landing,
+      takeoffTimeS: tT,
+      landingTimeS: tL,
+      flightTimeS: tL - tT,
+      timeToApexS: c.apexTimeS - tT,
+      takeoffHeightM,
+      landingHeightM: movedL ? bed : c.landingHeightM,
+      riseM: takeoffHeightM === null ? null : c.apexHeightM - takeoffHeightM,
+      takeoffVyMps: movedT ? null : c.takeoffVyMps,
+      landingVyMps: movedL ? null : c.landingVyMps,
+      ballisticTakeoffVyMps: GRAVITY * (c.apexTimeS - tT),
+      xTakeoffM: xT,
+      xLandingM: xL,
+      horizontalDisplacementM: xT !== null && xL !== null ? xL - xT : null,
     };
   });
 }
@@ -484,6 +587,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
     };
   });
   if (o.completeHalfFlights) completeHalfFlights(measured, input, o.maxFlightS);
+  if (o.bedLevelEnds) bedLevelEnds(measured, input, o.maxFlightS);
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c) => !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)

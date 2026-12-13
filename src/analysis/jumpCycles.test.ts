@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_JUMP_OPTIONS,
+  bedLevelEnds,
   completeHalfFlights,
   detectJumps,
   GRAVITY,
@@ -209,6 +210,77 @@ describe('detectJumps', () => {
       const { cycles } = detectJumps(cut.input);
       expect(cycles[0].complete).toBe(false);
       expect(cycles[2].complete).toBe(false);
+    });
+  });
+
+  describe('bedLevelEnds (factory)', () => {
+    const LATE_S = 0.25;
+    /**
+     * The routine's flights as read, with the second one's takeoff (or landing) read LATE_S too far inside the flight, high in the
+     * air, and the athlete not seen between the real end and the one read, as when they are lost near the bed.
+     */
+    function readHigh(end: 'takeoff' | 'landing', seenAt?: number) {
+      const { input: clean, fps } = inputFrom(routine);
+      const read = detectJumps(clean, { bedLevelEnds: false }).cycles;
+      const real = read[1][`${end}TimeS`]!;
+      const moved = end === 'takeoff' ? real + LATE_S : real - LATE_S;
+      const [from, to] = end === 'takeoff' ? [real - 0.04, moved] : [moved, real + 0.04];
+      const height = Float64Array.from(clean.height, (h, i) =>
+        clean.time[i] > from && clean.time[i] < to && i !== seenAt ? NaN : h,
+      );
+      const index = Math.round((moved - clean.time[0]) * fps);
+      const cycles = read.map((c) => ({ ...c }));
+      cycles[1] = {
+        ...cycles[1],
+        [end]: index,
+        [`${end}TimeS`]: moved,
+        [`${end}HeightM`]: clean.height[index],
+        flightTimeS: read[1].flightTimeS! - LATE_S,
+      };
+      return { input: { ...clean, height }, read, cycles, real, fps };
+    }
+
+    it('moves a takeoff read in the air back down to the bed, keeping the rotation that was read', () => {
+      const { input, read, cycles, real } = readHigh('takeoff');
+      expect(cycles[1].takeoffHeightM!).toBeGreaterThan(0.5);
+      bedLevelEnds(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      near(cycles[1].takeoffTimeS, real, 0.04);
+      near(cycles[1].flightTimeS, read[1].flightTimeS!, 0.04);
+      expect(cycles[1].turns).toBe(read[1].turns);
+      expect(cycles[1].takeoff).toBeLessThan(cycles[1].apex);
+      expect(cycles[1].landingTimeS).toBe(read[1].landingTimeS);
+    });
+
+    it('moves a landing read in the air the same way', () => {
+      const { input, read, cycles, real } = readHigh('landing');
+      bedLevelEnds(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      near(cycles[1].landingTimeS, real, 0.04);
+      near(cycles[1].flightTimeS, read[1].flightTimeS!, 0.04);
+      expect(cycles[1].takeoffTimeS).toBe(read[1].takeoffTimeS);
+    });
+
+    it('leaves the end where it was read when the athlete was seen before it, or the new end would run into the jump next to it, or the flight would be too long, or the fit is not plausible', () => {
+      const a = readHigh('takeoff');
+      const seen = Math.round((a.real + 0.1 - a.input.time[0]) * a.fps);
+      const b = readHigh('takeoff', seen);
+      bedLevelEnds(b.cycles, b.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(b.cycles[1].takeoffTimeS).toBe(b.read[1].takeoffTimeS! + LATE_S);
+      const c = readHigh('takeoff');
+      c.cycles[0] = { ...c.cycles[0], landingTimeS: c.real - 0.05 };
+      bedLevelEnds(c.cycles, c.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(c.cycles[1].takeoffTimeS).toBe(c.real + LATE_S);
+      const d = readHigh('takeoff');
+      bedLevelEnds(d.cycles, d.input, d.read[1].flightTimeS! - 0.1);
+      expect(d.cycles[1].takeoffTimeS).toBe(d.real + LATE_S);
+      const e = readHigh('takeoff');
+      e.cycles[1] = { ...e.cycles[1], impliedGravityMps2: 2 };
+      bedLevelEnds(e.cycles, e.input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(e.cycles[1].takeoffTimeS).toBe(e.real + LATE_S);
+    });
+
+    it('changes nothing when every end is read on the bed', () => {
+      const { input } = inputFrom(routine, 0.015);
+      expect(detectJumps(input).cycles).toEqual(detectJumps(input, { bedLevelEnds: false }).cycles);
     });
   });
 
