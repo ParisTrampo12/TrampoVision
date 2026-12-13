@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   boxAt,
   bridgeOutsideFlights,
+  CONTACT_MARGIN_S,
   flightWindows,
   hipsInBox,
   inSpans,
@@ -29,7 +30,7 @@ describe('flightWindows', () => {
   const boxes = times.map(() => 100);
 
   it('finds each flight, widened by a sample on both sides', () => {
-    const spans = flightWindows(times, hips, boxes);
+    const spans = flightWindows(times, hips, boxes, 0);
     expect(spans).toHaveLength(2);
     // Airborne (above 15 px) from the sample at 0.7 s to the one at 1.8 s; the span takes one sample more on both sides.
     expect(spans[0][0]).toBeCloseTo(0.6, 5);
@@ -37,6 +38,15 @@ describe('flightWindows', () => {
     expect(spans[1][0]).toBeCloseTo(2.6, 5);
     expect(inSpans(spans, 1.2)).toBe(true);
     expect(inSpans(spans, 0.2)).toBe(false);
+  });
+
+  it('widens each flight by the bed contacts around it, by default (factory issue #38)', () => {
+    const spans = flightWindows(times, hips, boxes);
+    expect(spans).toHaveLength(2);
+    expect(spans[0][0]).toBeCloseTo(0.7 - CONTACT_MARGIN_S, 5);
+    expect(spans[0][1]).toBeCloseTo(1.8 + CONTACT_MARGIN_S, 5);
+    expect(inSpans(spans, 0.45)).toBe(true);
+    expect(inSpans(spans, 0.35)).toBe(false);
   });
 
   it('finds nothing on a jumper who stays on the bed, or without sightings', () => {

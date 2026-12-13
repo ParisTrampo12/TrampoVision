@@ -27,6 +27,12 @@ export function rereadsFlights(setting: FlightRereadSetting, engine: PoseEngineI
 const AIRBORNE_HEIGHTS = 0.15;
 /** Half-width of the window over which the bed's level (the lowest the hips get, in the picture) is taken, in seconds. */
 const BED_WINDOW_S = 1.5;
+/**
+ * Each flight window is widened by this much on both sides (seconds), at least by one sample of the first reading: the takeoff and
+ * the landing are placed by a fit over 0.3 s on each side of the bed contact (refineBoundary, jumpCycles.ts), which needs frames
+ * really read there, not the first reading's frames joined by straight lines. Factory issue #38.
+ */
+export const CONTACT_MARGIN_S = 0.3;
 /** A box is guessed between two sightings at most this far apart (seconds); further, there is nobody to read. */
 const BOX_GAP_S = 0.5;
 /** The box read: a square around the person's box, this many times its larger side (a body that turns fills a square); the pose model pads it again (cropAround). */
@@ -49,12 +55,14 @@ function median(values: readonly number[]): number {
 /**
  * The time spans (seconds, sorted, disjoint) where the jumper is in the air: hips above the bed by `AIRBORNE_HEIGHTS` of the jumper's
  * height (median box height). `hips` are in the gym's places (camera move taken out); null where the jumper was not seen. Each span is
- * widened by one sample on both sides: takeoff and landing fall between two samples.
+ * widened by `marginS` on both sides, and by one sample at least: takeoff and landing fall between two samples, and the bed contact
+ * around them is read too (CONTACT_MARGIN_S).
  */
 export function flightWindows(
   times: readonly number[],
   hips: readonly (number | null)[],
   boxHeights: readonly number[],
+  marginS = CONTACT_MARGIN_S,
 ): [number, number][] {
   const size = median(boxHeights);
   if (!size || times.length < 2) return [];
@@ -72,8 +80,8 @@ export function flightWindows(
   const spans: [number, number][] = [];
   air.forEach((up, i) => {
     if (!up) return;
-    const from = times[i] - step;
-    const to = times[i] + step;
+    const from = times[i] - Math.max(step, marginS);
+    const to = times[i] + Math.max(step, marginS);
     const last = spans[spans.length - 1];
     if (last && from <= last[1]) last[1] = Math.max(last[1], to);
     else spans.push([from, to]);
