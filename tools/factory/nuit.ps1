@@ -44,8 +44,14 @@ $Priorite = [Diagnostics.ProcessPriorityClass]($C.priorite ?? 'BelowNormal')
 if ($Priorite -notin 'BelowNormal', 'Idle') { throw "priorite : BelowNormal ou Idle, pas $Priorite" }
 # Windows donne la priorité BelowNormal ou Idle d'un processus à ceux qu'il lance : la poser ici couvre toute la nuit.
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = $Priorite
-# Les calculs lourds connus de TrampoVision et du poste (la factory photo, elle, n'empêche plus de démarrer).
+# Les calculs lourds connus de TrampoVision et du poste : ils n'empêchent plus de démarrer, le banc tourne à côté d'eux en
+# priorité basse (#22) ; ils sont notés au démarrage, et AnalyseCoupee ne juge pas un banc qu'ils ont gêné.
 $Motif = $C.motif_occupe ?? 'reference\.py|base-eval|banc\.py|pose-eval|precompute-samples|sports2d|photocull\.v2|-Mode entrainement'
+# Seul un autre banc empêche de démarrer (deux bancs fausseraient les temps des deux) : un python qui exécute banc.py ou
+# reference.py, reconnu à son exécutable et à son script, pas à un mot de sa ligne de commande (un node dont un argument
+# contenait « base-eval » a bloqué la factory 17 h, le 12/12). Même lui, au-delà de attente_max_min, n'empêche plus de démarrer.
+$MotifExclusif = $C.motif_exclusif ?? '[\\/ "](banc|reference)\.py("|\s|$)'
+$AttenteMax = [math]::Max(1, [int]($C.attente_max_min ?? 120))
 
 function Note($m) {
   $ligne = "$(Get-Date -Format s) $m"
@@ -71,12 +77,20 @@ function Charge {
 function MemoireLibreGo {
   (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
 }
+function Calculs([string]$M, [switch]$Python) {
+  # Les processus (hors cette passe) dont la ligne de commande répond à $M ; avec -Python, seulement les python.
+  @(Get-CimInstance Win32_Process | Where-Object {
+      $_.ProcessId -ne $PID -and $_.CommandLine -match $M -and (-not $Python -or $_.Name -match '^python')
+    })
+}
+function Noms($Processus) { ($Processus | ForEach-Object Name | Select-Object -Unique) -join ', ' }
 function Occupe {
-  # Un calcul lourd connu, ou trop peu de mémoire libre. La charge du processeur n'en fait plus partie (#22).
-  $p = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match $Motif }
-  if ($p) { return "calcul en cours : $(($p | ForEach-Object Name | Select-Object -Unique) -join ', ')" }
+  # Ce qui empêche de démarrer : trop peu de mémoire libre, ou un autre banc. Ni la charge du processeur (#22) ni les autres
+  # calculs lourds (ils tournent à côté, en priorité normale, le banc en dessous). Rien : $null.
   $libre = MemoireLibreGo
-  if ($libre -lt $MemoireMin) { return "mémoire libre $([math]::Round($libre, 1)) Go, sous $MemoireMin Go" }
+  if ($libre -lt $MemoireMin) { return @{ raison = "mémoire libre $([math]::Round($libre, 1)) Go, sous $MemoireMin Go"; banc = $false } }
+  $p = Calculs $MotifExclusif -Python
+  if ($p) { return @{ raison = "autre banc en cours : $(Noms $p)"; banc = $true } }
   $null
 }
 function Gourmands([string]$Pourquoi) {
@@ -135,16 +149,23 @@ function MemoireArbreGo([int[]]$Ids) {
   $total / 1GB
 }
 function Attendre([datetime]$Limite) {
-  # Deux constats libres à 2 min d'écart : un calcul enchaîné juste après n'est pas pris pour un poste libre.
+  # Deux constats libres à 2 min d'écart : un banc enchaîné juste après n'est pas pris pour un poste libre. Un autre banc
+  # n'est attendu que attente_max_min (un banc orphelin d'une passe arrêtée, ou figé, ne bloque pas le créneau) ; le manque de
+  # mémoire, lui, toujours : le banc ferait tomber le reste du poste.
   $dit = $false
+  $depuis = Get-Date
   while ((Get-Date) -lt $Limite) {
-    $raison = Occupe
-    if (-not $raison) {
+    $occ = Occupe
+    if (-not $occ) {
       Start-Sleep -Seconds 120
-      $raison = Occupe
-      if (-not $raison) { return $true }
+      $occ = Occupe
+      if (-not $occ) { return $true }
     }
-    if (-not $dit) { Note "attente : $raison"; $dit = $true }
+    if ($occ.banc -and ((Get-Date) - $depuis).TotalMinutes -ge $AttenteMax) {
+      Note "$($occ.raison) depuis $AttenteMax min : démarrage quand même, en priorité $Priorite"
+      return $true
+    }
+    if (-not $dit) { Note "attente : $($occ.raison)"; $dit = $true }
     Start-Sleep -Seconds 300
     BilanMatin  # un poste occupé tout le week-end n'empêche pas les bilans du matin
   }
@@ -416,7 +437,8 @@ if ($Essai) {
   if ($Suspendu) { Note 'factory suspendue (fichier arret)' }
   if ($Cr.bilans) { Note "bilans du matin : $(($Cr.bilans | ForEach-Object { Jour (Heure $_) }) -join ', ')" }
   Note "file : $(Factory file)"
-  Note "poste : $((Occupe) ?? 'libre') ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go, libre $([math]::Round((MemoireLibreGo), 1)) Go ; processeur à $(Charge) % ; priorité $Priorite"
+  $autres = Calculs $Motif
+  Note "poste : $((Occupe).raison ?? 'libre')$(if ($autres) { " (en parallèle : $(Noms $autres))" }) ; mémoire utilisée $([math]::Round((MemoireUtiliseeGo), 1)) Go, libre $([math]::Round((MemoireLibreGo), 1)) Go ; processeur à $(Charge) % ; priorité $Priorite"
   try { Note "suivi : $(Factory publier --sans-pousser)" } catch { Note "suivi : $_" }
   return
 }
@@ -436,6 +458,8 @@ while ($true) {
   $duree = Duree
   if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $(Jour $Fin)"; break }
   if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; break }
+  $autres = Calculs $Motif
+  if ($autres) { Note "#$($suivante.issue) démarre en parallèle de : $(Noms $autres) (priorité $Priorite)" }
   $charge = Charge
   if ($charge -gt $ChargeMax) {
     Note "#$($suivante.issue) démarre malgré le processeur à $charge % (au-dessus de $ChargeMax %) : priorité $Priorite, les autres calculs gardent la main"

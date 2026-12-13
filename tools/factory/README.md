@@ -144,7 +144,9 @@ avertissement le note dans `nuit.log`). Après un changement de `creneaux`, rela
 autre jeu, l'écart n'est pas affiché.
 
 Facultatifs : `arbre` (l'arbre de travail des expériences, par défaut `.claude/worktrees/experience` du clone),
-`motif_occupe` (l'expression des processus qui comptent comme calcul lourd), `charge_max` (seuil au-delà duquel un
+`motif_occupe` (les calculs lourds connus : ils n'empêchent pas de démarrer, le banc tourne à côté d'eux en priorité basse
+et le note), `motif_exclusif` (un autre banc : un python qui exécute `banc.py` ou `reference.py` ; lui seul fait attendre, au
+plus `attente_max_min`, 120 min par défaut ; le manque de mémoire fait toujours attendre), `charge_max` (seuil au-delà duquel un
 démarrage est noté, sans bloquer), `memoire_libre_min_go` et `memoire_libre_arret_go` (garde-fous de mémoire, 4 et 1,5 Go
 par défaut), `memoire_banc_max_go` (8 Go), `priorite` (`BelowNormal` par défaut, ou `Idle`), `publication` (le dépôt privé du suivi ; sans lui,
 rien n'est publié) et `publication_clone` (son clone, par défaut `publication` dans les données).
@@ -155,6 +157,7 @@ cd <clone réservé à la factory>
 pwsh tools/factory/nuit.ps1 -Config <config.json> -Essai          # montre la file et l'état du poste, ne lance rien
 pwsh tools/factory/installer.ps1 -Config <config.json>           # tâche TrampoVision-factory, aux créneaux de la config
 pwsh tools/factory/installer.ps1 -Remove                         # la retirer
+pwsh tools/factory/test_garde.ps1                                # tests de la garde de démarrage (Occupe, Attendre)
 ```
 
 Le clone est réservé à la factory : les sessions de travail n'y touchent pas (il suit `main` tout seul). `gh` doit y être
