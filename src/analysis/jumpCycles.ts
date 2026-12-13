@@ -47,6 +47,14 @@ export interface JumpOptions {
    * bed (completeHalfFlights). Issue #36 of the factory: such flights were dropped from the count of skills and the time in the air.
    */
   completeHalfFlights: boolean;
+  /**
+   * When the orientation is not known at a takeoff or a landing (the athlete not read on the bed, or read without a usable
+   * trunk), it is drawn from the orientation read inside the flight up to this far from that end, seconds: a straight line fitted
+   * to those samples (a somersault turns at a near-steady rate between a tuck and a kick-out), carried to the end. 0: the
+   * rotation of such a flight stays unknown, which the count of skills reads as no rotation. Factory experiment
+   * (tours-extremites): the rotation decides the first skill of a routine and the turns of each flight.
+   */
+  endOrientationReachS: number;
 }
 
 /**
@@ -59,7 +67,57 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
   minApexSeparationS: 0.3,
   maxFlightS: 2.5,
   completeHalfFlights: true,
+  endOrientationReachS: 0.3,
 };
+
+/** An end's orientation drawn from inside the flight needs this many samples across this much time; else only a near one is held. */
+const END_FIT_MIN_SAMPLES = 3;
+const END_FIT_MIN_SPAN_S = 0.1;
+/** Without enough samples for a line, the orientation of the nearest sample is held up to this far from the end, seconds. */
+const END_HOLD_MAX_S = 0.1;
+
+/**
+ * The orientation at a flight's end `tEnd` (degrees): read there when it is known, else drawn from the samples inside the flight
+ * (between the end and the apex, at most `reachS` from the end): a least-squares line carried to the end with
+ * `END_FIT_MIN_SAMPLES` samples over `END_FIT_MIN_SPAN_S` at least, else the nearest sample held if it is `END_HOLD_MAX_S` at
+ * most from the end. Null when there is nothing to go on (or `reachS` is 0).
+ */
+export function orientationAtEnd(
+  time: Float64Array,
+  orientation: Float64Array,
+  tEnd: number,
+  tApex: number,
+  reachS: number,
+): number | null {
+  const read = interpolateAt(time, orientation, tEnd);
+  if (read !== null || !(reachS > 0)) return read;
+  const inward = tApex >= tEnd ? 1 : -1;
+  const limit = Math.min(reachS, Math.abs(tApex - tEnd));
+  // (distance from the end, orientation) of the samples read inside the flight, within reach.
+  const d: number[] = [];
+  const o: number[] = [];
+  for (let i = 0; i < time.length; i++) {
+    const dist = (time[i] - tEnd) * inward;
+    if (dist >= 0 && dist <= limit && Number.isFinite(orientation[i])) {
+      d.push(dist);
+      o.push(orientation[i]);
+    }
+  }
+  if (!d.length) return null;
+  const near = d.indexOf(Math.min(...d));
+  if (d.length >= END_FIT_MIN_SAMPLES && Math.max(...d) - Math.min(...d) >= END_FIT_MIN_SPAN_S) {
+    const md = d.reduce((a, b) => a + b, 0) / d.length;
+    const mo = o.reduce((a, b) => a + b, 0) / o.length;
+    let sdd = 0;
+    let sdo = 0;
+    for (let k = 0; k < d.length; k++) {
+      sdd += (d[k] - md) ** 2;
+      sdo += (d[k] - md) * (o[k] - mo);
+    }
+    return mo - (sdo / sdd) * md; // the line at distance 0: the end
+  }
+  return d[near] <= END_HOLD_MAX_S ? o[near] : null;
+}
 
 /** A completed end stays at least this far from the bed contact of the jump next to it, seconds (a bed contact lasts longer). */
 const MIN_CONTACT_S = 0.1;
@@ -72,7 +130,12 @@ const MIN_CONTACT_S = 0.1;
  * after); a jump next to it that lacks that end leaves the flight as it was. The rotation is measured when the orientation is known at the new end. The time on the bed between two
  * flights stays as it was read; only the side that was not seen is drawn by the physics.
  */
-export function completeHalfFlights(cycles: JumpCycle[], input: JumpInput, maxFlightS: number): void {
+export function completeHalfFlights(
+  cycles: JumpCycle[],
+  input: JumpInput,
+  maxFlightS: number,
+  endOrientationReachS = 0,
+): void {
   const { time, height, x, orientation } = input;
   const first = time[Math.max(0, height.findIndex(Number.isFinite))];
   let lastIndex = height.length - 1;
@@ -100,8 +163,8 @@ export function completeHalfFlights(cycles: JumpCycle[], input: JumpInput, maxFl
     }
     const tT = takeoffTimeS;
     const tL = landingTimeS!;
-    const oT = interpolateAt(time, orientation, tT);
-    const oL = interpolateAt(time, orientation, tL);
+    const oT = orientationAtEnd(time, orientation, tT, c.apexTimeS, endOrientationReachS);
+    const oL = orientationAtEnd(time, orientation, tL, c.apexTimeS, endOrientationReachS);
     const rotationDeg = oT !== null && oL !== null ? oL - oT : null;
     const quarterTurns = rotationDeg === null ? null : Math.round(rotationDeg / 90);
     const xT = interpolateAt(time, x, tT);
@@ -445,7 +508,8 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
         : height[landing];
     const both = takeoffTimeS !== null && landingTimeS !== null;
 
-    const rotAt = (t: number | null) => (t === null ? null : interpolateAt(time, orientation, t));
+    const rotAt = (t: number | null) =>
+      t === null ? null : orientationAtEnd(time, orientation, t, tApex, o.endOrientationReachS);
     const oT = rotAt(takeoffTimeS);
     const oL = rotAt(landingTimeS);
     const rotationDeg = both && oT !== null && oL !== null ? oL - oT : null;
@@ -483,7 +547,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
       complete: both,
     };
   });
-  if (o.completeHalfFlights) completeHalfFlights(measured, input, o.maxFlightS);
+  if (o.completeHalfFlights) completeHalfFlights(measured, input, o.maxFlightS, o.endOrientationReachS);
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c) => !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)
