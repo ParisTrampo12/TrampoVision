@@ -11,11 +11,12 @@ relecteur (la session « Trampo - Pilotage - srv » par défaut, `recherche.rele
 Ce que la passe ne peut pas faire sans qu'on le voie :
 - poser l'accord par la commande : `accorder` exige que le processus descende de la session du relecteur (fichier de session
   de Claude Code portant ce nom, pid ancêtre dont l'heure de création est celle du fichier), et refuse pendant une passe ;
-- écrire le fichier elle-même : au début de chaque passe, recherche.py en garde une copie (`recherche/accords-avant-passe.json`).
-  Pendant la passe, un accord ne compte que s'il était déjà dans cette copie ; à la fin (ou au nettoyage d'une passe morte),
-  si le fichier a changé, le contenu d'avant est remis, la version modifiée est gardée à part et le researcher s'arrête.
-Reste hors de portée de ces gardes un processus du même compte Windows qui réécrirait aussi la copie, le verrou ou les fichiers
-de session. La relecture du diff par le pilote reste la vraie barrière.
+- écrire le fichier elle-même : pendant une passe, aucun accord ne compte ; recherche.py garde une copie du fichier au début
+  (`recherche/accords-avant-passe.json`, et en mémoire) et, à la fin (ou au nettoyage d'une passe morte), si le fichier a
+  changé, remet le contenu d'avant, garde la version modifiée à part et arrête le researcher. La passe tourne dans un objet
+  tâche Windows : rien de ce qu'elle lance ne lui survit.
+Reste hors de portée de ces gardes une passe tuée après avoir effacé aussi le verrou et la copie, ou qui forge un fichier de
+session. La relecture du diff par le pilote reste la vraie barrière.
 """
 
 from __future__ import annotations
@@ -52,20 +53,20 @@ def _liste(texte: str | None) -> list[dict]:
 
 
 def lire(config: dict) -> list[dict]:
-    """Les accords, du plus ancien au plus récent ; un fichier absent ou illisible n'accorde rien. Pendant une passe, seuls
-    comptent ceux qui étaient déjà là à son début."""
+    """Les accords, du plus ancien au plus récent ; un fichier absent ou illisible n'accorde rien. Pendant une passe (verrou
+    ou copie de début de passe présents), aucun : la passe pourrait réécrire le fichier et sa copie, les expériences
+    attendent sa fin et le contrôle des accords qui la suit."""
+    if passe_ouverte(config):
+        return []
     try:
-        actuels = _liste(chemin(config).read_text(encoding="utf-8"))
+        return _liste(chemin(config).read_text(encoding="utf-8"))
     except OSError:
         return []
-    sauvegarde = chemin_avant(config)
-    if not sauvegarde.exists():
-        # Verrou d'une passe sans copie (effacée ?) : rien ne prouve qu'un accord précède la passe.
-        return [] if (Path(config["donnees"]) / "recherche" / "verrou.json").exists() else actuels
-    avant = lire_avant(config)
-    debut = _liste(avant.get("contenu")) if avant else []
-    cles = {(a.get("issue"), a.get("commit")) for a in debut}
-    return [a for a in actuels if (a.get("issue"), a.get("commit")) in cles]
+
+
+def passe_ouverte(config: dict) -> bool:
+    d = Path(config["donnees"]) / "recherche"
+    return (d / "verrou.json").exists() or (d / AVANT_PASSE).exists()
 
 
 def accorde(config: dict, issue: int, commit: str | None, accords: list[dict] | None = None) -> bool:
@@ -76,12 +77,13 @@ def accorde(config: dict, issue: int, commit: str | None, accords: list[dict] | 
 
 
 def exige(config: dict, labels: set[str] | None = None) -> bool:
-    """Sans `file_auto`, un accord est exigé pour toute expérience quand le researcher est actif, et toujours pour une
-    proposition du researcher (label `recherche`), même s'il a été désactivé depuis."""
+    """Sans `file_auto`, un accord est exigé pour toute expérience quand le researcher est actif ou l'a été (le fichier des
+    accords existe : une issue ouverte par une passe d'alors n'a pas forcément le label), et toujours pour une proposition du
+    researcher (label `recherche`). Pour lever la garde après l'arrêt du researcher : retirer `accords.json` à la main."""
     r = config.get("recherche") or {}
     if r.get("file_auto") is True:
         return False
-    return r.get("actif") is True or "recherche" in (labels or set())
+    return r.get("actif") is True or chemin(config).exists() or "recherche" in (labels or set())
 
 
 def relecteur(config: dict) -> str:

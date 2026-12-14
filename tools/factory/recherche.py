@@ -357,7 +357,12 @@ def executer(cmd: list[str], arbre: Path, journal: Path, delai_s: int, config_ch
                     p.kill()
                     p.wait()
                     raise OSError("objet tâche indisponible : passe non lancée")
-                reprendre(p.pid)
+                try:
+                    reprendre(p.pid)
+                except OSError:
+                    p.kill()
+                    p.wait()
+                    raise
             try:
                 return p.wait(timeout=delai_s)
             except subprocess.TimeoutExpired:
@@ -384,7 +389,11 @@ def reprendre(pid: int) -> None:
     k = ctypes.windll.kernel32
     k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k.OpenThread.restype = wintypes.HANDLE
+    k.ResumeThread.restype = wintypes.DWORD
     snap = k.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        raise OSError("passe : liste des fils d'exécution illisible")
+    repris = 0
     try:
         e = TE()
         e.dwSize = ctypes.sizeof(TE)
@@ -393,11 +402,13 @@ def reprendre(pid: int) -> None:
             if e.th32OwnerProcessID == pid:
                 t = k.OpenThread(0x0002, False, e.th32ThreadID)  # THREAD_SUSPEND_RESUME
                 if t:
-                    k.ResumeThread(wintypes.HANDLE(t))
+                    repris += k.ResumeThread(wintypes.HANDLE(t)) != 0xFFFFFFFF
                     k.CloseHandle(wintypes.HANDLE(t))
             ok = k.Thread32Next(snap, ctypes.byref(e))
     finally:
         k.CloseHandle(wintypes.HANDLE(snap))
+    if not repris:
+        raise OSError("passe : impossible de la relancer après son entrée dans l'objet tâche")
 
 
 def resume_passe(passe: dict) -> str:
@@ -426,9 +437,10 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
     etat["passes"].append(passe)
     factory.ecrire_json(d / "etat.json", etat)  # le plafond compte la passe dès son début, même si elle meurt
     avant = empreinte(findings)
-    memoire = accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
+    memoire = None
     code = None
     try:
+        memoire = accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
         arbre = preparer_arbre(r)
         cmd = commande(r, demande(config, r, findings, pretes))
         journal = d / f"passe-{maintenant:%Y-%m-%d-%H%M}.log"
@@ -492,6 +504,8 @@ def main() -> None:
         sys.exit(f"config : {e}")
     maintenant = datetime.fromisoformat(a.maintenant).replace(tzinfo=None) if a.maintenant else None
     if a.commande == "passe" and not a.essai and r["actif"] is not True:
+        # Le nettoyage d'une passe morte (verrou, contrôle des accords) se fait quand même.
+        etat_bloquant(config, r, maintenant or datetime.now())
         sys.exit("[recherche] researcher inactif (recherche.actif de la config) : aucune passe")
     try:
         resultat = cmd_passe(config, r, essai=a.essai or a.commande == "doit", maintenant=maintenant)

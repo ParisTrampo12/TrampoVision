@@ -262,12 +262,12 @@ class Passe(unittest.TestCase):
 
         def executer_qui_s_accorde(*a):
             poser(self.config, (36, "aaa"), (50, "c0"))
-            # Pendant la passe, seul l'accord d'avant compte.
+            # Pendant la passe, aucun accord ne compte : les expériences attendent sa fin.
             vus.append(sorted(x["issue"] for x in accords.lire(self.config)))
             return self.executer_qui_prepare(1)(*a)
 
         res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=executer_qui_s_accorde)
-        self.assertEqual(vus, [[36]])
+        self.assertEqual(vus, [[]])
         self.assertEqual(res["passe"]["issue"], "echec")
         self.assertIn("accords modifiés", res["passe"]["erreur"])
         self.assertEqual(accords.chemin(self.config).read_text(encoding="utf-8"), avant)
@@ -291,7 +291,7 @@ class Passe(unittest.TestCase):
         accords.garder_avant_passe(self.config)
         factory.ecrire_json(d / "verrou.json", {"pid": 4242, "debut": "2026-12-14T19:00:00"})
         poser(self.config, (36, "aaa"), (99, "zzz"))
-        self.assertEqual([a["issue"] for a in accords.lire(self.config)], [36])
+        self.assertEqual(accords.lire(self.config), [])  # passe pas nettoyée : aucun accord ne compte
         res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(1), vivant=lambda pid: False)
         self.assertFalse(res["lancer"])
         self.assertIn("accords modifiés", res["raison"])
@@ -396,6 +396,11 @@ class RefusRelecture(unittest.TestCase):
         self.assertIsNone(factory.refus_relecture(self.config, self.issue("recherche"), SHA))
         self.assertIn("à relire", factory.refus_relecture(self.config, self.issue(), "f" * 40))  # poussée après l'accord
         self.assertIn("à relire", factory.refus_relecture(self.config, self.issue(), None))
+
+    def test_garde_maintenue_apres_desactivation(self):
+        inactif = {"depot": "d", "donnees": self.config["donnees"]}
+        accords.ajouter(inactif, 1, SHA, "factory/a", "x")  # le researcher a été actif : le fichier existe
+        self.assertIn("accorder", factory.refus_relecture(inactif, self.issue(), "e" * 40))
 
     def test_fichier_illisible_n_accorde_rien(self):
         accords.chemin(self.config).write_text("{pas du json", encoding="utf-8")
