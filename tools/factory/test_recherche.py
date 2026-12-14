@@ -298,6 +298,30 @@ class Passe(unittest.TestCase):
         self.assertEqual([a["issue"] for a in accords.lire(self.config)], [36])
         self.assertEqual(self.lancees, [])
 
+    def test_copie_effacee_par_la_passe(self):
+        self.config["recherche"] = ACTIF
+        poser(self.config, (36, "aaa"))
+        avant = accords.chemin(self.config).read_text(encoding="utf-8")
+        vus = []
+
+        def executer_qui_efface(*a):
+            accords.chemin_avant(self.config).unlink()
+            poser(self.config, (36, "aaa"), (50, "c0"))
+            vus.append(accords.lire(self.config))  # verrou sans copie : aucun accord ne compte
+            return self.executer_qui_prepare(1)(*a)
+
+        res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=executer_qui_efface)
+        self.assertEqual(vus, [[]])
+        self.assertIn("accords modifiés", res["passe"]["erreur"])
+        self.assertEqual(accords.chemin(self.config).read_text(encoding="utf-8"), avant)
+
+    def test_branche_absente_ni_prete_ni_a_relire(self):
+        self.config["recherche"] = ACTIF
+        self.issues.append({"number": 82, "title": "x", "body": spec("factory/pas-la"), "labels": [{"name": "factory"}, {"name": "claude:ok"}]})
+        poser(self.config, (36, "aaa"))
+        res = recherche.cmd_passe(self.config, R, essai=True, maintenant=LUNDI_20H)
+        self.assertEqual((res["pretes"], res["a_relire"]), ([36], []))
+
     def test_pas_de_passe_pendant_un_accord(self):
         with accords.verrou_accord(self.config):
             res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(1))
@@ -359,7 +383,10 @@ class RefusRelecture(unittest.TestCase):
         return {"number": 9, "labels": [{"name": l} for l in ("factory", "claude:ok", *labels)]}
 
     def test_sans_researcher_actif_rien_n_est_exige(self):
-        self.assertIsNone(factory.refus_relecture({"depot": "d", "donnees": self.config["donnees"]}, self.issue("recherche"), "abc"))
+        inactif = {"depot": "d", "donnees": self.config["donnees"]}
+        self.assertIsNone(factory.refus_relecture(inactif, self.issue(), "abc"))
+        # Une proposition du researcher reste à relire même après sa désactivation.
+        self.assertIn("accorder", factory.refus_relecture(inactif, self.issue("recherche"), "abc"))
         self.assertIsNone(factory.refus_relecture({**self.config, "recherche": {"actif": True, "file_auto": True}}, self.issue(), None))
 
     def test_accord_exige_pour_toute_experience(self):
@@ -506,6 +533,22 @@ class Executer(unittest.TestCase):
     def test_delai_depasse_arrete(self):
         retour, _ = self.lancer("import time; time.sleep(60)", 1)
         self.assertIsNone(retour)
+
+    @unittest.skipUnless(sys.platform == "win32", "objet tâche Windows")
+    def test_un_enfant_laisse_derriere_meurt_avec_la_passe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            temoin = Path(tmp) / "ecrit-apres.txt"
+            enfant = f"import time, pathlib; time.sleep(4); pathlib.Path({str(temoin)!r}).write_text('x')"
+            code = (
+                "import subprocess, sys; "
+                f"subprocess.Popen([sys.executable, '-c', {enfant!r}], creationflags=0x00000008 | 0x00000200)"  # détaché
+            )
+            retour, _ = self.lancer(code, 60)
+            self.assertEqual(retour, 0)
+            import time
+
+            time.sleep(6)
+            self.assertFalse(temoin.exists())
 
 
 class Agent(unittest.TestCase):

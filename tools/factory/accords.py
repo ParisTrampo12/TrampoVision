@@ -60,7 +60,8 @@ def lire(config: dict) -> list[dict]:
         return []
     sauvegarde = chemin_avant(config)
     if not sauvegarde.exists():
-        return actuels
+        # Verrou d'une passe sans copie (effacée ?) : rien ne prouve qu'un accord précède la passe.
+        return [] if (Path(config["donnees"]) / "recherche" / "verrou.json").exists() else actuels
     avant = lire_avant(config)
     debut = _liste(avant.get("contenu")) if avant else []
     cles = {(a.get("issue"), a.get("commit")) for a in debut}
@@ -74,10 +75,13 @@ def accorde(config: dict, issue: int, commit: str | None, accords: list[dict] | 
     return any(a.get("issue") == issue and a.get("commit") == commit for a in (lire(config) if accords is None else accords))
 
 
-def exige(config: dict) -> bool:
-    """Les accords sont exigés quand le researcher est actif sans `file_auto`."""
+def exige(config: dict, labels: set[str] | None = None) -> bool:
+    """Sans `file_auto`, un accord est exigé pour toute expérience quand le researcher est actif, et toujours pour une
+    proposition du researcher (label `recherche`), même s'il a été désactivé depuis."""
     r = config.get("recherche") or {}
-    return r.get("actif") is True and r.get("file_auto") is not True
+    if r.get("file_auto") is True:
+        return False
+    return r.get("actif") is True or "recherche" in (labels or set())
 
 
 def relecteur(config: dict) -> str:
@@ -238,23 +242,26 @@ def lire_avant(config: dict) -> dict | None:
     return valeur if isinstance(valeur, dict) else None
 
 
-def garder_avant_passe(config: dict) -> None:
-    """Début de passe : la copie du fichier des accords (ou son absence)."""
+def garder_avant_passe(config: dict) -> dict:
+    """Début de passe : la copie du fichier des accords (ou son absence), sur disque et rendue (recherche.py la garde aussi
+    en mémoire : effacer la copie sur disque ne cache rien)."""
     f = chemin(config)
     contenu = f.read_text(encoding="utf-8") if f.exists() else None
+    avant = {"existait": contenu is not None, "contenu": contenu}
     g = chemin_avant(config)
     g.parent.mkdir(parents=True, exist_ok=True)
-    g.write_text(json.dumps({"existait": contenu is not None, "contenu": contenu}, ensure_ascii=False), encoding="utf-8")
+    g.write_text(json.dumps(avant, ensure_ascii=False), encoding="utf-8")
+    return avant
 
 
-def retablir_apres_passe(config: dict, maintenant: datetime | None = None) -> Path | None:
-    """Fin de passe (ou nettoyage d'une passe morte) : si le fichier des accords a changé depuis la copie, remet le contenu
-    d'avant et garde la version modifiée à part (rendue). Retire la copie. Sans copie lisible alors qu'elle existe : tous les
-    accords sont mis de côté (rien ne prouve qu'ils précèdent la passe)."""
+def retablir_apres_passe(config: dict, maintenant: datetime | None = None, memoire: dict | None = None) -> Path | None:
+    """Fin de passe (ou nettoyage d'une passe morte) : si le fichier des accords a changé depuis le début de la passe
+    (`memoire`, sinon la copie sur disque), remet le contenu d'avant et garde la version modifiée à part (rendue). Retire la
+    copie. Copie illisible : tous les accords sont mis de côté (rien ne prouve qu'ils précèdent la passe)."""
     g = chemin_avant(config)
-    if not g.exists():
+    if memoire is None and not g.exists():
         return None
-    avant = lire_avant(config) or {"existait": False, "contenu": None}
+    avant = memoire or lire_avant(config) or {"existait": False, "contenu": None}
     f = chemin(config)
     apres = f.read_text(encoding="utf-8") if f.exists() else None
     garde = None

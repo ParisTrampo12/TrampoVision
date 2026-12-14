@@ -151,10 +151,10 @@ nettoyée, si un autre accord est en cours, si l'issue n'est pas une expérience
 relu ; sinon elle écrit l'accord, pose `claude:ok` et une ligne dans l'issue. Aucune passe ne démarre pendant un accord.
 
 Au début de chaque passe, `recherche.py` garde une copie du fichier des accords (`recherche/accords-avant-passe.json`) :
-pendant la passe, seul compte un accord déjà présent dans cette copie. À la fin de la passe, ou à l'heure suivante si la passe
+pendant la passe, seul compte un accord déjà présent dans cette copie (sans copie, aucun), et `recherche.py` la garde aussi en mémoire. La passe tourne dans un objet tâche Windows : tout ce qu'elle a lancé est arrêté à sa fin. À la fin de la passe, ou à l'heure suivante si la passe
 a été tuée, un fichier changé est remis tel qu'avant, la version modifiée gardée à part
 (`accords-modifies-pendant-passe-<date>.json`) et le researcher arrêté (`recherche/arret`). **Reste ouvert** : sur le même
-compte Windows, un processus qui réécrirait aussi la copie, le verrou ou les fichiers de session passerait ces gardes ; et le
+compte Windows, une passe tuée pendant qu'elle efface aussi le verrou et la copie, ou qui forge un fichier de session, passerait ces gardes ; et le
 compte GitHub de la passe peut pousser sur `main` (une protection de `main` le fermerait). La relecture du diff par le pilote
 reste la vraie barrière.
 

@@ -318,7 +318,7 @@ def refus_relecture(config: dict, issue: dict, commit: str | None, lus: list[dic
     de sa branche (tools/factory/accords.py). Toutes les expériences, pas seulement celles du label `recherche` : la passe
     utilise le même compte GitHub que les humains, elle pourrait ouvrir une issue sans ce label ou pousser sur une autre
     branche, et une page web piégée pourrait le lui faire faire (#39). None : acceptée ; sinon la raison de l'attente."""
-    if not accords.exige(config):
+    if not accords.exige(config, {l["name"] for l in issue.get("labels") or []}):
         return None
     if accords.accorde(config, issue["number"], commit, lus):
         return None

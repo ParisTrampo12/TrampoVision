@@ -190,10 +190,10 @@ def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) ->
     return None
 
 
-def surveiller_accords(config: dict, maintenant: datetime) -> bool:
+def surveiller_accords(config: dict, maintenant: datetime, memoire: dict | None = None) -> bool:
     """Si le fichier des accords a changé pendant la passe (copie du début), remet le contenu d'avant, garde la version
     modifiée à part et arrête le researcher. Vrai si c'était le cas."""
-    garde = accords.retablir_apres_passe(config, maintenant)
+    garde = accords.retablir_apres_passe(config, maintenant, memoire)
     if not garde:
         return False
     (dossier(config) / "arret").write_text(
@@ -253,10 +253,12 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     lus = accords.lire(config)
     for exp in candidates:
         commit = factory.branche_existe(config["depot"], exp["branche"])
+        if not commit:
+            continue  # branche pas encore poussée : ni prête ni à relire
         if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
             relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas
             continue
-        if commit and f"{exp['issue']}@{commit}" not in faits:
+        if f"{exp['issue']}@{commit}" not in faits:
             pretes.append({**exp, "commit": commit})
     return pretes, {i["number"] for i in toutes}, sorted(relire)
 
@@ -282,22 +284,120 @@ def preparer_arbre(r: dict) -> Path:
     return arbre
 
 
+class Tache:
+    """Un objet tâche Windows (Job Object) qui tue tous ses processus quand il se ferme : un processus que la passe laisserait
+    tourner après sa fin (pour écrire les accords, par exemple) meurt avec elle. Ailleurs, rien."""
+
+    def __init__(self):
+        self.h = None
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        class Limites(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD),
+            ]  # fmt: skip
+
+        class Compteurs(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("R", "W", "O", "RT", "WT", "OT")]
+
+        class Etendues(ctypes.Structure):
+            _fields_ = [
+                ("Basic", Limites), ("Io", Compteurs), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]  # fmt: skip
+
+        k = ctypes.windll.kernel32
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        h = k.CreateJobObjectW(None, None)
+        if not h:
+            return
+        e = Etendues()
+        e.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, sans BREAKAWAY_OK : aucun enfant ne s'en échappe
+        if not k.SetInformationJobObject(wintypes.HANDLE(h), 9, ctypes.byref(e), ctypes.sizeof(e)):
+            k.CloseHandle(wintypes.HANDLE(h))
+            return
+        self.h, self.k, self.wt = h, k, wintypes
+
+    def ajouter(self, pid: int) -> bool:
+        if not self.h:
+            return False
+        p = self.k.OpenProcess(0x1F0FFF, False, pid)  # PROCESS_ALL_ACCESS
+        if not p:
+            return False
+        try:
+            return bool(self.k.AssignProcessToJobObject(self.wt.HANDLE(self.h), self.wt.HANDLE(p)))
+        finally:
+            self.k.CloseHandle(self.wt.HANDLE(p))
+
+    def fermer(self) -> None:
+        if self.h:
+            self.k.CloseHandle(self.wt.HANDLE(self.h))  # tue tout ce qui reste de la passe
+            self.h = None
+
+
 def executer(cmd: list[str], arbre: Path, journal: Path, delai_s: int, config_chemin: str, env_passe: dict | None = None) -> int | None:
-    """Lance la session et attend sa fin, en priorité basse (héritée par ses enfants). None : délai dépassé, arbre tué."""
+    """Lance la session et attend sa fin, en priorité basse (héritée par ses enfants), dans un objet tâche : à la fin, tout ce
+    qu'elle a lancé est arrêté. None : délai dépassé, arbre tué."""
     env = {**os.environ, **(env_passe or {}), **factory.SANS_INVITE, "TRAMPOVISION_FACTORY_CONFIG": config_chemin}
     options = {}
     if os.name == "nt":
-        options["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NEW_PROCESS_GROUP
+        # Suspendu le temps d'entrer dans l'objet tâche : aucun enfant ne naît avant.
+        options["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NEW_PROCESS_GROUP | 0x4  # CREATE_SUSPENDED
+    tache = Tache()
     with open(journal, "w", encoding="utf-8") as sortie:
         p = subprocess.Popen(cmd, cwd=arbre, env=env, stdin=subprocess.DEVNULL, stdout=sortie, stderr=subprocess.STDOUT, **options)
         try:
-            return p.wait(timeout=delai_s)
-        except subprocess.TimeoutExpired:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
-            p.kill()
-            p.wait()
-            return None
+                if not tache.ajouter(p.pid):
+                    p.kill()
+                    p.wait()
+                    raise OSError("objet tâche indisponible : passe non lancée")
+                reprendre(p.pid)
+            try:
+                return p.wait(timeout=delai_s)
+            except subprocess.TimeoutExpired:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+                p.kill()
+                p.wait()
+                return None
+        finally:
+            tache.fermer()
+
+
+def reprendre(pid: int) -> None:
+    """Relance les fils d'exécution d'un processus créé suspendu."""
+    import ctypes
+    from ctypes import wintypes
+
+    class TE(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", ctypes.c_long), ("tpDeltaPri", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+        ]  # fmt: skip
+
+    k = ctypes.windll.kernel32
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.OpenThread.restype = wintypes.HANDLE
+    snap = k.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
+    try:
+        e = TE()
+        e.dwSize = ctypes.sizeof(TE)
+        ok = k.Thread32First(snap, ctypes.byref(e))
+        while ok:
+            if e.th32OwnerProcessID == pid:
+                t = k.OpenThread(0x0002, False, e.th32ThreadID)  # THREAD_SUSPEND_RESUME
+                if t:
+                    k.ResumeThread(wintypes.HANDLE(t))
+                    k.CloseHandle(wintypes.HANDLE(t))
+            ok = k.Thread32Next(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(wintypes.HANDLE(snap))
 
 
 def resume_passe(passe: dict) -> str:
@@ -326,7 +426,7 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
     etat["passes"].append(passe)
     factory.ecrire_json(d / "etat.json", etat)  # le plafond compte la passe dès son début, même si elle meurt
     avant = empreinte(findings)
-    accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
+    memoire = accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
     code = None
     try:
         arbre = preparer_arbre(r)
@@ -345,7 +445,7 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
             code = 1  # une passe dont on ne peut pas lire le résultat n'est pas réussie
     finally:
         fin = datetime.now()
-        modifies = surveiller_accords(config, fin)
+        modifies = surveiller_accords(config, fin, memoire)
     if modifies:
         passe["erreur"] = "accords modifiés pendant la passe : contenu d'avant remis, researcher arrêté"
         code = code or 1
@@ -391,6 +491,8 @@ def main() -> None:
     except ValueError as e:
         sys.exit(f"config : {e}")
     maintenant = datetime.fromisoformat(a.maintenant).replace(tzinfo=None) if a.maintenant else None
+    if a.commande == "passe" and not a.essai and r["actif"] is not True:
+        sys.exit("[recherche] researcher inactif (recherche.actif de la config) : aucune passe")
     try:
         resultat = cmd_passe(config, r, essai=a.essai or a.commande == "doit", maintenant=maintenant)
     except RuntimeError as e:  # GitHub injoignable : rien n'est lancé, la passe suivante réessaie
