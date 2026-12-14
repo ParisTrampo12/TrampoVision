@@ -5,6 +5,7 @@ import {
   detectJumps,
   GRAVITY,
   JUMP_PHASES,
+  orientationAtEnd,
   PHASE,
   riseFromFlightTime,
   type JumpInput,
@@ -209,6 +210,52 @@ describe('detectJumps', () => {
       const { cycles } = detectJumps(cut.input);
       expect(cycles[0].complete).toBe(false);
       expect(cycles[2].complete).toBe(false);
+    });
+  });
+
+  describe('orientation at the ends of a flight (factory experiment tours-extremites)', () => {
+    const t = Float64Array.from({ length: 31 }, (_, i) => i / 30); // 1 s at 30 fps
+    const line = (i: number) => 100 + 600 * (i / 30); // 600 °/s
+    const withGap = (from: number, to: number) =>
+      Float64Array.from(t, (_, i) => (i >= from && i <= to ? NaN : line(i)));
+
+    it('reads the orientation where it is known', () => {
+      expect(orientationAtEnd(t, withGap(-1, -1), 0.5, 1, 0.3)).toBeCloseTo(400, 6);
+    });
+
+    it('carries the line read inside the flight to an end where the athlete was not read', () => {
+      // Takeoff at 0.1 s, apex at 1 s, nothing read up to 0.2 s.
+      near(orientationAtEnd(t, withGap(0, 6), 0.1, 1, 0.3), line(3), 1);
+      // Landing at 0.9 s, apex at 0 s, nothing read after 0.8 s.
+      near(orientationAtEnd(t, withGap(24, 30), 0.9, 0, 0.3), line(27), 1);
+    });
+
+    it('holds a near sample without enough for a line, and gives up beyond', () => {
+      const one = Float64Array.from(t, (_, i) => (i === 5 ? line(5) : NaN));
+      expect(orientationAtEnd(t, one, 0.1, 1, 0)).toBeNull(); // reach 0: unknown, as before
+      expect(orientationAtEnd(t, one, 0.1, 1, 0.3)).toBe(line(5)); // 0.067 s away
+      expect(orientationAtEnd(t, one, 0.02, 1, 0.3)).toBeNull(); // 0.15 s away
+    });
+
+    it('does not look past the reach, the apex, or at all when the reach is 0', () => {
+      const far = Float64Array.from(t, (_, i) => (i >= 15 ? line(i) : NaN));
+      expect(orientationAtEnd(t, far, 0.1, 1, 0.3)).toBeNull(); // first sample 0.4 s away
+      expect(orientationAtEnd(t, withGap(0, 6), 0.1, 0.15, 0.3)).toBeNull(); // apex before any sample
+      expect(orientationAtEnd(t, withGap(0, 6), 0.1, 1, 0)).toBeNull();
+    });
+
+    it('gives the turns of a somersault whose takeoff and landing were not read', () => {
+      const flips: RoutineOptions = { jumps: [{ v0: 4 }, { v0: 5.5, turns: 1.25 }, { v0: 4.5 }] };
+      const { input, truth } = inputFrom(flips);
+      const orientation = Float64Array.from(input.orientation);
+      for (const end of [truth.takeoff[1], truth.landing[1]])
+        input.time.forEach((tt, i) => {
+          if (Math.abs(tt - end) <= 0.12) orientation[i] = NaN;
+        });
+      const lostEnds = { ...input, orientation };
+      expect(detectJumps(lostEnds, { endOrientationReachS: 0 }).cycles[1].turns).toBeNull();
+      near(detectJumps(lostEnds).cycles[1].turns, 1.25, 0.1);
+      near(detectJumps(input).cycles[1].turns, 1.25, 0.05);
     });
   });
 
