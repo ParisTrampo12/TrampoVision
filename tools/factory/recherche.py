@@ -168,23 +168,38 @@ def vivant(pid: int) -> bool:
     return True
 
 
+def passe_vivante(config: dict, maintenant: datetime | None = None, vivant=None) -> str | None:
+    """Une passe tourne (verrou lisible, processus vivant, pas plus vieux que la durée maximale) : sa description. Sinon,
+    nettoie ce qu'une passe morte a pu laisser (verrou, même illisible ; contrôle des accords contre la copie, qui arrête
+    le researcher s'ils ont changé) et rend None. Appelée par recherche.py et par la factory (`file`, `accorder`) : le
+    nettoyage ne dépend pas de la tâche du researcher, retirée quand il est désactivé."""
+    maintenant = maintenant or datetime.now()
+    vivant = vivant or globals()["vivant"]
+    d = dossier(config)
+    verrou = factory.lire_json(d / "verrou.json", None) if (d / "verrou.json").exists() else None
+    try:
+        r = reglage(config)
+        debut = datetime.fromisoformat(verrou["debut"]) if verrou else None
+        if debut and vivant(int(verrou["pid"])) and maintenant - debut < timedelta(minutes=r["duree_max_min"] + 30):
+            return f"une passe de recherche est en cours depuis {debut:%H:%M}"
+    except (KeyError, TypeError, ValueError):
+        pass  # verrou illisible : passe morte
+    (d / "verrou.json").unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+    surveiller_accords(config, maintenant)
+    return None
+
+
 def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) -> str | None:
-    """La raison de ne rien lancer avant même de regarder la file : factory suspendue, researcher arrêté, passe en cours."""
+    """La raison de ne rien lancer avant même de regarder la file : passe en cours, factory suspendue, researcher arrêté.
+    Une passe morte est nettoyée d'abord, même researcher arrêté."""
+    en_cours = passe_vivante(config, maintenant, vivant)
+    if en_cours:
+        return en_cours
     if (Path(config["donnees"]) / "arret").exists():
         return "factory suspendue (fichier arret)"
-    d = dossier(config)
-    arret = d / "arret"
+    arret = dossier(config) / "arret"
     if arret.exists():
         return "researcher arrêté : " + arret.read_text(encoding="utf-8").strip().splitlines()[0]
-    verrou = factory.lire_json(d / "verrou.json", None)
-    if verrou:
-        debut = datetime.fromisoformat(verrou["debut"])
-        if vivant(int(verrou["pid"])) and maintenant - debut < timedelta(minutes=r["duree_max_min"] + 30):
-            return f"une passe est en cours depuis {debut:%H:%M}"
-        (d / "verrou.json").unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
-    # Une passe morte sans avoir rétabli les accords (processus tué, par elle peut-être) : on le fait ici.
-    if surveiller_accords(config, maintenant):
-        return "researcher arrêté : accords modifiés pendant une passe"
     if accords.accord_en_cours(config):
         return "un accord du relecteur est en cours"
     return None

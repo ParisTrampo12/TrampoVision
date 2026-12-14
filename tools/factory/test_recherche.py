@@ -294,7 +294,7 @@ class Passe(unittest.TestCase):
         self.assertEqual(accords.lire(self.config), [])  # passe pas nettoyée : aucun accord ne compte
         res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(1), vivant=lambda pid: False)
         self.assertFalse(res["lancer"])
-        self.assertIn("accords modifiés", res["raison"])
+        self.assertIn("accords a changé", res["raison"])
         self.assertEqual([a["issue"] for a in accords.lire(self.config)], [36])
         self.assertEqual(self.lancees, [])
 
@@ -500,8 +500,29 @@ class Accorder(unittest.TestCase):
         with mock.patch.object(recherche, "vivant", return_value=True):
             self.assertIn("en cours", factory._passe_en_cours(self.config, datetime(2026, 12, 14, 20, 0)))
             self.assertIsNone(factory._passe_en_cours(self.config, datetime(2026, 12, 15, 9, 0)))  # verrou trop vieux
+        # Verrou trop vieux, puis copie d'une passe morte : nettoyés par la factory elle-même, accords contrôlés.
+        self.assertFalse((d / "verrou.json").exists())
+        accords.ajouter(self.config, 9, SHA, "factory/p", "x")
         accords.garder_avant_passe(self.config)
-        self.assertIn("nettoyée", factory._passe_en_cours(self.config))
+        self.assertEqual(accords.lire(self.config), [])
+        self.assertIsNone(factory._passe_en_cours(self.config))
+        self.assertTrue(accords.accorde(self.config, 9, SHA))
+
+    def test_verrou_illisible_nettoye(self):
+        d = Path(self.tmp.name) / "recherche"
+        d.mkdir()
+        (d / "verrou.json").write_text('{"pid": "x"}', encoding="utf-8")
+        self.assertIsNone(factory._passe_en_cours(self.config))
+        self.assertFalse((d / "verrou.json").exists())
+
+    def test_passe_morte_nettoyee_meme_researcher_arrete(self):
+        d = Path(self.tmp.name) / "recherche"
+        d.mkdir()
+        (d / "arret").write_text("arrêt\n", encoding="utf-8")
+        factory.ecrire_json(d / "verrou.json", {"pid": 1, "debut": "2026-12-14T10:00:00"})
+        res = recherche.cmd_passe(self.config, R, essai=True, maintenant=LUNDI_20H, vivant=lambda pid: False)
+        self.assertIn("arrêté", res["raison"])
+        self.assertFalse((d / "verrou.json").exists())
 
     def test_session_relecteur(self):
         with tempfile.TemporaryDirectory() as profil:

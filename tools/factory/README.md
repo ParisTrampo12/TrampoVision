@@ -146,14 +146,12 @@ python <clone de la factory>/tools/factory/factory.py accorder --config <config.
 ```
 
 La commande refuse si le processus ne descend pas de la session du relecteur ouverte sur le poste (fichier de session de
-Claude Code à ce nom, dont l'heure de création est celle du processus), si une passe de recherche tourne ou n'a pas été
-nettoyée, si un autre accord est en cours, si l'issue n'est pas une expérience ouverte ou si la branche n'est plus au commit
+Claude Code à ce nom, dont l'heure de création est celle du processus), si une passe de recherche tourne, si un autre accord est en cours, si l'issue n'est pas une expérience ouverte ou si la branche n'est plus au commit
 relu ; sinon elle écrit l'accord, pose `claude:ok` et une ligne dans l'issue. Aucune passe ne démarre pendant un accord.
 
 Au début de chaque passe, `recherche.py` garde une copie du fichier des accords (`recherche/accords-avant-passe.json`, et en
 mémoire) ; pendant la passe, aucun accord ne compte : les expériences attendent sa fin. La passe tourne dans un objet tâche
-Windows : tout ce qu'elle a lancé est arrêté à sa fin. Le fichier est alors comparé à la copie ; s'il a changé (ou à l'heure
-suivante si la passe a été tuée), il est remis tel qu'avant, la version modifiée gardée à part
+Windows : tout ce qu'elle a lancé est arrêté à sa fin. Le fichier est alors comparé à la copie ; s'il a changé (ou, si la passe a été tuée, au prochain `factory.py file`, `accorder` ou passage du researcher), il est remis tel qu'avant, la version modifiée gardée à part
 (`accords-modifies-pendant-passe-<date>.json`) et le researcher arrêté (`recherche/arret`). Une fois `accords.json` créé, la
 garde reste en place même si le researcher est désactivé (une passe d'alors a pu ouvrir une issue sans le label
 `recherche`) : la lever demande de retirer ce fichier à la main. **Reste ouvert** : sur le même compte Windows, une passe

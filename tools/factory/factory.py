@@ -335,6 +335,8 @@ def cmd_file(config: dict) -> None:
         gh("issue", "list", "-R", config["depot"], "--state", "open", "--label", LABEL_FILE, "--limit", "100", "--json", "number,title,body,labels")
     )
     faits = lire_json(config["donnees"] / "faits.json", {})
+    if accords.exige(config):
+        _passe_en_cours(config)  # nettoie une passe morte : sinon aucun accord ne compterait
     pretes, signalees = candidates(sortie)
     attente = list(signalees)
     par_numero = {i["number"]: i for i in sortie}
@@ -389,23 +391,11 @@ def cmd_accorder(config: dict, issue: int, commit: str, session=accords.session_
 
 
 def _passe_en_cours(config: dict, maintenant: datetime | None = None) -> str | None:
-    """Une passe de recherche tourne (verrou de recherche.py, vivant et pas trop vieux) ou a laissé sa copie des accords
-    (passe morte pas encore nettoyée) : un accord à ce moment serait indiscernable d'un faux."""
+    """Une passe de recherche tourne : sa description ; sinon None, après le nettoyage d'une passe morte
+    (recherche.passe_vivante). Un accord pendant une passe serait indiscernable d'un faux."""
     import recherche
 
-    d = Path(config["donnees"]) / "recherche"
-    verrou = lire_json(d / "verrou.json", None)
-    if verrou:
-        try:
-            debut = datetime.fromisoformat(verrou["debut"])
-            r = recherche.reglage(config)
-            if recherche.vivant(int(verrou["pid"])) and (maintenant or datetime.now()) - debut < timedelta(minutes=r["duree_max_min"] + 30):
-                return f"une passe de recherche est en cours depuis {debut:%H:%M}"
-        except (KeyError, TypeError, ValueError):
-            pass
-    if accords.chemin_avant(config).exists():
-        return "une passe de recherche n'a pas encore été nettoyée (recherche.py passe le fera à sa prochaine heure)"
-    return None
+    return recherche.passe_vivante(config, maintenant)
 
 
 def cmd_debut(config: dict, issue: int) -> None:
