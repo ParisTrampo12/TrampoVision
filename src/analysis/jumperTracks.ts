@@ -306,12 +306,22 @@ export function inGym(frames: readonly (readonly Seen[])[], camera: readonly { x
   });
 }
 
-/** Two boxes of one frame that overlap this much (intersection over the smaller) are taken as one person boxed twice. */
+/** Two boxes of one frame that overlap this much (intersection over the smaller) are taken as one person boxed twice... */
 const DOUBLE_BOX = 0.7;
+/**
+ * ...unless the smaller one is less than this share of the larger one's area and its hips are further than `SAME_PERSON` of its size
+ * from the larger one's: then it is a second person behind or in front (factory experiment doublons-hanches).
+ */
+const DOUBLE_AREA = 0.5;
 
 /**
  * The people of one frame without the second boxes of a person the detector boxed twice (the first kept: the detector gives the best
  * first). A second box would start a track of its own, which then takes the person in turns with the right one, and both break.
+ *
+ * A small box inside a large one is not always the same person: in wide competition shots a judge sits right behind the bed, and at
+ * every bed contact the athlete's box covers the judge's. Taken as a double, one of the two was dropped, and when it was the athlete
+ * (the judge, sharp and still, often scores higher), the athlete was lost for the whole contact, which cut every flight short. So a
+ * box much smaller than the one it lies in (`DOUBLE_AREA`) is a second person when the pose model put its hips elsewhere.
  */
 export function dropDoubles(people: readonly Seen[]): Seen[] {
   const kept: Seen[] = [];
@@ -320,7 +330,13 @@ export function dropDoubles(people: readonly Seen[]): Seen[] {
     const double = kept.some((k) => {
       const w = Math.min(k.box.x2, p.box.x2) - Math.max(k.box.x1, p.box.x1);
       const h = Math.min(k.box.y2, p.box.y2) - Math.max(k.box.y1, p.box.y1);
-      return w > 0 && h > 0 && (w * h) / Math.max(1, Math.min(area(k.box), area(p.box))) > DOUBLE_BOX;
+      const small = Math.min(area(k.box), area(p.box));
+      if (!(w > 0 && h > 0 && (w * h) / Math.max(1, small) > DOUBLE_BOX)) return false;
+      if (small >= DOUBLE_AREA * Math.max(area(k.box), area(p.box))) return true;
+      const a = hipCentre(k);
+      const b = hipCentre(p);
+      const apart = Math.hypot(a.x - b.x, a.y - b.y) / Math.min(size(k.box), size(p.box));
+      return !(apart > SAME_PERSON);
     });
     if (!double) kept.push(p);
   }

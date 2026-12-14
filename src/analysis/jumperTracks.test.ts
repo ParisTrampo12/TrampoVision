@@ -120,6 +120,22 @@ describe('double boxes', () => {
     expect(dropDoubles([a, person(505, 502)])).toEqual([a]);
     expect(dropDoubles([a, person(560, 500)])).toHaveLength(2);
   });
+
+  it("keeps a judge seated behind the bed whose box lies in the athlete's (factory experiment doublons-hanches)", () => {
+    // The athlete on the bed, hips at 500, and a judge behind the bed, a box a third of the size, hips 80 px lower.
+    const athlete = person(500, 500, 300);
+    const judge = person(500, 580, 100);
+    expect(dropDoubles([judge, athlete])).toEqual([judge, athlete]);
+    expect(dropDoubles([athlete, judge])).toEqual([athlete, judge]);
+  });
+
+  it('still takes a small second box on the same person as a double', () => {
+    // The detector boxes the upper body of the athlete as well: inside, smaller, hips read at the same place.
+    const athlete = person(500, 500, 300);
+    const part = person(505, 510, 100);
+    expect(dropDoubles([athlete, part])).toEqual([athlete]);
+    expect(dropDoubles([part, athlete])).toEqual([part]);
+  });
 });
 
 describe('camera', () => {
