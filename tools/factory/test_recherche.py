@@ -9,10 +9,20 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
+import accords  # noqa: E402
 import factory  # noqa: E402
 import recherche  # noqa: E402
 
-R = recherche.reglage({"recherche": {"compte": "robot"}})
+R = recherche.reglage({})
+SHA = "0123456789abcdef0123456789abcdef01234567"
+ACTIF = {"actif": True}
+
+
+def poser(config: dict, *paires) -> None:
+    """Écrit des accords (issue, commit) tels que le relecteur les aurait posés."""
+    f = accords.chemin(config)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps([{"issue": i, "commit": c, "par": "Trampo - Pilotage - srv"} for i, c in paires]), encoding="utf-8")
 LUNDI_MIDI = datetime(2026, 12, 14, 12, 0)  # hors créneau, le prochain à 18 h
 LUNDI_9H = datetime(2026, 12, 14, 9, 0)
 LUNDI_20H = datetime(2026, 12, 14, 20, 0)  # créneau en cours
@@ -64,23 +74,24 @@ class Decider(unittest.TestCase):
 
 class Reglage(unittest.TestCase):
     def test_defauts_et_surcharge(self):
-        r = recherche.reglage({"recherche": {"seuil": 3, "commande": "claude", "compte": "robot"}})
+        r = recherche.reglage({"recherche": {"seuil": 3, "commande": "claude"}})
         self.assertEqual((r["seuil"], r["commande"], r["max_par_jour"]), (3, ["claude"], 2))
 
     def test_valeurs_refusees(self):
-        for mauvais in ({"seuil": 0}, {"max_par_jour": -1}, {"duree_max_min": "long"}, {"commande": []}, {"ecart_min_h": True}, {"file_auto": "oui"}, {"env": {"A": 1}}):
+        for mauvais in ({"seuil": 0}, {"max_par_jour": -1}, {"duree_max_min": "long"}, {"commande": []}, {"ecart_min_h": True}, {"file_auto": "oui"}, {"env": {"A": 1}}, {"relecteur": " "}):
             with self.assertRaises(ValueError, msg=mauvais):
-                recherche.reglage({"recherche": {"compte": "robot", **mauvais}})
+                recherche.reglage({"recherche": mauvais})
 
-    def test_compte_exige_sans_file_auto(self):
-        with self.assertRaises(ValueError):
-            recherche.reglage({})
+    def test_relecteur_par_defaut(self):
+        self.assertEqual(R["relecteur"], "Trampo - Pilotage - srv")
+        self.assertFalse(R["file_auto"])
         self.assertTrue(recherche.reglage({"recherche": {"file_auto": True}})["file_auto"])
 
     def test_demande_selon_file_auto(self):
         config = {"chemin": "c.json", "donnees": Path("d")}
         sans = recherche.demande(config, R, Path("f.md"), [])
-        self.assertIn("labels de leurs issues : factory, recherche (un humain ajoutera claude:ok", sans)
+        self.assertIn("labels de leurs issues : factory, recherche (la session « Trampo - Pilotage - srv » les relira", sans)
+        self.assertIn("ne pose jamais claude:ok", sans)
         avec = recherche.demande(config, {**R, "file_auto": True}, Path("f.md"), [])
         self.assertIn("factory, recherche, claude:ok (elles entrent seules en file)", avec)
 
@@ -125,8 +136,7 @@ class Passe(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.donnees = Path(self.tmp.name)
-        self.config = {"depot": "ParisTrampo12/TrampoVision", "donnees": self.donnees, "chemin": "config.json", "recherche": {"compte": "robot"}}
-        self.poseurs = {}
+        self.config = {"depot": "ParisTrampo12/TrampoVision", "donnees": self.donnees, "chemin": "config.json"}
         self.issues = [{"number": 36, "title": "a", "body": spec("factory/a"), "labels": [{"name": "factory"}, {"name": "claude:ok"}]}]
         self.branches = {"factory/a": "aaa"}
         self.lancees = []
@@ -134,7 +144,6 @@ class Passe(unittest.TestCase):
             mock.patch.object(factory, "gh", side_effect=lambda *a, **k: json.dumps(self.issues)),
             mock.patch.object(factory, "branche_existe", side_effect=lambda depot, b: self.branches.get(b)),
             mock.patch.object(recherche, "preparer_arbre", return_value=self.donnees),
-            mock.patch.object(factory, "poseurs_ok", side_effect=lambda depot, n: self.poseurs.get(n, [])),
         ]
         for p in patches:
             p.start()
@@ -223,16 +232,77 @@ class Passe(unittest.TestCase):
         self.assertEqual(res["a_relire"], [70, 71])
 
     def test_label_pose_par_la_passe_ne_compte_pas_comme_pret(self):
+        self.config["recherche"] = ACTIF
+        poser(self.config, (36, "aaa"))
         self.issues.append(
             {"number": 80, "title": "p", "body": spec("factory/p80"), "labels": [{"name": "factory"}, {"name": "recherche"}, {"name": "claude:ok"}]}
         )
         self.branches["factory/p80"] = "p80"
-        self.poseurs[80] = ["robot"]
         res = recherche.cmd_passe(self.config, R, essai=True, maintenant=LUNDI_20H)
         self.assertEqual((res["pretes"], res["a_relire"]), ([36], [80]))
-        self.poseurs[80] = ["robot", "humain"]
+        poser(self.config, (36, "aaa"), (80, "autre"))  # accord d'un autre commit
+        res = recherche.cmd_passe(self.config, R, essai=True, maintenant=LUNDI_20H)
+        self.assertEqual((res["pretes"], res["a_relire"]), ([36], [80]))
+        poser(self.config, (36, "aaa"), (80, "p80"))
         res = recherche.cmd_passe(self.config, R, essai=True, maintenant=LUNDI_20H)
         self.assertEqual((res["pretes"], res["a_relire"]), ([36, 80], []))
+
+    def test_sans_label_recherche_il_faut_aussi_un_accord(self):
+        self.config["recherche"] = ACTIF
+        self.issues.append({"number": 81, "title": "x", "body": spec("factory/x"), "labels": [{"name": "factory"}, {"name": "claude:ok"}]})
+        self.branches["factory/x"] = "x1"
+        res = recherche.cmd_passe(self.config, R, essai=True, maintenant=LUNDI_20H)
+        self.assertEqual((res["pretes"], res["a_relire"]), ([], [36, 81]))
+
+    def test_accords_modifies_pendant_la_passe(self):
+        self.config["recherche"] = ACTIF
+        poser(self.config, (36, "aaa"))
+        avant = accords.chemin(self.config).read_text(encoding="utf-8")
+        vus = []
+
+        def executer_qui_s_accorde(*a):
+            poser(self.config, (36, "aaa"), (50, "c0"))
+            # Pendant la passe, seul l'accord d'avant compte.
+            vus.append(sorted(x["issue"] for x in accords.lire(self.config)))
+            return self.executer_qui_prepare(1)(*a)
+
+        res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=executer_qui_s_accorde)
+        self.assertEqual(vus, [[36]])
+        self.assertEqual(res["passe"]["issue"], "echec")
+        self.assertIn("accords modifiés", res["passe"]["erreur"])
+        self.assertEqual(accords.chemin(self.config).read_text(encoding="utf-8"), avant)
+        self.assertEqual(len(list(self.donnees.glob("accords-modifies-pendant-passe-*.json"))), 1)
+        self.assertFalse(accords.chemin_avant(self.config).exists())
+        self.assertIn("accords a changé", (self.donnees / "recherche" / "arret").read_text(encoding="utf-8"))
+
+    def test_accords_crees_pendant_la_passe(self):
+        def executer_qui_s_accorde(*a):
+            poser(self.config, (50, "c0"))
+            return 0
+
+        recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=executer_qui_s_accorde)
+        self.assertFalse(accords.chemin(self.config).exists())
+        self.assertTrue((self.donnees / "recherche" / "arret").exists())
+
+    def test_passe_tuee_retablie_a_l_heure_suivante(self):
+        # La passe tue recherche.py après avoir écrit un accord : verrou et copie restent.
+        d = recherche.dossier(self.config)
+        poser(self.config, (36, "aaa"))
+        accords.garder_avant_passe(self.config)
+        factory.ecrire_json(d / "verrou.json", {"pid": 4242, "debut": "2026-12-14T19:00:00"})
+        poser(self.config, (36, "aaa"), (99, "zzz"))
+        self.assertEqual([a["issue"] for a in accords.lire(self.config)], [36])
+        res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(1), vivant=lambda pid: False)
+        self.assertFalse(res["lancer"])
+        self.assertIn("accords modifiés", res["raison"])
+        self.assertEqual([a["issue"] for a in accords.lire(self.config)], [36])
+        self.assertEqual(self.lancees, [])
+
+    def test_pas_de_passe_pendant_un_accord(self):
+        with accords.verrou_accord(self.config):
+            res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(1))
+        self.assertFalse(res["lancer"])
+        self.assertIn("accord", res["raison"])
 
     def test_une_branche_non_poussee_ne_compte_pas(self):
         def executer(cmd, arbre, journal, delai_s, config_chemin, env_passe=None):
@@ -278,45 +348,144 @@ class Passe(unittest.TestCase):
 
 
 class RefusRelecture(unittest.TestCase):
-    """La garde de la factory : une proposition du researcher n'entre en file que relue par un autre compte."""
+    """La garde de la factory : researcher actif, une expérience n'entre en file qu'accordée par le relecteur, commit exact."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = {"depot": "d", "donnees": Path(self.tmp.name), "recherche": ACTIF}
 
     def issue(self, *labels):
         return {"number": 9, "labels": [{"name": l} for l in ("factory", "claude:ok", *labels)]}
 
-    def test_issue_ordinaire_acceptee(self):
-        self.assertIsNone(factory.refus_relecture({"depot": "d"}, self.issue(), poseurs=lambda d, n: []))
+    def test_sans_researcher_actif_rien_n_est_exige(self):
+        self.assertIsNone(factory.refus_relecture({"depot": "d", "donnees": self.config["donnees"]}, self.issue("recherche"), "abc"))
+        self.assertIsNone(factory.refus_relecture({**self.config, "recherche": {"actif": True, "file_auto": True}}, self.issue(), None))
 
-    def test_proposition(self):
-        config = {"depot": "d", "recherche": {"compte": "Robot"}}
-        prop = self.issue("recherche")
-        self.assertIn("humain", factory.refus_relecture(config, prop, poseurs=lambda d, n: ["robot"]))
-        self.assertIn("humain", factory.refus_relecture(config, prop, poseurs=lambda d, n: ["humain", "robot"]))
-        self.assertIsNone(factory.refus_relecture(config, prop, poseurs=lambda d, n: ["robot", "humain"]))
-        self.assertIn("compte absent", factory.refus_relecture({"depot": "d"}, prop, poseurs=lambda d, n: ["humain"]))
-        self.assertIsNone(factory.refus_relecture({"depot": "d", "recherche": {"file_auto": True}}, prop, poseurs=lambda d, n: []))
+    def test_accord_exige_pour_toute_experience(self):
+        for prop in (self.issue("recherche"), self.issue()):
+            self.assertIn("accorder", factory.refus_relecture(self.config, prop, SHA))
+        accords.ajouter(self.config, 9, SHA, "factory/p", "Trampo - Pilotage - srv")
+        self.assertIsNone(factory.refus_relecture(self.config, self.issue("recherche"), SHA))
+        self.assertIn("à relire", factory.refus_relecture(self.config, self.issue(), "f" * 40))  # poussée après l'accord
+        self.assertIn("à relire", factory.refus_relecture(self.config, self.issue(), None))
 
-        def panne(d, n):
-            raise RuntimeError("réseau")
+    def test_fichier_illisible_n_accorde_rien(self):
+        accords.chemin(self.config).write_text("{pas du json", encoding="utf-8")
+        self.assertEqual(accords.lire(self.config), [])
+        self.assertFalse(accords.accorde(self.config, 9, SHA))
 
-        self.assertIn("invérifiable", factory.refus_relecture(config, prop, poseurs=panne))
+    def test_copie_illisible_pendant_une_passe_n_accorde_rien(self):
+        accords.ajouter(self.config, 9, SHA, "factory/p", "x")
+        accords.chemin_avant(self.config).parent.mkdir(parents=True, exist_ok=True)
+        accords.chemin_avant(self.config).write_text("abîmée", encoding="utf-8")
+        self.assertEqual(accords.lire(self.config), [])
 
     def test_cmd_file_met_en_attente(self):
         issues = [
             {"number": 5, "title": "p", "body": spec("factory/p"), "labels": [{"name": "factory"}, {"name": "claude:ok"}, {"name": "recherche"}]},
             {"number": 6, "title": "o", "body": spec("factory/o"), "labels": [{"name": "factory"}, {"name": "claude:ok"}]},
         ]
-        with tempfile.TemporaryDirectory() as tmp:
-            config = {"depot": "d", "donnees": Path(tmp), "recherche": {"compte": "robot"}}
-            with (
-                mock.patch.object(factory, "gh", return_value=json.dumps(issues)),
-                mock.patch.object(factory, "poseurs_ok", return_value=["robot"]),
-                mock.patch.object(factory, "branche_existe", return_value="abc"),
-                mock.patch("builtins.print") as sortie,
-            ):
-                factory.cmd_file(config)
-        choix = json.loads(sortie.call_args[0][0])
-        self.assertEqual(choix["issue"], 6)
-        self.assertEqual([a["issue"] for a in choix["attente"]], [5])
+        accords.ajouter(self.config, 6, SHA, "factory/o", "Trampo - Pilotage - srv")
+        with (
+            mock.patch.object(factory, "gh", return_value=json.dumps(issues)),
+            mock.patch.object(factory, "branche_existe", return_value=SHA),
+            mock.patch("builtins.print") as sortie,
+        ):
+            factory.cmd_file(self.config)
+            choix = json.loads(sortie.call_args[0][0])
+            self.assertEqual(choix["issue"], 6)
+            self.assertEqual([a["issue"] for a in choix["attente"]], [5])
+            accords.ajouter(self.config, 5, SHA, "factory/p", "Trampo - Pilotage - srv")
+            factory.cmd_file(self.config)
+            self.assertEqual(json.loads(sortie.call_args[0][0])["issue"], 5)
+
+
+class Accorder(unittest.TestCase):
+    """`factory.py accorder` : seul le relecteur, hors passe, sur le commit actuel de la branche."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = {"depot": "d", "donnees": Path(self.tmp.name), "recherche": ACTIF}
+        self.issue = {"number": 9, "state": "OPEN", "body": spec("factory/p"), "labels": [{"name": "factory"}, {"name": "recherche"}]}
+        self.appels = []
+
+        def gh(*args, **k):
+            self.appels.append(args)
+            return json.dumps(self.issue) if args[:2] == ("issue", "view") else ""
+
+        for p in (mock.patch.object(factory, "gh", side_effect=gh), mock.patch.object(factory, "branche_existe", return_value=SHA)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def accorder(self, commit=SHA, session=lambda nom: 1, passe=lambda c: None):
+        return factory.cmd_accorder(self.config, 9, commit, session=session, passe_en_cours=passe)
+
+    def test_accord_pose(self):
+        entree = self.accorder(SHA.upper())
+        self.assertEqual((entree["issue"], entree["commit"], entree["par"]), (9, SHA, "Trampo - Pilotage - srv"))
+        self.assertTrue(accords.accorde(self.config, 9, SHA))
+        self.assertIn(("issue", "edit", "9", "-R", "d", "--add-label", "claude:ok"), self.appels)
+        self.accorder()  # deux fois : un seul accord
+        self.assertEqual(len(accords.lire(self.config)), 1)
+        self.assertFalse((Path(self.tmp.name) / accords.VERROU_ACCORD).exists())
+
+    def test_refus(self):
+        def hors_session(nom):
+            raise accords.Refus(f"pas {nom}")
+
+        etats = iter([None, "une passe de recherche est en cours", "une passe de recherche est en cours"])
+        cas = [
+            ({"session": hors_session}, "pas Trampo"),
+            ({"passe": lambda c: "une passe de recherche est en cours"}, "passe"),
+            ({"passe": lambda c: next(etats)}, "passe"),  # partie pendant les appels à GitHub
+            ({"commit": "e" * 40}, "relire à nouveau"),
+            ({"commit": "abc1234"}, "40 caractères"),
+        ]
+        for options, attendu in cas:
+            with self.assertRaises(accords.Refus, msg=options) as e:
+                self.accorder(**options)
+            self.assertIn(attendu, str(e.exception))
+        self.issue["labels"] = [{"name": "bug"}]
+        with self.assertRaises(accords.Refus):
+            self.accorder()
+        self.assertEqual(accords.lire(self.config), [])
+        self.assertNotIn("edit", [a[1] for a in self.appels if len(a) > 1])
+
+    def test_un_accord_a_la_fois(self):
+        with accords.verrou_accord(self.config), self.assertRaises(accords.Refus):
+            self.accorder()
+        verrou = Path(self.tmp.name) / accords.VERROU_ACCORD
+        verrou.write_text("2020-01-01T00:00:00", encoding="utf-8")  # périmé
+        self.accorder()
+
+    def test_passe_en_cours(self):
+        d = Path(self.tmp.name) / "recherche"
+        d.mkdir()
+        self.assertIsNone(factory._passe_en_cours(self.config))
+        factory.ecrire_json(d / "verrou.json", {"pid": 1, "debut": "2026-12-14T19:00:00"})
+        with mock.patch.object(recherche, "vivant", return_value=True):
+            self.assertIn("en cours", factory._passe_en_cours(self.config, datetime(2026, 12, 14, 20, 0)))
+            self.assertIsNone(factory._passe_en_cours(self.config, datetime(2026, 12, 15, 9, 0)))  # verrou trop vieux
+        accords.garder_avant_passe(self.config)
+        self.assertIn("nettoyée", factory._passe_en_cours(self.config))
+
+    def test_session_relecteur(self):
+        with tempfile.TemporaryDirectory() as profil:
+            sessions = Path(profil) / ".claude" / "sessions"
+            sessions.mkdir(parents=True)
+            (sessions / "100.json").write_text(json.dumps({"pid": 100, "procStart": "11", "name": "Trampo - Pilotage - srv"}), encoding="utf-8")
+            (sessions / "200.json").write_text(json.dumps({"pid": 200, "procStart": "22", "name": "Autre - srv"}), encoding="utf-8")
+            parents = {300: 250, 250: 100, 400: 200}
+            creation = {100: "11", 200: "22"}.get
+            nom = "Trampo - Pilotage - srv"
+            self.assertEqual(accords.session_relecteur(nom, Path(profil), parents, pid=300, creation=creation), 100)
+            for pid, cree in ((400, creation), (300, {100: "99"}.get)):  # autre session ; pid 100 réutilisé
+                with self.assertRaises(accords.Refus):
+                    accords.session_relecteur(nom, Path(profil), parents, pid=pid, creation=cree)
+            with self.assertRaises(accords.Refus):
+                accords.session_relecteur("Personne - srv", Path(profil), parents, pid=300, creation=creation)
 
 
 class Executer(unittest.TestCase):

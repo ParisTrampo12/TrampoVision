@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import accords  # noqa: E402
 import factory  # noqa: E402
 import suivi  # noqa: E402
 
@@ -42,12 +43,12 @@ REGLAGE = {
     "modele": None,  # sinon celui de l'agent
     "permissions": "bypassPermissions",  # personne ne répond aux demandes : la passe tourne sans
     "agent": "factory-researcher",
-    # Faux : les expériences du researcher attendent qu'un humain ajoute `claude:ok` pour entrer en file (label `recherche`).
-    # Vrai : il pose `claude:ok` lui-même et elles passent au banc sans relecture. Une session sans surveillance qui lit le web
-    # pousse du code que le serveur exécute : c'est à l'humain d'accepter ce risque (#39).
+    # Faux : les expériences du researcher (label `recherche`) attendent l'accord du relecteur pour le commit relu
+    # (tools/factory/accords.py, `factory.py accorder`). Vrai : il pose `claude:ok` lui-même et elles passent au banc sans
+    # relecture. Une session sans surveillance qui lit le web pousse du code que le serveur exécute (#39).
     "file_auto": False,
-    "compte": None,  # le compte GitHub de la passe : `claude:ok` posé par lui ne vaut pas relecture (factory.refus_relecture)
-    "env": {},  # variables ajoutées à la passe, par exemple GH_CONFIG_DIR d'un gh connecté à ce compte
+    "relecteur": accords.RELECTEUR,  # la session Claude Code qui relit et accorde (décision de Nicolas du 14/12)
+    "env": {},  # variables ajoutées à la passe
     "arbre": None,  # l'arbre de travail de la passe, par défaut .claude/worktrees/recherche du clone
 }
 ENTIERS = ("seuil", "a_preparer", "max_par_jour", "ecart_min_h", "avance_h", "duree_max_min")
@@ -62,9 +63,8 @@ def reglage(config: dict) -> dict:
             raise ValueError(f"recherche.{cle} : un nombre positif attendu, pas {r[cle]!r}")
     if not isinstance(r["file_auto"], bool):
         raise ValueError("recherche.file_auto : vrai ou faux")
-    if not r["file_auto"] and not (isinstance(r["compte"], str) and r["compte"].strip()):
-        # Sans compte propre, rien ne distingue le label posé par la passe de celui d'un humain : la relecture serait vide.
-        raise ValueError("recherche.compte : le compte GitHub de la passe, distinct de celui qui relit (ou file_auto à vrai)")
+    if not isinstance(r["relecteur"], str) or not r["relecteur"].strip():
+        raise ValueError("recherche.relecteur : le nom de la session Claude Code qui relit et accorde")
     if not isinstance(r["env"], dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in r["env"].items()):
         raise ValueError("recherche.env : des variables texte")
     if r["seuil"] < 1 or r["a_preparer"] < 1 or r["duree_max_min"] < 10:
@@ -137,7 +137,11 @@ def commande(r: dict, prompt: str) -> list[str]:
 def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
     file = ", ".join(f"#{e['issue']} ({e['branche']})" for e in pretes) or "aucune"
     labels = f"{factory.LABEL_FILE}, {LABEL_RECHERCHE}" + (f", {factory.LABEL_OK}" if r["file_auto"] else "")
-    entree = "elles entrent seules en file" if r["file_auto"] else f"un humain ajoutera {factory.LABEL_OK} pour les mettre en file"
+    entree = (
+        "elles entrent seules en file"
+        if r["file_auto"]
+        else f"la session « {r['relecteur']} » les relira et les accordera ; ne pose jamais {factory.LABEL_OK} et ne touche pas aux accords"
+    )
     return (
         "Passe de recherche de la factory (tools/factory/README.md, « Le researcher »). "
         f"Configuration de la factory : {config['chemin']}. Données : {config['donnees']}. Findings : {findings}. "
@@ -178,7 +182,26 @@ def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) ->
         if vivant(int(verrou["pid"])) and maintenant - debut < timedelta(minutes=r["duree_max_min"] + 30):
             return f"une passe est en cours depuis {debut:%H:%M}"
         (d / "verrou.json").unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+    # Une passe morte sans avoir rétabli les accords (processus tué, par elle peut-être) : on le fait ici.
+    if surveiller_accords(config, maintenant):
+        return "researcher arrêté : accords modifiés pendant une passe"
+    if accords.accord_en_cours(config):
+        return "un accord du relecteur est en cours"
     return None
+
+
+def surveiller_accords(config: dict, maintenant: datetime) -> bool:
+    """Si le fichier des accords a changé pendant la passe (copie du début), remet le contenu d'avant, garde la version
+    modifiée à part et arrête le researcher. Vrai si c'était le cas."""
+    garde = accords.retablir_apres_passe(config, maintenant)
+    if not garde:
+        return False
+    (dossier(config) / "arret").write_text(
+        f"Le fichier des accords a changé pendant une passe ({maintenant:%Y-%m-%d %H:%M}) : contenu d'avant remis, version "
+        f"modifiée gardée dans {garde.name}. Lire le journal de la passe, puis supprimer ce fichier pour reprendre.\n",
+        encoding="utf-8",
+    )
+    return True
 
 
 def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
@@ -227,11 +250,12 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     candidates, _ = factory.candidates(issues)
     par_numero = {i["number"]: i for i in issues}
     pretes, relire = [], a_relire(issues)
+    lus = accords.lire(config)
     for exp in candidates:
-        if factory.refus_relecture(config, par_numero[exp["issue"]]):
-            relire.append(exp["issue"])  # `claude:ok` posé par la passe elle-même : la factory ne la prendra pas
-            continue
         commit = factory.branche_existe(config["depot"], exp["branche"])
+        if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
+            relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas
+            continue
         if commit and f"{exp['issue']}@{commit}" not in faits:
             pretes.append({**exp, "commit": commit})
     return pretes, {i["number"] for i in toutes}, sorted(relire)
@@ -302,6 +326,7 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
     etat["passes"].append(passe)
     factory.ecrire_json(d / "etat.json", etat)  # le plafond compte la passe dès son début, même si elle meurt
     avant = empreinte(findings)
+    accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
     code = None
     try:
         arbre = preparer_arbre(r)
@@ -318,7 +343,12 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
         passe.setdefault("nouvelles", [])
         if code == 0:
             code = 1  # une passe dont on ne peut pas lire le résultat n'est pas réussie
-    fin = datetime.now()
+    finally:
+        fin = datetime.now()
+        modifies = surveiller_accords(config, fin)
+    if modifies:
+        passe["erreur"] = "accords modifiés pendant la passe : contenu d'avant remis, researcher arrêté"
+        code = code or 1
     passe.update(
         {
             "fin": fin.isoformat(timespec="seconds"),

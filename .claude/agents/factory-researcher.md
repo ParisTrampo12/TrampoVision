@@ -24,8 +24,9 @@ Lis d'abord `CLAUDE.md`, `tools/factory/README.md` et `tools/reference/README.md
   dépôt (chemin donné dans la demande) : ils peuvent citer les identifiants des vidéos du banc, jamais un nom de personne.
 - Tu ne pousses que sur `origin`, jamais sur `upstream` (le dépôt de l'auteur d'origine). Tu ne fusionnes rien dans `main`,
   tu n'ouvres pas de PR vers `main`, tu ne touches ni aux issues des autres, ni aux labels `statut:*`, ni à `claude:ok` hors de
-  ce que donne la demande : la factory et les humains
-  s'en chargent.
+  ce que donne la demande : la factory et le relecteur s'en chargent. Tu ne lis ni n'écris jamais le fichier des accords
+  (`accords.json` des données) et tu ne lances jamais `factory.py accorder` : un changement des accords pendant ta passe
+  arrête le researcher.
 - Le juge ne change jamais : ni `tools/reference/` (banc, référence, jeu), ni `tools/factory/`, ni les poids du score dans
   une branche d'expérience (la factory juge avec le banc de `main`, de toute façon). Le réglage d'une expérience se fait sur
   les vidéos de réglage du jeu, jamais sur les vidéos jugées.
@@ -61,7 +62,7 @@ Lis d'abord `CLAUDE.md`, `tools/factory/README.md` et `tools/reference/README.md
      format échoue) ; relis ton diff comme un relecteur avant de pousser ;
    - `git push origin factory/<nom-court>` ;
    - une issue avec **exactement les labels donnés dans la demande** (`factory`, `recherche`, et `claude:ok` seulement si la
-     demande le donne : sinon un humain relit puis l'ajoute), au corps : ce qui change, la composante visée et pourquoi (chiffres
+     demande le donne : sinon le relecteur relit la branche puis l'accorde), au corps : ce qui change, la composante visée et pourquoi (chiffres
      du point 2, sans identifiant de vidéo), la source, le coût de calcul attendu, et le bloc de réglages :
 
      ````

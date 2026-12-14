@@ -127,18 +127,36 @@ moins de `seuil` expériences prêtes (pas encore passées au banc sur le commit
    factory, où se perd le score, expériences essayées, genres écartés, pistes ouvertes, sources. Ils sont publiés dans le
    dépôt privé du suivi (`research-agent/findings.md`) au passage suivant de `factory.py publier` ; le pilote les relève là.
 
-**Relecture humaine (par défaut).** Une session sans surveillance qui lit le web et pousse du code que le serveur exécute peut
-être détournée par une page piégée. Par défaut (`file_auto` à faux), ses issues n'ont donc **pas** `claude:ok` : elles entrent
-en file quand un humain a relu la branche et ajouté le label. Avec `file_auto` à vrai, le researcher le pose lui-même et ses
-expériences passent au banc sans relecture : c'est une décision de Nicolas. Dans les deux cas, ses propositions en attente
-de relecture comptent avec la file : tant qu'il y en a assez, aucune passe ne repart.
+**Relecture par le pilote (par défaut, décisions de Nicolas du 14/12).** Une session sans surveillance qui lit le web et pousse
+du code que le serveur exécute peut être détournée par une page piégée. Quand le researcher est actif (`actif` à vrai,
+`file_auto` à faux), **toute** expérience n'entre en file qu'avec un **accord du relecteur**, la session
+`Trampo - Pilotage - srv` (`recherche.relecteur`), pour le commit exact qu'il a relu : les propositions du researcher (label
+`recherche`) comme les autres, car la passe utilise le même compte GitHub que les humains et pourrait ouvrir une issue sans ce
+label ou pousser sur la branche d'une autre expérience. Avec `file_auto` à vrai, le researcher pose `claude:ok` lui-même et
+rien n'est relu. Les propositions en attente de relecture comptent avec la file : tant qu'il y en a assez, aucune passe ne
+repart.
 
-La relecture est vérifiée par la factory, pas seulement demandée à l'agent : `factory.py file` ne prend une issue `recherche`
-que si le dernier `claude:ok` a été posé par un autre compte GitHub que celui de la passe (`recherche.compte`, lu dans les
-événements de l'issue) ; sans `compte`, `recherche.py` refuse de démarrer. La passe doit donc travailler avec **son propre
-compte GitHub** (`env`, par exemple `GH_CONFIG_DIR` d'un `gh` connecté à ce compte, aussi utilisé par git), qui peut ouvrir des
-issues et pousser des branches sur le fork. **Reste ouvert** : si ce compte peut pousser sur `main`, une passe détournée pourrait
-y pousser du code que la factory exécute ; une protection de `main` (ou un compte sans ce droit) le ferme.
+L'accord est rangé hors du dépôt, dans `accords.json` des données (`tools/factory/accords.py`), et la factory le vérifie
+elle-même : `factory.py file` ne prend une expérience que si un accord porte sur son numéro **et** sur le commit actuel de sa
+branche (une branche poussée après l'accord est à relire). Le relecteur, après avoir relu le diff de la branche, lance depuis
+sa session :
+
+```powershell
+python <clone de la factory>/tools/factory/factory.py accorder --config <config.json> --issue <N> --commit <sha complet relu>
+```
+
+La commande refuse si le processus ne descend pas de la session du relecteur ouverte sur le poste (fichier de session de
+Claude Code à ce nom, dont l'heure de création est celle du processus), si une passe de recherche tourne ou n'a pas été
+nettoyée, si un autre accord est en cours, si l'issue n'est pas une expérience ouverte ou si la branche n'est plus au commit
+relu ; sinon elle écrit l'accord, pose `claude:ok` et une ligne dans l'issue. Aucune passe ne démarre pendant un accord.
+
+Au début de chaque passe, `recherche.py` garde une copie du fichier des accords (`recherche/accords-avant-passe.json`) :
+pendant la passe, seul compte un accord déjà présent dans cette copie. À la fin de la passe, ou à l'heure suivante si la passe
+a été tuée, un fichier changé est remis tel qu'avant, la version modifiée gardée à part
+(`accords-modifies-pendant-passe-<date>.json`) et le researcher arrêté (`recherche/arret`). **Reste ouvert** : sur le même
+compte Windows, un processus qui réécrirait aussi la copie, le verrou ou les fichiers de session passerait ces gardes ; et le
+compte GitHub de la passe peut pousser sur `main` (une protection de `main` le fermerait). La relecture du diff par le pilote
+reste la vraie barrière.
 
 Quand une passe part (`recherche.py doit` le dit sans rien lancer) :
 
@@ -164,8 +182,8 @@ Réglages (facultatifs sauf `actif`) :
 "recherche": {
   "actif": true,
   "file_auto": false,
-  "compte": "<compte GitHub de la passe>",
-  "env": { "GH_CONFIG_DIR": "<gh connecté à ce compte>" },
+  "relecteur": "Trampo - Pilotage - srv",
+  "env": {},
   "seuil": 2,
   "a_preparer": 3,
   "max_par_jour": 2,
