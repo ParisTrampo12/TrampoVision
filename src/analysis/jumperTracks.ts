@@ -217,7 +217,79 @@ export function pickJumper(
       bestScore = s;
     }
   }
-  return best;
+  return best && dropStillStretches(best, tracks, fps);
+}
+
+/** A stretch of the jumper's track where the hips stay within this share of the box's size, this long at least, is someone still. */
+const STILL_BAND = 0.15;
+const STILL_MIN_S = 1.5;
+/** What replaces it must go up and down this much (in sizes of the still person's box)... */
+const STILL_REPLACED_TRAVEL = 1;
+/** ...on the same trampoline: within this many sizes, sideways, of where the still person is. */
+const STILL_SAME_PLACE = 1.5;
+
+/**
+ * The jumper's track with the stretches where it stood still on someone else (factory experiment piste-immobile). In wide
+ * competition shots a judge sits right behind the bed: at a bed contact the athlete's box covers theirs, the track of the athlete
+ * goes on with the judge, and as the judge is followed in one piece for seconds, the track that wins (vertical travel times frames
+ * seen) is the athlete's first jumps glued to a judge who does not move. The athlete's next flights are then pieces of their own,
+ * which `joinTrack` cannot join, as the judge already fills those frames.
+ *
+ * A stretch where the hips stay within `STILL_BAND` of the box's size for `STILL_MIN_S` at least is taken out and the track joined
+ * again. The new track is kept only if what fills the stretch goes up and down (`STILL_REPLACED_TRAVEL` sizes at least) on the
+ * same trampoline (`STILL_SAME_PLACE`): an athlete standing still before or after the routine, with no one jumping there, stays.
+ */
+export function dropStillStretches(jumper: Track, tracks: readonly Track[], fps: number): Track {
+  const minFrames = Math.max(2, Math.round(STILL_MIN_S * fps));
+  let current = jumper;
+  const frames = [...current.seen.keys()].sort((a, b) => a - b);
+  // The still stretches, found greedily from their first frame.
+  const stretches: number[][] = [];
+  for (let k = 0; k < frames.length;) {
+    const run = [frames[k]];
+    const first = hipCentre(current.seen.get(frames[k])!);
+    let x0 = first.x;
+    let x1 = first.x;
+    let y0 = first.y;
+    let y1 = first.y;
+    let j = k + 1;
+    for (; j < frames.length; j++) {
+      const p = hipCentre(current.seen.get(frames[j])!);
+      const nx0 = Math.min(x0, p.x);
+      const nx1 = Math.max(x1, p.x);
+      const ny0 = Math.min(y0, p.y);
+      const ny1 = Math.max(y1, p.y);
+      const band = STILL_BAND * median(run.map((i) => size(current.seen.get(i)!.box)));
+      if (nx1 - nx0 > band || ny1 - ny0 > band) break;
+      [x0, x1, y0, y1] = [nx0, nx1, ny0, ny1];
+      run.push(frames[j]);
+    }
+    if (run[run.length - 1] - run[0] + 1 >= minFrames) stretches.push(run);
+    k = j;
+  }
+  for (const run of stretches) {
+    const a = run[0];
+    const b = run[run.length - 1];
+    const still = run.map((i) => current.seen.get(i)!);
+    const place = median(still.map((s) => hipCentre(s).x));
+    const sizeOf = median(still.map((s) => size(s.box)));
+    const without: Track = { id: current.id, seen: new Map([...current.seen].filter(([i]) => i < a || i > b)) };
+    // Not the still person again: none of the tracks they were seen in.
+    const stillSeen = new Set(still);
+    const others = tracks.filter((t) => ![...t.seen.values()].some((s) => stillSeen.has(s)));
+    const joined = joinTrack(without, others, fps);
+    const filling = [...joined.seen].filter(([i]) => i >= a && i <= b).map(([, s]) => hipCentre(s));
+    if (!filling.length || filling.some((p) => Math.abs(p.x - place) > STILL_SAME_PLACE * sizeOf)) continue;
+    const ys = filling.map((p) => p.y);
+    if (Math.max(...ys) - Math.min(...ys) < STILL_REPLACED_TRAVEL * sizeOf) continue;
+    current = joined;
+  }
+  return current;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((p, q) => p - q);
+  return sorted.length ? percentile(sorted, 0.5) : NaN;
 }
 
 /**

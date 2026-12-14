@@ -3,6 +3,7 @@ import { LANDMARK_COUNT, LM } from '../pose/landmarks';
 import type { Keypoint } from '../pose/types';
 import {
   dropDoubles,
+  dropStillStretches,
   hipCentre,
   inGym,
   linkTracks,
@@ -11,6 +12,7 @@ import {
   pickJumpers,
   smoothCamera,
   type Seen,
+  type Track,
 } from './jumperTracks';
 
 /** A person standing, hips at (cx, cy), `size` pixels high (the same synthetic people as tools/reference/test_analyse.py). */
@@ -111,6 +113,50 @@ describe.each([10, 30])('jumper tracks at %i fps', (fps) => {
     expect(touched.seen.size).toBe(10);
     expect([...touched.seen.values()].every((s) => xOf(s) === 600)).toBe(true);
     expect(pickByTouch(tracks, 3, { x: 900, y: 100 }, fps)).toBeNull();
+  });
+});
+
+describe.each([10, 30])('a judge seated behind the bed (factory experiment piste-immobile) at %i fps', (fps) => {
+  const ys = jumps(6, fps);
+  const [t1, t2] = [Math.round(1.2 * fps), Math.round(4.8 * fps)];
+  const judge = () => person(500, 560, 60);
+  const inAir = (i: number) => ys[i] < 480;
+
+  /** The tracks as linked when the jumper's track went on with the judge from t1 to t2, and the jumper's flights there are pieces. */
+  function glued() {
+    const tracks: Track[] = [];
+    const add = (seen: [number, Seen][]) => tracks.push({ id: tracks.length, seen: new Map(seen) });
+    add([
+      ...ys.flatMap((y, i): [number, Seen][] => (i < t1 ? [[i, person(500, y)]] : [])),
+      ...ys.flatMap((_, i): [number, Seen][] => (i >= t1 && i <= t2 ? [[i, judge()]] : [])),
+    ]);
+    let piece: [number, Seen][] = [];
+    ys.forEach((y, i) => {
+      if (i > t1 && i < t2 && inAir(i)) piece.push([i, person(500, y)]);
+      else if (piece.length) {
+        add(piece);
+        piece = [];
+      }
+    });
+    add(ys.flatMap((y, i): [number, Seen][] => (i > t2 ? [[i, person(500, y)]] : [])));
+    add(ys.flatMap((_, i): [number, Seen][] => (i < t1 || i > t2 ? [[i, judge()]] : [])));
+    return tracks;
+  }
+
+  it("takes the judge out of the jumper and joins the jumper's flights in their place", () => {
+    const jumper = pickJumper(glued(), null, 1000, fps)!;
+    const middle = [...jumper.seen].filter(([i]) => i > t1 && i < t2).map(([, s]) => hipCentre(s).y);
+    expect(middle.length).toBeGreaterThan(0);
+    expect(middle.every((y) => y < 480)).toBe(true);
+    expect(Math.max(...middle) - Math.min(...middle)).toBeGreaterThan(200);
+  });
+
+  it('keeps an athlete standing still before the routine when no one jumps there', () => {
+    const still = Math.round(2 * fps);
+    const frames = [...Array.from({ length: still }, () => 500), ...ys].map((y) => [person(200, 600), person(500, y)]);
+    const jumper = pickJumper(linkTracks(frames, fps), null, 1000, fps)!;
+    expect(jumper.seen.size).toBe(frames.length);
+    expect(dropStillStretches(jumper, linkTracks(frames, fps), fps)).toBe(jumper);
   });
 });
 
