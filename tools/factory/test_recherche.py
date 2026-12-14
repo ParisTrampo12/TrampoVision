@@ -499,7 +499,8 @@ class Accorder(unittest.TestCase):
         factory.ecrire_json(d / "verrou.json", {"pid": 1, "debut": "2026-12-14T19:00:00"})
         with mock.patch.object(recherche, "vivant", return_value=True):
             self.assertIn("en cours", factory._passe_en_cours(self.config, datetime(2026, 12, 14, 20, 0)))
-            self.assertIsNone(factory._passe_en_cours(self.config, datetime(2026, 12, 15, 9, 0)))  # verrou trop vieux
+        with mock.patch.object(recherche, "vivant", return_value=False):
+            self.assertIsNone(factory._passe_en_cours(self.config, datetime(2026, 12, 14, 20, 0)))  # processus mort
         # Verrou trop vieux, puis copie d'une passe morte : nettoyés par la factory elle-même, accords contrôlés.
         self.assertFalse((d / "verrou.json").exists())
         accords.ajouter(self.config, 9, SHA, "factory/p", "x")
@@ -511,9 +512,30 @@ class Accorder(unittest.TestCase):
     def test_verrou_illisible_nettoye(self):
         d = Path(self.tmp.name) / "recherche"
         d.mkdir()
-        (d / "verrou.json").write_text('{"pid": "x"}', encoding="utf-8")
-        self.assertIsNone(factory._passe_en_cours(self.config))
+        for texte in ('{"pid": "x"}', '{"pid": 12', ""):
+            (d / "verrou.json").write_text(texte, encoding="utf-8")
+            self.assertIsNone(factory._passe_en_cours(self.config))
+            self.assertFalse((d / "verrou.json").exists())
+
+    def test_factory_ne_libere_pas_une_passe_vivante_ancienne(self):
+        d = Path(self.tmp.name) / "recherche"
+        d.mkdir()
+        factory.ecrire_json(d / "verrou.json", {"pid": 1, "debut": "2026-12-14T10:00:00"})
+        accords.garder_avant_passe(self.config)
+        with mock.patch.object(recherche, "vivant", return_value=True):
+            self.assertIn("en cours", factory._passe_en_cours(self.config, datetime(2026, 12, 15, 9, 0)))
+            self.assertTrue((d / "verrou.json").exists() and accords.chemin_avant(self.config).exists())
+            # recherche.py, lui, libère un verrou trop vieux.
+            self.assertIsNone(recherche.passe_vivante(self.config, datetime(2026, 12, 15, 9, 0), par_recherche=True))
         self.assertFalse((d / "verrou.json").exists())
+
+    def test_config_fautive_ne_libere_pas_une_passe(self):
+        d = Path(self.tmp.name) / "recherche"
+        d.mkdir()
+        factory.ecrire_json(d / "verrou.json", {"pid": 1, "debut": "2026-12-14T19:00:00"})
+        config = {**self.config, "recherche": {"actif": True, "seuil": 0}}
+        with mock.patch.object(recherche, "vivant", return_value=True):
+            self.assertIn("en cours", factory._passe_en_cours(config, datetime(2026, 12, 14, 20, 0)))
 
     def test_passe_morte_nettoyee_meme_researcher_arrete(self):
         d = Path(self.tmp.name) / "recherche"

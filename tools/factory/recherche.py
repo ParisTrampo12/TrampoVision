@@ -168,23 +168,40 @@ def vivant(pid: int) -> bool:
     return True
 
 
-def passe_vivante(config: dict, maintenant: datetime | None = None, vivant=None) -> str | None:
-    """Une passe tourne (verrou lisible, processus vivant, pas plus vieux que la durée maximale) : sa description. Sinon,
-    nettoie ce qu'une passe morte a pu laisser (verrou, même illisible ; contrôle des accords contre la copie, qui arrête
-    le researcher s'ils ont changé) et rend None. Appelée par recherche.py et par la factory (`file`, `accorder`) : le
-    nettoyage ne dépend pas de la tâche du researcher, retirée quand il est désactivé."""
+def passe_vivante(config: dict, maintenant: datetime | None = None, vivant=None, par_recherche: bool = False) -> str | None:
+    """Une passe tourne : sa description. Sinon, nettoie ce qu'une passe morte a pu laisser (verrou, même illisible ;
+    contrôle des accords contre la copie, qui arrête le researcher s'ils ont changé) et rend None. Appelée par recherche.py
+    (`par_recherche`) et par la factory (`file`, `accorder`) : le nettoyage ne dépend pas de la tâche du researcher, retirée
+    quand il est désactivé. Un processus encore vivant au-delà de la durée maximale n'est libéré que par recherche.py."""
     maintenant = maintenant or datetime.now()
     vivant = vivant or globals()["vivant"]
     d = dossier(config)
-    verrou = factory.lire_json(d / "verrou.json", None) if (d / "verrou.json").exists() else None
+    f = d / "verrou.json"
     try:
-        r = reglage(config)
-        debut = datetime.fromisoformat(verrou["debut"]) if verrou else None
-        if debut and vivant(int(verrou["pid"])) and maintenant - debut < timedelta(minutes=r["duree_max_min"] + 30):
-            return f"une passe de recherche est en cours depuis {debut:%H:%M}"
-    except (KeyError, TypeError, ValueError):
-        pass  # verrou illisible : passe morte
-    (d / "verrou.json").unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+        duree = reglage(config)["duree_max_min"]
+    except ValueError:
+        duree = REGLAGE["duree_max_min"]  # une config fautive ne fait pas passer une passe vivante pour morte
+    if f.exists():
+        try:
+            texte_lu = f.read_bytes()
+        except FileNotFoundError:
+            texte_lu = None
+        try:
+            verrou = json.loads(texte_lu)
+            pid, debut = int(verrou["pid"]), datetime.fromisoformat(verrou["debut"])
+        except (KeyError, TypeError, ValueError):
+            pid = debut = None  # verrou illisible (ou disparu) : passe morte
+        if pid is not None and vivant(pid):
+            if maintenant - debut < timedelta(minutes=duree + 30) or not par_recherche:
+                return f"une passe de recherche est en cours depuis {debut:%H:%M}"
+        try:
+            if f.read_bytes() != texte_lu:  # réécrit entre-temps par une passe qui démarre
+                return "une passe de recherche démarre"
+        except FileNotFoundError:
+            pass
+        f.unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+    elif accords.chemin_avant(config).exists() and f.exists():
+        return "une passe de recherche démarre"  # verrou écrit avant la copie : ils sont apparus entre nos deux regards
     surveiller_accords(config, maintenant)
     return None
 
@@ -192,7 +209,7 @@ def passe_vivante(config: dict, maintenant: datetime | None = None, vivant=None)
 def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) -> str | None:
     """La raison de ne rien lancer avant même de regarder la file : passe en cours, factory suspendue, researcher arrêté.
     Une passe morte est nettoyée d'abord, même researcher arrêté."""
-    en_cours = passe_vivante(config, maintenant, vivant)
+    en_cours = passe_vivante(config, maintenant, vivant, par_recherche=True)
     if en_cours:
         return en_cours
     if (Path(config["donnees"]) / "arret").exists():
