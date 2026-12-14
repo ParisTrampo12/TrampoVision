@@ -3,6 +3,7 @@ import {
   DEFAULT_JUMP_OPTIONS,
   completeHalfFlights,
   detectJumps,
+  extendEndsIntoGaps,
   GRAVITY,
   JUMP_PHASES,
   orientationAtEnd,
@@ -256,6 +257,100 @@ describe('detectJumps', () => {
       expect(detectJumps(lostEnds, { endOrientationReachS: 0 }).cycles[1].turns).toBeNull();
       near(detectJumps(lostEnds).cycles[1].turns, 1.25, 0.1);
       near(detectJumps(input).cycles[1].turns, 1.25, 0.05);
+    });
+  });
+
+  describe('ends carried down the parabola to the bed (factory experiment extremites-parabole)', () => {
+    const four: RoutineOptions = { jumps: [{ v0: 7 }, { v0: 7.5 }, { v0: 7.5 }, { v0: 7 }] };
+    const five: RoutineOptions = { jumps: [{ v0: 7 }, { v0: 7.5 }, { v0: 8 }, { v0: 7.5 }, { v0: 7 }] };
+
+    /** The routine with the athlete lost from `before` s before the landing of flight `k` to `after` s after the next takeoff. */
+    function lostAround(k: number, before = 0.3, after = 0.3, keep?: (t: number) => boolean) {
+      const { input, truth, fps } = inputFrom(four);
+      const from = truth.landing[k] - before;
+      const to = truth.takeoff[k + 1] + after;
+      const height = Float64Array.from(input.height, (h, i) =>
+        input.time[i] >= from && input.time[i] <= to && !keep?.(input.time[i]) ? NaN : h,
+      );
+      const vy = localPolyFit(height, oddWindow(0.2, fps)).slope.map((v) => v * fps);
+      return { input: { ...input, height, vy }, truth };
+    }
+
+    it('gives back a flight whose two bed contacts were missed, and the time lost next to them', () => {
+      const { input, truth, fps } = inputFrom(five);
+      const lost = (t: number) => [1, 2].some((k) => t >= truth.landing[k] - 0.3 && t <= truth.takeoff[k + 1] + 0.3);
+      const height = Float64Array.from(input.height, (h, i) => (lost(input.time[i]) ? NaN : h));
+      const vy = localPolyFit(height, oddWindow(0.2, fps)).slope.map((v) => v * fps);
+      const gappy = { ...input, height, vy };
+      const before = detectJumps(gappy, { extendEndsIntoGaps: false }).cycles;
+      const after = detectJumps(gappy).cycles;
+      // Without it, the middle flight runs from the first sample seen to the last: 0.6 s short.
+      expect(before[2].flightTimeS!).toBeLessThan(truth.flight[2] - 0.4);
+      for (const k of [1, 2, 3]) {
+        near(after[k].takeoffTimeS, truth.takeoff[k], 0.06);
+        near(after[k].landingTimeS, truth.landing[k], 0.06);
+      }
+      // The ends whose contact was seen do not move.
+      expect(after[0].flightTimeS).toBe(before[0].flightTimeS);
+      expect(after[4].flightTimeS).toBe(before[4].flightTimeS);
+      for (const k of [1, 2]) expect(after[k].landingTimeS!).toBeLessThan(after[k + 1].takeoffTimeS!);
+    });
+
+    it('gives both ends to a flight found from its apex only', () => {
+      const { input, truth } = lostAround(1);
+      const cycles = detectJumps(input, { extendEndsIntoGaps: false }).cycles;
+      cycles[2] = {
+        ...cycles[2],
+        takeoff: null,
+        landing: null,
+        takeoffTimeS: null,
+        landingTimeS: null,
+        flightTimeS: null,
+        turns: null,
+        rotationDeg: null,
+        complete: false,
+      };
+      extendEndsIntoGaps(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(cycles[2].complete).toBe(true);
+      near(cycles[2].takeoffTimeS, truth.takeoff[2], 0.06);
+      near(cycles[2].flightTimeS, truth.flight[2], 0.1);
+      expect(cycles[2].takeoff).toBeLessThan(cycles[2].apex);
+      expect(cycles[2].landing).toBeGreaterThan(cycles[2].apex);
+    });
+
+    it('carries a lost end that was read too high in the air back down to the bed', () => {
+      const { input, truth } = lostAround(1);
+      const cycles = detectJumps(input, { extendEndsIntoGaps: false }).cycles;
+      // As read in competition shots: the landing put at the last sample seen, 0.25 s before the bed.
+      cycles[1] = { ...cycles[1], landingTimeS: truth.landing[1] - 0.25, flightTimeS: truth.flight[1] - 0.25 };
+      extendEndsIntoGaps(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      near(cycles[1].landingTimeS, truth.landing[1], 0.06);
+      near(cycles[1].flightTimeS, truth.flight[1], 0.08);
+      expect(cycles[1].landingTimeS!).toBeLessThan(cycles[2].takeoffTimeS!);
+    });
+
+    it('changes nothing on a clip read through', () => {
+      const { input } = inputFrom(four);
+      const a = detectJumps(input, { extendEndsIntoGaps: false }).cycles;
+      const b = detectJumps(input).cycles;
+      expect(b.map((c) => [c.takeoffTimeS, c.landingTimeS])).toEqual(a.map((c) => [c.takeoffTimeS, c.landingTimeS]));
+    });
+
+    it('does nothing without enough ends whose contact was seen', () => {
+      const { input } = lostAround(1);
+      const cycles = detectJumps(input, { extendEndsIntoGaps: false }).cycles.slice(1, 3);
+      const copy = cycles.map((c) => ({ ...c }));
+      extendEndsIntoGaps(cycles, input, DEFAULT_JUMP_OPTIONS.maxFlightS);
+      expect(cycles).toEqual(copy);
+    });
+
+    it('never carries an end past the athlete read on the bed', () => {
+      const { truth } = lostAround(1);
+      const bottom = (truth.landing[1] + truth.takeoff[2]) / 2;
+      const { input } = lostAround(1, 0.3, 0.3, (t) => Math.abs(t - bottom) < 0.02);
+      const after = detectJumps(input).cycles;
+      expect(after[1].landingTimeS!).toBeLessThanOrEqual(bottom + 1e-9);
+      expect(after[2].takeoffTimeS!).toBeGreaterThanOrEqual(bottom - 1e-9);
     });
   });
 

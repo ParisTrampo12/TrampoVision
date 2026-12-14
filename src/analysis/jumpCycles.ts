@@ -55,6 +55,12 @@ export interface JumpOptions {
    * (tours-extremites): the rotation decides the first skill of a routine and the turns of each flight.
    */
   endOrientationReachS: number;
+  /**
+   * The ends of a flight whose bed contact was not seen are carried down the flight's parabola to the clip's bed level (the hips'
+   * height at the ends whose contact was seen), see `extendEndsIntoGaps`. Factory experiment extremites-parabole: in wide competition
+   * shots the athlete is lost around every bed contact, and the flights came out 0.3 to 0.6 s short.
+   */
+  extendEndsIntoGaps: boolean;
 }
 
 /**
@@ -68,6 +74,7 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
   maxFlightS: 2.5,
   completeHalfFlights: true,
   endOrientationReachS: 0.3,
+  extendEndsIntoGaps: true,
 };
 
 /** An end's orientation drawn from inside the flight needs this many samples across this much time; else only a near one is held. */
@@ -182,6 +189,152 @@ export function completeHalfFlights(
       takeoffHeightM: c.takeoffHeightM ?? bed,
       landingHeightM: c.landingHeightM ?? bed,
       riseM: bed === null ? null : c.apexHeightM - bed,
+      ballisticTakeoffVyMps: GRAVITY * (c.apexTimeS - tT),
+      xTakeoffM: xT,
+      xLandingM: xL,
+      horizontalDisplacementM: xT !== null && xL !== null ? xL - xT : null,
+      rotationDeg,
+      turns: rotationDeg === null ? null : rotationDeg / 360,
+      quarterTurns,
+      completedRotations: quarterTurns === null ? null : Math.trunc(quarterTurns / 4),
+      complete: true,
+    };
+  });
+}
+
+/** The side of a flight's end where its bed contact is looked for, seconds: a contact lasts 0.3 to 0.5 s. */
+const CONTACT_LOOK_S = 0.4;
+/** The bed level of a clip needs this many ends whose contact was seen. */
+const MIN_SEEN_ENDS = 4;
+/** A sample read this close above the bed level (or below it) is the athlete on the bed: an end is never carried past it. */
+const BED_MARGIN_M = 0.1;
+
+/**
+ * Carries the ends of the flights whose bed contact was not seen down the flight's parabola to the clip's bed level, in place
+ * (`JumpOptions.extendEndsIntoGaps`, factory experiment extremites-parabole).
+ *
+ * In wide competition shots the athlete is often lost for half a second around every bed contact (another person boxed with them
+ * there, a judge seated behind the bed), and read again only high in the air: the flight then ends at the last sample read, 2 to
+ * 3 m above the bed, and comes out 0.3 to 0.6 s short. A contact is seen when the lowest sample read within `CONTACT_LOOK_S`
+ * beyond the end is a valley of the samples read (read on both sides, no higher than they are); lost when the lowest is at the
+ * edge of a gap or of that stretch. The bed is the same for every flight of the clip, and the athlete leaves it and lands on it
+ * with the hips at about the same height: the median of the ends whose contact was seen (`MIN_SEEN_ENDS` at least, else nothing
+ * changes). An end whose contact was lost is moved to where the flight's parabola (fitted apex and gravity) crosses that height,
+ * and an end that was not found at all (the athlete lost on both sides of the flight) is given there, only:
+ *  - outward (a flight only gets longer), never past a sample read at bed level, and `MIN_CONTACT_S` at least from the jump next
+ *    to it (the one before is taken as already carried) or from the clip's first and last data; an end that was not found and
+ *    would run into them is not given (a flight cut off by the clip stays incomplete);
+ *  - for a flight with a fitted apex of plausible gravity that stays under `maxFlightS`.
+ * Unlike #43 (factory), the samples read in free fall between the old end and the new one do not stop it: they are the flight. The
+ * rotation is measured again at the new ends (`orientationAtEnd`), and keeps its old value when that is not possible.
+ */
+export function extendEndsIntoGaps(
+  cycles: JumpCycle[],
+  input: JumpInput,
+  maxFlightS: number,
+  endOrientationReachS = 0,
+): void {
+  const { time, height, x, orientation } = input;
+  const n = time.length;
+  if (n < 2) return;
+  const firstIndex = height.findIndex(Number.isFinite);
+  if (firstIndex < 0) return;
+  let lastIndex = n - 1;
+  while (lastIndex > 0 && !Number.isFinite(height[lastIndex])) lastIndex--;
+  const first = time[firstIndex];
+  const last = time[lastIndex];
+  const read = (i: number) => i >= 0 && i < n && Number.isFinite(height[i]);
+
+  /** Whether the bed contact beyond the end at `t` (before it: -1, after it: +1) was seen: see above. */
+  const contactSeen = (t: number, side: -1 | 1): boolean => {
+    let lowest = -1;
+    for (let i = 0; i < n; i++) {
+      const d = (time[i] - t) * side;
+      if (d <= 0 || d > CONTACT_LOOK_S || !read(i)) continue;
+      if (lowest < 0 || height[i] < height[lowest]) lowest = i;
+    }
+    if (lowest < 0) return false;
+    const inside = (i: number) => {
+      const d = (time[i] - t) * side;
+      return d > 0 && d <= CONTACT_LOOK_S;
+    };
+    return [lowest - 1, lowest + 1].every((i) => read(i) && inside(i) && height[i] >= height[lowest]);
+  };
+
+  // The clip's bed level: the ends whose contact was seen.
+  const seen: number[] = [];
+  for (const c of cycles) {
+    if (!c.complete) continue;
+    if (c.takeoffHeightM !== null && contactSeen(c.takeoffTimeS!, -1)) seen.push(c.takeoffHeightM);
+    if (c.landingHeightM !== null && contactSeen(c.landingTimeS!, 1)) seen.push(c.landingHeightM);
+  }
+  if (seen.length < MIN_SEEN_ENDS) return;
+  const bed = median(seen);
+
+  cycles.forEach((c, k) => {
+    // Neither end known and no plausible fit: nothing to go on (a flight cut off by the clip is caught by the clip's edges below).
+    const g = c.impliedGravityMps2;
+    if (g === null || !(g > 0.4 * GRAVITY && g < 2.5 * GRAVITY)) return;
+    const drop = c.apexHeightM - bed;
+    if (!(drop > 0)) return;
+    const half = Math.sqrt((2 * drop) / g);
+    // The bed contact next to each end: the jump next to it, which must have that end, or the clip's edge.
+    const prev = k > 0 ? cycles[k - 1].landingTimeS : first;
+    const next = k < cycles.length - 1 ? cycles[k + 1].takeoffTimeS : last;
+    // A known end next to a jump that lacks its end is held back by that jump's apex: its contact is after it.
+    const prevBound = prev ?? cycles[k - 1].apexTimeS;
+    const nextBound = next ?? cycles[k + 1].apexTimeS;
+
+    let tT = c.takeoffTimeS;
+    let tL = c.landingTimeS;
+    let movedT = false;
+    let movedL = false;
+    if (tT === null || !contactSeen(tT, -1)) {
+      const from = tT ?? c.apexTimeS;
+      let t = c.apexTimeS - half;
+      // Never past the athlete read on the bed.
+      for (let i = 0; i < n; i++)
+        if (time[i] >= t && time[i] < from && height[i] <= bed + BED_MARGIN_M) t = Math.max(t, time[i]);
+      // A known end is only held back by the contact before it; a lost one that would run into it is not given.
+      if (tT !== null) t = Math.max(t, prevBound + MIN_CONTACT_S);
+      else if (prev === null || t < prev + MIN_CONTACT_S) return;
+      if (t < from) {
+        tT = t;
+        movedT = true;
+      }
+    }
+    if (tL === null || !contactSeen(tL, 1)) {
+      const from = tL ?? c.apexTimeS;
+      let t = c.apexTimeS + half;
+      for (let i = n - 1; i >= 0; i--)
+        if (time[i] <= t && time[i] > from && height[i] <= bed + BED_MARGIN_M) t = Math.min(t, time[i]);
+      if (tL !== null) t = Math.min(t, nextBound - MIN_CONTACT_S);
+      else if (next === null || t > next - MIN_CONTACT_S) return;
+      if (t > from) {
+        tL = t;
+        movedL = true;
+      }
+    }
+    if (tT === null || tL === null || !(movedT || movedL) || tL - tT > maxFlightS) return;
+
+    const oT = orientationAtEnd(time, orientation, tT, c.apexTimeS, endOrientationReachS);
+    const oL = orientationAtEnd(time, orientation, tL, c.apexTimeS, endOrientationReachS);
+    const rotationDeg = oT !== null && oL !== null ? oL - oT : c.rotationDeg;
+    const quarterTurns = rotationDeg === null ? null : Math.round(rotationDeg / 90);
+    const xT = movedT ? (interpolateAt(time, x, tT) ?? c.xTakeoffM) : c.xTakeoffM;
+    const xL = movedL ? (interpolateAt(time, x, tL) ?? c.xLandingM) : c.xLandingM;
+    const takeoffHeightM = movedT ? bed : c.takeoffHeightM;
+    cycles[k] = {
+      ...c,
+      takeoff: movedT ? Math.min(nearestIndex(time, tT), c.apex - 1) : c.takeoff,
+      landing: movedL ? Math.max(nearestIndex(time, tL), c.apex + 1) : c.landing,
+      takeoffTimeS: tT,
+      landingTimeS: tL,
+      flightTimeS: tL - tT,
+      timeToApexS: c.apexTimeS - tT,
+      takeoffHeightM,
+      landingHeightM: movedL ? bed : c.landingHeightM,
+      riseM: takeoffHeightM === null ? null : c.apexHeightM - takeoffHeightM,
       ballisticTakeoffVyMps: GRAVITY * (c.apexTimeS - tT),
       xTakeoffM: xT,
       xLandingM: xL,
@@ -548,6 +701,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
     };
   });
   if (o.completeHalfFlights) completeHalfFlights(measured, input, o.maxFlightS, o.endOrientationReachS);
+  if (o.extendEndsIntoGaps) extendEndsIntoGaps(measured, input, o.maxFlightS, o.endOrientationReachS);
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c) => !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)
