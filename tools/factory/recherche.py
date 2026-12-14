@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import accords  # noqa: E402
 import factory  # noqa: E402
 import suivi  # noqa: E402
 
@@ -42,12 +43,12 @@ REGLAGE = {
     "modele": None,  # sinon celui de l'agent
     "permissions": "bypassPermissions",  # personne ne répond aux demandes : la passe tourne sans
     "agent": "factory-researcher",
-    # Faux : les expériences du researcher attendent qu'un humain ajoute `claude:ok` pour entrer en file (label `recherche`).
-    # Vrai : il pose `claude:ok` lui-même et elles passent au banc sans relecture. Une session sans surveillance qui lit le web
-    # pousse du code que le serveur exécute : c'est à l'humain d'accepter ce risque (#39).
+    # Faux : les expériences du researcher (label `recherche`) attendent l'accord du relecteur pour le commit relu
+    # (tools/factory/accords.py, `factory.py accorder`). Vrai : il pose `claude:ok` lui-même et elles passent au banc sans
+    # relecture. Une session sans surveillance qui lit le web pousse du code que le serveur exécute (#39).
     "file_auto": False,
-    "compte": None,  # le compte GitHub de la passe : `claude:ok` posé par lui ne vaut pas relecture (factory.refus_relecture)
-    "env": {},  # variables ajoutées à la passe, par exemple GH_CONFIG_DIR d'un gh connecté à ce compte
+    "relecteur": accords.RELECTEUR,  # la session Claude Code qui relit et accorde (décision de Nicolas du 14/12)
+    "env": {},  # variables ajoutées à la passe
     "arbre": None,  # l'arbre de travail de la passe, par défaut .claude/worktrees/recherche du clone
 }
 ENTIERS = ("seuil", "a_preparer", "max_par_jour", "ecart_min_h", "avance_h", "duree_max_min")
@@ -62,9 +63,8 @@ def reglage(config: dict) -> dict:
             raise ValueError(f"recherche.{cle} : un nombre positif attendu, pas {r[cle]!r}")
     if not isinstance(r["file_auto"], bool):
         raise ValueError("recherche.file_auto : vrai ou faux")
-    if not r["file_auto"] and not (isinstance(r["compte"], str) and r["compte"].strip()):
-        # Sans compte propre, rien ne distingue le label posé par la passe de celui d'un humain : la relecture serait vide.
-        raise ValueError("recherche.compte : le compte GitHub de la passe, distinct de celui qui relit (ou file_auto à vrai)")
+    if not isinstance(r["relecteur"], str) or not r["relecteur"].strip():
+        raise ValueError("recherche.relecteur : le nom de la session Claude Code qui relit et accorde")
     if not isinstance(r["env"], dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in r["env"].items()):
         raise ValueError("recherche.env : des variables texte")
     if r["seuil"] < 1 or r["a_preparer"] < 1 or r["duree_max_min"] < 10:
@@ -137,7 +137,11 @@ def commande(r: dict, prompt: str) -> list[str]:
 def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
     file = ", ".join(f"#{e['issue']} ({e['branche']})" for e in pretes) or "aucune"
     labels = f"{factory.LABEL_FILE}, {LABEL_RECHERCHE}" + (f", {factory.LABEL_OK}" if r["file_auto"] else "")
-    entree = "elles entrent seules en file" if r["file_auto"] else f"un humain ajoutera {factory.LABEL_OK} pour les mettre en file"
+    entree = (
+        "elles entrent seules en file"
+        if r["file_auto"]
+        else f"la session « {r['relecteur']} » les relira et les accordera ; ne pose jamais {factory.LABEL_OK} et ne touche pas aux accords"
+    )
     return (
         "Passe de recherche de la factory (tools/factory/README.md, « Le researcher »). "
         f"Configuration de la factory : {config['chemin']}. Données : {config['donnees']}. Findings : {findings}. "
@@ -164,21 +168,72 @@ def vivant(pid: int) -> bool:
     return True
 
 
+def passe_vivante(config: dict, maintenant: datetime | None = None, vivant=None, par_recherche: bool = False) -> str | None:
+    """Une passe tourne : sa description. Sinon, nettoie ce qu'une passe morte a pu laisser (verrou, même illisible ;
+    contrôle des accords contre la copie, qui arrête le researcher s'ils ont changé) et rend None. Appelée par recherche.py
+    (`par_recherche`) et par la factory (`file`, `accorder`) : le nettoyage ne dépend pas de la tâche du researcher, retirée
+    quand il est désactivé. Un processus encore vivant au-delà de la durée maximale n'est libéré que par recherche.py."""
+    maintenant = maintenant or datetime.now()
+    vivant = vivant or globals()["vivant"]
+    d = dossier(config)
+    f = d / "verrou.json"
+    try:
+        duree = reglage(config)["duree_max_min"]
+    except ValueError:
+        duree = REGLAGE["duree_max_min"]  # une config fautive ne fait pas passer une passe vivante pour morte
+    if f.exists():
+        try:
+            texte_lu = f.read_bytes()
+        except FileNotFoundError:
+            texte_lu = None
+        try:
+            verrou = json.loads(texte_lu)
+            pid, debut = int(verrou["pid"]), datetime.fromisoformat(verrou["debut"])
+        except (KeyError, TypeError, ValueError):
+            pid = debut = None  # verrou illisible (ou disparu) : passe morte
+        if pid is not None and vivant(pid):
+            if maintenant - debut < timedelta(minutes=duree + 30) or not par_recherche:
+                return f"une passe de recherche est en cours depuis {debut:%H:%M}"
+        try:
+            if f.read_bytes() != texte_lu:  # réécrit entre-temps par une passe qui démarre
+                return "une passe de recherche démarre"
+        except FileNotFoundError:
+            pass
+        f.unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+    elif accords.chemin_avant(config).exists() and f.exists():
+        return "une passe de recherche démarre"  # verrou écrit avant la copie : ils sont apparus entre nos deux regards
+    surveiller_accords(config, maintenant)
+    return None
+
+
 def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) -> str | None:
-    """La raison de ne rien lancer avant même de regarder la file : factory suspendue, researcher arrêté, passe en cours."""
+    """La raison de ne rien lancer avant même de regarder la file : passe en cours, factory suspendue, researcher arrêté.
+    Une passe morte est nettoyée d'abord, même researcher arrêté."""
+    en_cours = passe_vivante(config, maintenant, vivant, par_recherche=True)
+    if en_cours:
+        return en_cours
     if (Path(config["donnees"]) / "arret").exists():
         return "factory suspendue (fichier arret)"
-    d = dossier(config)
-    arret = d / "arret"
+    arret = dossier(config) / "arret"
     if arret.exists():
         return "researcher arrêté : " + arret.read_text(encoding="utf-8").strip().splitlines()[0]
-    verrou = factory.lire_json(d / "verrou.json", None)
-    if verrou:
-        debut = datetime.fromisoformat(verrou["debut"])
-        if vivant(int(verrou["pid"])) and maintenant - debut < timedelta(minutes=r["duree_max_min"] + 30):
-            return f"une passe est en cours depuis {debut:%H:%M}"
-        (d / "verrou.json").unlink(missing_ok=True)  # passe morte (redémarrage, tâche tuée) : elle ne bloque plus
+    if accords.accord_en_cours(config):
+        return "un accord du relecteur est en cours"
     return None
+
+
+def surveiller_accords(config: dict, maintenant: datetime, memoire: dict | None = None) -> bool:
+    """Si le fichier des accords a changé pendant la passe (copie du début), remet le contenu d'avant, garde la version
+    modifiée à part et arrête le researcher. Vrai si c'était le cas."""
+    garde = accords.retablir_apres_passe(config, maintenant, memoire)
+    if not garde:
+        return False
+    (dossier(config) / "arret").write_text(
+        f"Le fichier des accords a changé pendant une passe ({maintenant:%Y-%m-%d %H:%M}) : contenu d'avant remis, version "
+        f"modifiée gardée dans {garde.name}. Lire le journal de la passe, puis supprimer ce fichier pour reprendre.\n",
+        encoding="utf-8",
+    )
+    return True
 
 
 def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
@@ -227,12 +282,15 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     candidates, _ = factory.candidates(issues)
     par_numero = {i["number"]: i for i in issues}
     pretes, relire = [], a_relire(issues)
+    lus = accords.lire(config)
     for exp in candidates:
-        if factory.refus_relecture(config, par_numero[exp["issue"]]):
-            relire.append(exp["issue"])  # `claude:ok` posé par la passe elle-même : la factory ne la prendra pas
-            continue
         commit = factory.branche_existe(config["depot"], exp["branche"])
-        if commit and f"{exp['issue']}@{commit}" not in faits:
+        if not commit:
+            continue  # branche pas encore poussée : ni prête ni à relire
+        if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
+            relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas
+            continue
+        if f"{exp['issue']}@{commit}" not in faits:
             pretes.append({**exp, "commit": commit})
     return pretes, {i["number"] for i in toutes}, sorted(relire)
 
@@ -258,22 +316,131 @@ def preparer_arbre(r: dict) -> Path:
     return arbre
 
 
+class Tache:
+    """Un objet tâche Windows (Job Object) qui tue tous ses processus quand il se ferme : un processus que la passe laisserait
+    tourner après sa fin (pour écrire les accords, par exemple) meurt avec elle. Ailleurs, rien."""
+
+    def __init__(self):
+        self.h = None
+        if os.name != "nt":
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        class Limites(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD),
+            ]  # fmt: skip
+
+        class Compteurs(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("R", "W", "O", "RT", "WT", "OT")]
+
+        class Etendues(ctypes.Structure):
+            _fields_ = [
+                ("Basic", Limites), ("Io", Compteurs), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]  # fmt: skip
+
+        k = ctypes.windll.kernel32
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        h = k.CreateJobObjectW(None, None)
+        if not h:
+            return
+        e = Etendues()
+        e.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, sans BREAKAWAY_OK : aucun enfant ne s'en échappe
+        if not k.SetInformationJobObject(wintypes.HANDLE(h), 9, ctypes.byref(e), ctypes.sizeof(e)):
+            k.CloseHandle(wintypes.HANDLE(h))
+            return
+        self.h, self.k, self.wt = h, k, wintypes
+
+    def ajouter(self, pid: int) -> bool:
+        if not self.h:
+            return False
+        p = self.k.OpenProcess(0x1F0FFF, False, pid)  # PROCESS_ALL_ACCESS
+        if not p:
+            return False
+        try:
+            return bool(self.k.AssignProcessToJobObject(self.wt.HANDLE(self.h), self.wt.HANDLE(p)))
+        finally:
+            self.k.CloseHandle(self.wt.HANDLE(p))
+
+    def fermer(self) -> None:
+        if self.h:
+            self.k.CloseHandle(self.wt.HANDLE(self.h))  # tue tout ce qui reste de la passe
+            self.h = None
+
+
 def executer(cmd: list[str], arbre: Path, journal: Path, delai_s: int, config_chemin: str, env_passe: dict | None = None) -> int | None:
-    """Lance la session et attend sa fin, en priorité basse (héritée par ses enfants). None : délai dépassé, arbre tué."""
+    """Lance la session et attend sa fin, en priorité basse (héritée par ses enfants), dans un objet tâche : à la fin, tout ce
+    qu'elle a lancé est arrêté. None : délai dépassé, arbre tué."""
     env = {**os.environ, **(env_passe or {}), **factory.SANS_INVITE, "TRAMPOVISION_FACTORY_CONFIG": config_chemin}
     options = {}
     if os.name == "nt":
-        options["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NEW_PROCESS_GROUP
+        # Suspendu le temps d'entrer dans l'objet tâche : aucun enfant ne naît avant.
+        options["creationflags"] = subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NEW_PROCESS_GROUP | 0x4  # CREATE_SUSPENDED
+    tache = Tache()
     with open(journal, "w", encoding="utf-8") as sortie:
         p = subprocess.Popen(cmd, cwd=arbre, env=env, stdin=subprocess.DEVNULL, stdout=sortie, stderr=subprocess.STDOUT, **options)
         try:
-            return p.wait(timeout=delai_s)
-        except subprocess.TimeoutExpired:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
-            p.kill()
-            p.wait()
-            return None
+                if not tache.ajouter(p.pid):
+                    p.kill()
+                    p.wait()
+                    raise OSError("objet tâche indisponible : passe non lancée")
+                try:
+                    reprendre(p.pid)
+                except OSError:
+                    p.kill()
+                    p.wait()
+                    raise
+            try:
+                return p.wait(timeout=delai_s)
+            except subprocess.TimeoutExpired:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+                p.kill()
+                p.wait()
+                return None
+        finally:
+            tache.fermer()
+
+
+def reprendre(pid: int) -> None:
+    """Relance les fils d'exécution d'un processus créé suspendu."""
+    import ctypes
+    from ctypes import wintypes
+
+    class TE(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", ctypes.c_long), ("tpDeltaPri", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+        ]  # fmt: skip
+
+    k = ctypes.windll.kernel32
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.OpenThread.restype = wintypes.HANDLE
+    k.ResumeThread.restype = wintypes.DWORD
+    snap = k.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        raise OSError("passe : liste des fils d'exécution illisible")
+    repris = 0
+    try:
+        e = TE()
+        e.dwSize = ctypes.sizeof(TE)
+        ok = k.Thread32First(snap, ctypes.byref(e))
+        while ok:
+            if e.th32OwnerProcessID == pid:
+                t = k.OpenThread(0x0002, False, e.th32ThreadID)  # THREAD_SUSPEND_RESUME
+                if t:
+                    repris += k.ResumeThread(wintypes.HANDLE(t)) != 0xFFFFFFFF
+                    k.CloseHandle(wintypes.HANDLE(t))
+            ok = k.Thread32Next(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(wintypes.HANDLE(snap))
+    if not repris:
+        raise OSError("passe : impossible de la relancer après son entrée dans l'objet tâche")
 
 
 def resume_passe(passe: dict) -> str:
@@ -302,8 +469,10 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
     etat["passes"].append(passe)
     factory.ecrire_json(d / "etat.json", etat)  # le plafond compte la passe dès son début, même si elle meurt
     avant = empreinte(findings)
+    memoire = None
     code = None
     try:
+        memoire = accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
         arbre = preparer_arbre(r)
         cmd = commande(r, demande(config, r, findings, pretes))
         journal = d / f"passe-{maintenant:%Y-%m-%d-%H%M}.log"
@@ -318,7 +487,12 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
         passe.setdefault("nouvelles", [])
         if code == 0:
             code = 1  # une passe dont on ne peut pas lire le résultat n'est pas réussie
-    fin = datetime.now()
+    finally:
+        fin = datetime.now()
+        modifies = surveiller_accords(config, fin, memoire)
+    if modifies:
+        passe["erreur"] = "accords modifiés pendant la passe : contenu d'avant remis, researcher arrêté"
+        code = code or 1
     passe.update(
         {
             "fin": fin.isoformat(timespec="seconds"),
@@ -361,6 +535,10 @@ def main() -> None:
     except ValueError as e:
         sys.exit(f"config : {e}")
     maintenant = datetime.fromisoformat(a.maintenant).replace(tzinfo=None) if a.maintenant else None
+    if a.commande == "passe" and not a.essai and r["actif"] is not True:
+        # Le nettoyage d'une passe morte (verrou, contrôle des accords) se fait quand même.
+        etat_bloquant(config, r, maintenant or datetime.now())
+        sys.exit("[recherche] researcher inactif (recherche.actif de la config) : aucune passe")
     try:
         resultat = cmd_passe(config, r, essai=a.essai or a.commande == "doit", maintenant=maintenant)
     except RuntimeError as e:  # GitHub injoignable : rien n'est lancé, la passe suivante réessaie

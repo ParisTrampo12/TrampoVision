@@ -23,6 +23,8 @@ progrès réel). La factory ne fusionne rien : l'issue passe en `statut:à-valid
                                                                   le suivi au format photo-factory, dans le dépôt PRIVÉ (#20)
     python factory.py creneau --config <config.json> [--maintenant ISO]
                                                                   le créneau en cours ou le prochain (JSON, #24)
+    python factory.py accorder --config <config.json> --issue N --commit <sha>
+                                                                  le relecteur accorde une proposition du researcher (#39)
 
 Le researcher, qui remplit la file quand elle se vide, est tools/factory/recherche.py (#39).
 
@@ -42,6 +44,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import accords  # noqa: E402
 import suivi  # noqa: E402
 
 # Règle de la décision du 10/12 (ParisTrampo12/TrampoVision#13) : une expérience est retenue si elle gagne au moins 2 points
@@ -310,34 +313,17 @@ def candidates(issues: list[dict]) -> tuple[list[dict], list[dict]]:
     return pretes, signalees
 
 
-def poseurs_ok(depot: str, issue: int) -> list[str]:
-    """Les comptes GitHub qui ont posé `claude:ok` sur l'issue, du plus ancien au plus récent."""
-    sortie = gh(
-        "api", "--paginate", f"repos/{depot}/issues/{issue}/events",
-        "--jq", f'.[] | select(.event == "labeled" and .label.name == "{LABEL_OK}") | .actor.login',
-    )  # fmt: skip
-    return [l.strip() for l in sortie.splitlines() if l.strip()]
-
-
-def refus_relecture(config: dict, issue: dict, poseurs=None) -> str | None:
-    """Une proposition du researcher (label `recherche`) n'entre en file que relue : `claude:ok` posé en dernier par un autre
-    compte que le sien (`recherche.compte`), sauf `recherche.file_auto`. La consigne de l'agent ne suffit pas : une page web
-    piégée pourrait lui faire poser le label lui-même (#39). None : acceptée ; sinon la raison de l'attente."""
-    if LABEL_RECHERCHE not in {l["name"] for l in issue.get("labels") or []}:
+def refus_relecture(config: dict, issue: dict, commit: str | None, lus: list[dict] | None = None) -> str | None:
+    """Researcher actif sans `file_auto` : une expérience n'entre en file qu'avec un accord du relecteur pour le commit exact
+    de sa branche (tools/factory/accords.py). Toutes les expériences, pas seulement celles du label `recherche` : la passe
+    utilise le même compte GitHub que les humains, elle pourrait ouvrir une issue sans ce label ou pousser sur une autre
+    branche, et une page web piégée pourrait le lui faire faire (#39). None : acceptée ; sinon la raison de l'attente."""
+    if not accords.exige(config, {l["name"] for l in issue.get("labels") or []}):
         return None
-    r = config.get("recherche") or {}
-    if r.get("file_auto") is True:
+    if accords.accorde(config, issue["number"], commit, lus):
         return None
-    compte = (r.get("compte") or "").strip().lower()
-    if not compte:
-        return "proposition du researcher : recherche.compte absent de la config, relecture invérifiable"
-    try:
-        derniers = (poseurs or poseurs_ok)(config["depot"], issue["number"])
-    except RuntimeError as e:
-        return f"proposition du researcher : relecture invérifiable ({e})"
-    if not derniers or derniers[-1].lower() == compte:
-        return f"proposition du researcher : {LABEL_OK} à poser par un humain après relecture"
-    return None
+    court = (commit or "?")[:7]
+    return f"à relire par {accords.relecteur(config)} (factory.py accorder, commit {court})"
 
 
 def cmd_file(config: dict) -> None:
@@ -349,23 +335,67 @@ def cmd_file(config: dict) -> None:
         gh("issue", "list", "-R", config["depot"], "--state", "open", "--label", LABEL_FILE, "--limit", "100", "--json", "number,title,body,labels")
     )
     faits = lire_json(config["donnees"] / "faits.json", {})
+    if accords.exige(config):
+        _passe_en_cours(config)  # nettoie une passe morte : sinon aucun accord ne compterait
     pretes, signalees = candidates(sortie)
     attente = list(signalees)
     par_numero = {i["number"]: i for i in sortie}
+    lus = accords.lire(config)
     for exp in pretes:
-        refus = refus_relecture(config, par_numero[exp["issue"]])
-        if refus:
-            attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": refus})
-            continue
         commit = branche_existe(config["depot"], exp["branche"])
         if not commit:
             attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": f"branche {exp['branche']} absente : à préparer"})
+            continue
+        refus = refus_relecture(config, par_numero[exp["issue"]], commit, lus)
+        if refus:
+            attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": refus})
             continue
         if f"{exp['issue']}@{commit}" in faits:
             continue
         print(json.dumps({**exp, "commit": commit, "attente": attente}, ensure_ascii=False))
         return
     print(json.dumps({"attente": attente}, ensure_ascii=False))
+
+
+def cmd_accorder(config: dict, issue: int, commit: str, session=accords.session_relecteur, passe_en_cours=None) -> dict:
+    """Le relecteur accorde une expérience : le commit qu'il a relu doit être celui de la branche sur GitHub. Pose aussi
+    `claude:ok` (la file l'exige) et une ligne dans l'issue."""
+    commit = (commit or "").strip().lower()
+    if not accords.SHA.match(commit):
+        raise accords.Refus("accorder : --commit attend l'empreinte complète du commit relu (40 caractères)")
+    par = accords.relecteur(config)
+    session(par)
+    en_cours = passe_en_cours or _passe_en_cours
+    with accords.verrou_accord(config):
+        if en_cours(config):
+            raise accords.Refus(f"accorder : {en_cours(config)} ; réessayer après sa fin")
+        sortie = json.loads(gh("issue", "view", str(issue), "-R", config["depot"], "--json", "number,body,labels,state"))
+        if sortie.get("state", "OPEN").upper() != "OPEN":
+            raise accords.Refus(f"accorder : l'issue #{issue} est fermée")
+        if LABEL_FILE not in {l["name"] for l in sortie.get("labels") or []}:
+            raise accords.Refus(f"accorder : #{issue} n'est pas une expérience de la factory (label {LABEL_FILE})")
+        spec = lire_spec(sortie.get("body") or "")
+        if spec is None:
+            raise accords.Refus(f"accorder : #{issue} n'a pas de bloc ```factory")
+        actuel = branche_existe(config["depot"], spec["branche"])
+        if not actuel:
+            raise accords.Refus(f"accorder : branche {spec['branche']} absente de GitHub")
+        if actuel != commit:
+            raise accords.Refus(f"accorder : la branche {spec['branche']} est à {actuel[:7]}, pas au commit relu {commit[:7]} : relire à nouveau")
+        if en_cours(config):  # une passe a pu partir pendant les appels à GitHub
+            raise accords.Refus(f"accorder : {en_cours(config)} ; réessayer après sa fin")
+        entree = accords.ajouter(config, issue, commit, spec["branche"], par)
+    gh("issue", "edit", str(issue), "-R", config["depot"], "--add-label", LABEL_OK)
+    gh("issue", "comment", str(issue), "-R", config["depot"], "--body", f"Relue et accordée par le relecteur : commit `{commit[:7]}` de `{spec['branche']}` (#39).")
+    return entree
+
+
+def _passe_en_cours(config: dict, maintenant: datetime | None = None) -> str | None:
+    """Une passe de recherche tourne : sa description ; sinon None, après le nettoyage d'une passe morte
+    (recherche.passe_vivante). Un accord pendant une passe serait indiscernable d'un faux."""
+    import recherche
+
+    return recherche.passe_vivante(config, maintenant)
 
 
 def cmd_debut(config: dict, issue: int) -> None:
@@ -750,7 +780,7 @@ def cmd_publier(config: dict, a: argparse.Namespace) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("commande", choices=("file", "debut", "fin", "rapport", "publier", "creneau"))
+    p.add_argument("commande", choices=("file", "debut", "fin", "rapport", "publier", "creneau", "accorder"))
     p.add_argument("--config", type=Path, required=True, help="la configuration de la factory (JSON hors du dépôt)")
     p.add_argument("--issue", type=int)
     p.add_argument("--sortie", type=Path, help="fin : le dossier du banc de l'expérience")
@@ -784,6 +814,14 @@ def main() -> None:
         cmd_publier(config, a)
     elif a.commande == "creneau":
         cmd_creneau(config, a)
+    elif a.commande == "accorder":
+        if not (a.issue and a.commit):
+            sys.exit("accorder : --issue et --commit (l'empreinte complète du commit relu)")
+        try:
+            entree = cmd_accorder(config, a.issue, a.commit)
+        except (accords.Refus, ValueError) as e:
+            sys.exit(str(e))
+        print(f"accord posé : #{entree['issue']} au commit {entree['commit'][:7]} ({entree['branche']}), par {entree['par']}")
     else:
         cmd_rapport(config)
 
