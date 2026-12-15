@@ -80,8 +80,9 @@ Lis d'abord `CLAUDE.md`, `tools/factory/README.md` et `tools/reference/README.md
 
    **La vitesse** (#50) : au moins une proposition de vitesse par passe tant que ce rapport médian dépasse 1 pour le dernier
    retenu (la demande donne le chiffre). Son bloc porte en plus la ligne `but: vitesse` ; elle est retenue si elle accélère la
-   médiane d'au moins 10 % sans perdre plus de 0,5 point ni faire reculer une composante de plus de 0,05. Le bruit du poste
-   atteint cet ordre de grandeur : vise nettement plus que 10 %. Pistes : taille d'entrée du modèle, images sautées,
+   médiane d'au moins 20 % sans perdre plus de 0,5 point sur le meilleur score atteint (`meilleur` de `champion.json`, sinon
+   celui du dernier retenu) ni faire reculer une composante de plus de 0,05. Le bruit du poste atteint 15 % : vise nettement
+   plus que 20 %. Pistes : taille d'entrée du modèle, images sautées,
    détecteur lancé moins souvent (le sauteur suivi entre deux détections) ou plus léger, calcul en dehors des vols, lots
    d'images. Un modèle pas encore déclaré dans le dépôt reste une question pour Nicolas. Tu ne mesures pas le temps
    toi-même avec le banc : donne dans l'issue le gain attendu, calculé du temps par étape. Le temps du serveur n'est pas celui d'un

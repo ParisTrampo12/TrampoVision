@@ -36,7 +36,9 @@ Contre le dernier retenu, sur le même jeu :
 - une expérience est retenue si le score gagne au moins 2 points et qu'aucune composante ne recule de plus de 0,05 ;
 - une expérience qui ralentit la médiane de plus de 20 % n'est pas retenue, même avec +2 points ;
 - une expérience d'optimisation (réglage `but: vitesse` dans le bloc factory) est retenue si elle accélère la médiane d'au
-  moins 10 % sans perdre plus de 0,5 point ni faire reculer une composante de plus de 0,05.
+  moins 20 % sans perdre plus de 0,5 point ni faire reculer une composante de plus de 0,05. Les 0,5 point se comptent contre
+  le **meilleur score atteint** par un retenu (`meilleur` de `champion.json`), pas contre le dernier retenu : d'une expérience
+  de vitesse à l'autre, les pertes ne se cumulent pas. Le temps et les composantes restent comparés au dernier retenu.
 
 La **médiane** est celle du rapport temps d'analyse / durée de la vidéo, vidéo par vidéo (conversion ffmpeg non comprise) ;
 `score.json` la donne avec le pire (`rapport_temps`), et le commentaire de l'issue pour l'expérience, le dernier retenu et la
@@ -47,8 +49,8 @@ seule (le verdict le dit), et une expérience de vitesse n'est pas retenue.
 
 **Limite, le bruit du poste** : le banc tourne à côté d'autres calculs. Le même code a donné 22,88 puis 21,84 à deux passages
 (#16), et des expériences qui ne touchaient ni au détecteur ni à la pose vont de 21,97 (#37) à 25,70 (#42, le dernier retenu au
-15/12). Une version sans aucun changement peut donc paraître 10 % plus rapide que lui : avant d'activer une expérience de
-vitesse retenue de justesse, comparer la charge notée dans `nuit.log` et la repasser au banc.
+15/12). Une version sans aucun changement peut donc paraître 15 % plus rapide que lui, d'où le seuil de 20 % : avant
+d'activer une expérience de vitesse retenue de justesse, comparer la charge notée dans `nuit.log`.
 
 Le chronomètre est dans l'appli et `scripts/base-eval.ts` de la **branche** : à la relecture, vérifier qu'une expérience n'y
 touche pas. Le bloc de l'issue (`but` compris) n'est pas couvert par l'accord, qui porte sur le commit.
