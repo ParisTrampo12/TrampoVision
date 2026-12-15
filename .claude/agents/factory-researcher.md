@@ -41,7 +41,7 @@ Lis d'abord `CLAUDE.md`, `tools/factory/README.md` et `tools/reference/README.md
 1. **Lire** les findings (absents à la première passe : tu les crées), la configuration de la factory (`jeu`, `donnees`,
    `champion_initial`, `prod`), `champion.json` et `faits.json` des données. Pour chaque expérience passée au banc depuis la
    dernière passe (`faits.json` → le dossier du banc : `resultat.json`, `score.json`, `score.md`), noter le score, l'écart, les
-   composantes qui ont bougé, le verdict. Lire aussi les issues `factory` ouvertes et fermées
+   composantes qui ont bougé, le temps (`rapport_temps`), le verdict. Lire aussi les issues `factory` ouvertes et fermées
    (`gh issue list -R ParisTrampo12/TrampoVision --label factory --state all`) : ce qui est déjà essayé, en file ou à préparer.
 2. **Où se perd le score.** Le `score.json` du dernier retenu détaille chaque vidéo (`parties[].lignes`). Pèse chaque
    composante par son poids et par ce qui lui manque, fais le calcul, puis prends les vidéos qui perdent le plus.
@@ -49,6 +49,8 @@ Lis d'abord `CLAUDE.md`, `tools/factory/README.md` et `tools/reference/README.md
    plus, qu'est-ce qui rate (sauteur perdu, vol vu d'un seul côté, extrémités du vol, tours, figure, contact avec la toile) ? Lis
    la référence et l'analyse de l'appli quand elles sont dans le dossier du banc ; une conclusion sur une vidéo se vérifie sur
    planche (`make planche`, sortie hors du dépôt) avant d'en tirer une expérience.
+   Même question pour le **temps de calcul** : `temps` du `score.json` du dernier retenu le détaille par étape (détection,
+   pose, relecture…), par seconde de vidéo.
 4. **L'amont** : `git fetch upstream` puis `git log --oneline origin/main..upstream/main` et les issues « amont » du dépôt :
    ce que l'auteur d'origine vient d'ajouter à l'analyse et qui n'est pas encore essayé.
 5. **La littérature et la pratique** (WebSearch) : comment se résout ailleurs le point faible du moment (estimation de pose
@@ -73,8 +75,19 @@ Lis d'abord `CLAUDE.md`, `tools/factory/README.md` et `tools/reference/README.md
      ```
      ````
 
-   Une expérience n'est retenue qu'à +2 points sans composante en recul de plus de 0,05 : vise ce qui peut gagner au moins
-   cela. Mélange : au moins une expérience qui suit les findings (`exploit`) et, régulièrement, une piste que le classement ne
+   Une expérience n'est retenue qu'à +2 points sans composante en recul de plus de 0,05, et sans ralentir de plus de 20 % la
+   médiane du rapport temps d'analyse / durée de la vidéo : vise ce qui peut gagner au moins cela.
+
+   **La vitesse** (#50) : au moins une proposition de vitesse par passe tant que ce rapport médian dépasse 1 pour le dernier
+   retenu (la demande donne le chiffre). Son bloc porte en plus la ligne `but: vitesse` ; elle est retenue si elle accélère la
+   médiane d'au moins 10 % sans perdre plus de 0,5 point ni faire reculer une composante de plus de 0,05. Le bruit du poste
+   atteint cet ordre de grandeur : vise nettement plus que 10 %. Pistes : taille d'entrée du modèle, images sautées,
+   détecteur lancé moins souvent (le sauteur suivi entre deux détections) ou plus léger, calcul en dehors des vols, lots
+   d'images. Un modèle pas encore déclaré dans le dépôt reste une question pour Nicolas. Tu ne mesures pas le temps
+   toi-même avec le banc : donne dans l'issue le gain attendu, calculé du temps par étape. Le temps du serveur n'est pas celui d'un
+   iPhone : préfère ce qui réduit le calcul partout à ce qui n'aide que ce processeur.
+
+   Mélange : au moins une expérience qui suit les findings (`exploit`) et, régulièrement, une piste que le classement ne
    suggère pas (`explore`), avec sa raison. Si une idée ne peut pas finir en branche testée dans la passe, elle va en piste
    ouverte des findings, pas en issue vide.
 

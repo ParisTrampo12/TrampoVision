@@ -134,6 +134,28 @@ def commande(r: dict, prompt: str) -> list[str]:
     return [exe, *r["commande"][1:], "--agent", r["agent"], "--permission-mode", r["permissions"], *modele, "-p", "--", prompt]
 
 
+def mediane_retenue(config: dict) -> float | None:
+    """La médiane du rapport temps d'analyse / durée de la vidéo du dernier retenu (#50) ; None si elle n'est pas mesurée."""
+    champ = factory.champion(config)
+    try:
+        rapport = factory.rapport_temps(factory.lire_json(Path(champ["score_json"]), None)) if champ else None
+    except (OSError, ValueError):
+        return None  # la factory, elle, refuse de rien lancer sans ce fichier : la passe n'a pas à en mourir
+    return rapport["mediane"] if rapport else None
+
+
+def consigne_vitesse(mediane: float | None) -> str:
+    """La part de la vitesse dans la passe (#50) : une proposition au moins tant que l'analyse dure plus que la vidéo."""
+    if mediane is not None and mediane <= 1:
+        return f"Temps d'analyse / durée de la vidéo du dernier retenu : médiane {mediane:g} sur le serveur du banc, 1 au plus : vitesse facultative. "
+    mesure = "pas encore mesuré" if mediane is None else f"médiane {mediane:g} sur le serveur du banc, plus de 1"
+    return (
+        f"Temps d'analyse / durée de la vidéo du dernier retenu : {mesure}. Au moins une de ces expériences vise le temps de calcul "
+        "(`but: vitesse` dans le bloc factory) : taille d'entrée du modèle, images sautées, détecteur plus léger ou lancé moins "
+        "souvent, calcul en dehors des vols. "
+    )
+
+
 def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
     file = ", ".join(f"#{e['issue']} ({e['branche']})" for e in pretes) or "aucune"
     labels = f"{factory.LABEL_FILE}, {LABEL_RECHERCHE}" + (f", {factory.LABEL_OK}" if r["file_auto"] else "")
@@ -146,7 +168,8 @@ def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
         "Passe de recherche de la factory (tools/factory/README.md, « Le researcher »). "
         f"Configuration de la factory : {config['chemin']}. Données : {config['donnees']}. Findings : {findings}. "
         f"Expériences prêtes en file : {file}. Prépare {r['a_preparer']} expérience(s) nouvelle(s), "
-        f"labels de leurs issues : {labels} ({entree}), puis mets les findings à jour."
+        f"labels de leurs issues : {labels} ({entree}). {consigne_vitesse(mediane_retenue(config))}"
+        "Puis mets les findings à jour."
     )
 
 

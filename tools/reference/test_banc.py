@@ -16,6 +16,7 @@ from banc import (
     lire_appli,
     lire_jeu,
     lire_temps,
+    rapport_temps,
     relit_les_vols,
     score,
     suivi,
@@ -292,6 +293,11 @@ class Temps(unittest.TestCase):
         self.assertEqual(temps_par_s(list(lire_temps(d).values())), {"video_s": 15.0, "conversion": 0.8, "analyse": 6.0})
         self.assertEqual(lire_temps(Path(tempfile.mkdtemp())), {})
 
+    def test_rapport_median_et_pire(self):
+        t = [{"video_s": 10, "analyse": 50.0}, {"video_s": 20, "analyse": 40.0}, {"video_s": 10, "analyse": 300.0}]
+        self.assertEqual(rapport_temps(t), {"mediane": 5.0, "pire": 30.0, "videos": 3})
+        self.assertIsNone(rapport_temps([]))
+
     def test_attente_sur_tel(self):
         temps = {"video_s": 30, "conversion": 0.8, "analyse": 6.0}
         # La conversion ne compte pas : Safari lit la vidéo de l'iPhone telle quelle.
@@ -318,6 +324,10 @@ class Temps(unittest.TestCase):
         texte = (d / "score.md").read_text(encoding="utf-8")
         self.assertIn("attente estimée sur téléphone **60 min pour 1 min de vidéo**", texte)
         self.assertIn("Avant : 10 min.", texte)
+        self.assertNotIn("médiane", texte)
+        resultat["rapport_temps"] = {"mediane": 5.0, "pire": 30.0, "videos": 3}
+        ecrire_md(resultat, d / "score.md", {"score": 40.0, "composantes": {}, "rapport_temps": {"mediane": 6.5, "pire": 9, "videos": 3}}, "essai")
+        self.assertIn("médiane **5**, pire 30 (3 vidéo(s)) ; avant : médiane 6.5, pire 9", (d / "score.md").read_text(encoding="utf-8"))
         self.assertIn("| vidéos | s de vidéo | détection des personnes | pose | analyse dans l'appli (sans la conversion) |", texte)
         self.assertIn("| club v1 | 10 | 12 | 6 | 20 |", texte)
         self.assertNotIn("{", texte)  # le détail du temps par vidéo n'est pas recopié brut dans le tableau des vidéos

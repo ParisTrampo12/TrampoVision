@@ -95,6 +95,19 @@ class Reglage(unittest.TestCase):
         avec = recherche.demande(config, {**R, "file_auto": True}, Path("f.md"), [])
         self.assertIn("factory, recherche, claude:ok (elles entrent seules en file)", avec)
 
+    def test_vitesse_tant_que_l_analyse_dure_plus_que_la_video(self):
+        with tempfile.TemporaryDirectory() as d:
+            retenu = Path(d) / "score.json"
+            config = {"chemin": "c.json", "donnees": Path(d), "champion_initial": str(retenu)}
+            self.assertIn("pas encore mesuré. Au moins une", recherche.demande(config, R, Path("f.md"), []))
+            for mediane, voulue in ((25.7, True), (1.01, True), (1.0, False)):
+                retenu.write_text(json.dumps({"rapport_temps": {"mediane": mediane, "pire": 30, "videos": 17}}), encoding="utf-8")
+                texte = recherche.demande(config, R, Path("f.md"), [])
+                self.assertEqual("but: vitesse" in texte, voulue, mediane)
+                self.assertIn(f"médiane {mediane:g} sur le serveur", texte)
+            retenu.write_text("{", encoding="utf-8")
+            self.assertIsNone(recherche.mediane_retenue(config))
+
     def test_commande(self):
         cmd = recherche.commande({**R, "commande": ["claude-introuvable", "--x"], "modele": "opus"}, "-demande")
         self.assertEqual(

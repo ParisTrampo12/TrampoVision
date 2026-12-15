@@ -502,6 +502,7 @@ while ($true) {
   $minutes = [int]((Get-Date) - $debut).TotalMinutes
   $finArgs = @('--issue', $suivante.issue, "--titre=$($suivante.titre)", '--sortie', $sortie, '--commit', $suivante.commit, '--moteur', $suivante.moteur, '--duree-min', $minutes, '--nuit', $Nuit)
   if ($suivante.relecture) { $finArgs += '--relecture' }
+  if ($suivante.but) { $finArgs += @('--but', $suivante.but) }
   if ($contient) { $finArgs += '--contient-champion' }
   if ($null -ne $memoire) { $finArgs += @('--memoire-go', $memoire) }
   if ($horsExp) { $finArgs += @('--hors-experience', $horsExp) }

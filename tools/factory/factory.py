@@ -37,6 +37,7 @@ import argparse
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,11 @@ import suivi  # noqa: E402
 # (bruit du jeu, tools/reference/README.md).
 GAIN_MIN = 2.0
 RECUL_MAX = 0.05
+# Le temps de calcul dans la règle (15/12, #50) : variation de la médiane, sur les vidéos du jeu, du rapport temps d'analyse /
+# durée de la vidéo, contre le dernier retenu. Mesuré sur le serveur du banc, pas sur iPhone.
+RALENTI_MAX = 20.0  # % : au-delà, une expérience n'est pas retenue, même avec +2 points
+ACCELERE_MIN = 10.0  # % : ce que doit gagner une expérience `but: vitesse`
+PERTE_VITESSE_MAX = 0.5  # points qu'une expérience `but: vitesse` peut perdre
 
 LABEL_FILE = "factory"
 LABEL_OK = "claude:ok"
@@ -59,9 +65,11 @@ LABEL_EN_COURS = "statut:en-cours"
 LABEL_A_VALIDER = "statut:à-valider"
 LABEL_RECHERCHE = "recherche"  # issue ouverte par le researcher (#39, recherche.py)
 
-DEFAUTS = {"branche": "main", "moteur": "rtmpose-humanart", "relecture": "oui", "mode": "tel"}
+DEFAUTS = {"branche": "main", "moteur": "rtmpose-humanart", "relecture": "oui", "mode": "tel", "but": "justesse"}
 # Où tourne le calcul de l'expérience (#25, docs/attente-telephone.md) : affiché avec son temps, jamais un critère de décision.
 MODES = ("tel", "serveur")
+# Ce que vise l'expérience, donc la règle qui la juge (#50) : le score, ou le temps de calcul à score égal.
+BUTS = ("justesse", "vitesse")
 OUI = {"oui", "on", "1", "true", "vrai"}
 NON = {"non", "off", "0", "false", "faux"}
 # Une branche et un moteur passent sur une ligne de commande : rien d'autre que ces caractères.
@@ -94,12 +102,52 @@ def lire_spec(corps: str) -> dict | None:
     spec["mode"] = spec["mode"].lower()
     if spec["mode"] not in MODES:
         raise ValueError(f"mode : tel ou serveur, pas « {spec['mode']} »")
+    spec["but"] = spec["but"].lower()
+    if spec["but"] not in BUTS:
+        raise ValueError(f"but : justesse ou vitesse, pas « {spec['but']} »")
     return spec
 
 
-def decider(nouveau: dict, contre: dict | None, gain_min: float = GAIN_MIN, recul_max: float = RECUL_MAX) -> dict:
+def temps_par_video(score: dict | None) -> dict[tuple, float]:
+    """Le rapport temps d'analyse / durée de la vidéo de chaque vidéo chronométrée d'un score.json, par (partie, id)."""
+    return {
+        (p.get("nom"), l.get("id")): l["temps"]["analyse"]
+        for p in (score or {}).get("parties") or []
+        for l in p.get("lignes") or []
+        if (l.get("temps") or {}).get("analyse") is not None
+    }
+
+
+def rapport_temps(score: dict | None) -> dict | None:
+    """Médiane et pire, sur les vidéos, du rapport temps d'analyse / durée de la vidéo : celui de score.json (`rapport_temps`,
+    écrit par banc.py), ou recalculé du détail par vidéo d'un banc d'avant #50. None sans temps par vidéo."""
+    if (score or {}).get("rapport_temps"):
+        return score["rapport_temps"]
+    rapports = list(temps_par_video(score).values())
+    if not rapports:
+        return None
+    return {"mediane": round(statistics.median(rapports), 2), "pire": max(rapports), "videos": len(rapports)}
+
+
+def variation_temps(nouveau: dict, contre: dict | None) -> float | None:
+    """De combien la médiane du rapport de temps change, en % (positif : plus lent), sur les vidéos chronométrées des deux
+    côtés : une vidéo lente analysée par une seule des deux versions ne doit pas passer pour un écart de vitesse. None sans
+    vidéo commune."""
+    avant, apres = temps_par_video(contre), temps_par_video(nouveau)
+    communes = avant.keys() & apres.keys()
+    reference = statistics.median(avant[v] for v in communes) if communes else 0
+    if not reference:
+        return None
+    return (statistics.median(apres[v] for v in communes) / reference - 1) * 100
+
+
+def decider(
+    nouveau: dict, contre: dict | None, gain_min: float = GAIN_MIN, recul_max: float = RECUL_MAX, but: str = "justesse"
+) -> dict:
     """Retenue ou non, contre le score.json du dernier retenu (`contre`). Sans dernier retenu, la première mesure est retenue.
-    Une composante du dernier retenu absente de la nouvelle mesure compte comme un recul : elle ne peut pas être vérifiée."""
+    Une composante du dernier retenu absente de la nouvelle mesure compte comme un recul : elle ne peut pas être vérifiée.
+    Le temps de calcul (#50) : une expérience ordinaire ne ralentit pas la médiane de plus de RALENTI_MAX ; une expérience
+    `but: vitesse` l'accélère d'au moins ACCELERE_MIN sans perdre plus de PERTE_VITESSE_MAX point."""
     if contre is None:
         return {"retenue": True, "ecart": None, "reculs": [], "raison": "première mesure"}
     ecart = round(nouveau["score"] - contre["score"], 1)
@@ -114,13 +162,28 @@ def decider(nouveau: dict, contre: dict | None, gain_min: float = GAIN_MIN, recu
             reculs.append({"composante": cle, "avant": avant, "apres": None})
         elif avant - apres > recul_max + 1e-9:
             reculs.append({"composante": cle, "avant": avant, "apres": apres})
+    variation = variation_temps(nouveau, contre)
+    temps = "temps de calcul non comparé (mesure absente)" if variation is None else f"temps de calcul médian {variation:+.1f} %"
+    retenue = False
     if reculs:
         raison = "recul de " + ", ".join(r["composante"] for r in reculs)
+    elif but == "vitesse":
+        if ecart < -PERTE_VITESSE_MAX - 1e-9:
+            raison = f"perte de {-ecart:.1f} point(s), {PERTE_VITESSE_MAX:g} au plus pour une expérience de vitesse"
+        elif variation is None:
+            raison = temps
+        elif variation > -ACCELERE_MIN + 1e-9:
+            raison = f"{temps}, il faut au moins {ACCELERE_MIN:g} % de moins"
+        else:
+            retenue, raison = True, f"{temps}, score {ecart:+.1f}, aucune composante en recul de plus de {recul_max:g}"
     elif ecart < gain_min - 1e-9:
         raison = f"gain {ecart:+.1f} < {gain_min:g} points"
+    elif variation is not None and variation > RALENTI_MAX + 1e-9:
+        raison = f"gain {ecart:+.1f} points mais {temps}, {RALENTI_MAX:g} % de plus au maximum"
     else:
-        raison = f"gain {ecart:+.1f} points, aucune composante en recul de plus de {recul_max:g}"
-    return {"retenue": not reculs and ecart >= gain_min - 1e-9, "ecart": ecart, "reculs": reculs, "raison": raison}
+        retenue, raison = True, f"gain {ecart:+.1f} points, aucune composante en recul de plus de {recul_max:g}, {temps}"
+    variation = None if variation is None else round(variation, 1)
+    return {"retenue": retenue, "ecart": ecart, "reculs": reculs, "raison": raison, "variation_temps": variation}
 
 
 def contre_prod(nouveau: dict, prod: dict | None) -> dict | None:
@@ -135,6 +198,7 @@ def contre_prod(nouveau: dict, prod: dict | None) -> dict | None:
         "composantes": prod.get("composantes") or {},
         "ecart": round(nouveau["score"] - prod["score"], 1) if comparable else None,
         "jeu": prod.get("jeu"),
+        "rapport_temps": rapport_temps(prod),
     }
 
 
@@ -160,6 +224,22 @@ def en_minutes(secondes: float) -> str:
     return f"{round(secondes / 60)} min"
 
 
+def ligne_temps(resultat: dict) -> str | None:
+    """Le rapport temps d'analyse / durée de la vidéo (#50) : médiane et pire, pour l'expérience, le dernier retenu et la prod."""
+    if not rapport_temps(resultat["score"]):
+        return None
+    mesures = [("cette expérience", resultat["score"]), ("dernier retenu", resultat.get("contre")), ("prod", resultat.get("prod"))]
+    textes = []
+    for nom, mesure in mesures:
+        if mesure:
+            r = rapport_temps(mesure)
+            textes.append(f"{nom} {r['mediane']:g} (pire {r['pire']:g})" if r else f"{nom} non mesuré")
+    return (
+        "Temps d'analyse / durée de la vidéo, médiane des vidéos : " + ", ".join(textes)
+        + ". Mesuré sur le serveur du banc, pas sur iPhone : un repère, pas l'attente réelle."
+    )
+
+
 def ligne_score(resultat: dict) -> str:
     """Le commentaire du matin dans l'issue : score, écart, composantes, verdict. Rien que des agrégats : ni id de vidéo, ni
     chemin, ni nom (le fork est public)."""
@@ -175,7 +255,8 @@ def ligne_score(resultat: dict) -> str:
         texte += [
             (
                 f"Contre la version en prod (mediapipe, {p['score']}/100 sur le même jeu) : **{p['ecart']:+.1f}**, le progrès réel ;"
-                " le verdict, lui, se prend contre le dernier retenu (+2 points au moins, pour ne pas reculer)."
+                " le verdict, lui, se prend contre le dernier retenu "
+                + ("(`but: vitesse` : plus rapide à score égal)." if resultat.get("but") == "vitesse" else "(+2 points au moins, pour ne pas reculer).")
             )
             if p["ecart"] is not None
             else f"Version en prod mesurée sur un autre jeu ({p['jeu']}) : pas d'écart."
@@ -194,6 +275,7 @@ def ligne_score(resultat: dict) -> str:
         + (f", {resultat['duree_min']} min" if resultat.get("duree_min") else "")
         + (f", mémoire {resultat['memoire_go']} Go au plus" if resultat.get("memoire_go") else "")
         + ".",
+        *(["", temps] if (temps := ligne_temps(resultat)) else []),
         "",
         "| composante | mesure | dernier retenu |" + (" prod |" if p else ""),
         "|---|---|---|" + ("---|" if p else ""),
@@ -455,6 +537,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         "memoire_go": a.memoire_go,
         "moteur": a.moteur,
         "relecture": a.relecture,
+        "but": getattr(a, "but", None) or DEFAUTS["but"],
     }
     if hors:
         resultat["hors_experience"] = hors
@@ -471,12 +554,20 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     else:
         score = json.loads(score_json.read_text(encoding="utf-8"))
         resultat["score"] = {k: score[k] for k in ("score", "composantes", "videos", "analysees", "calcul_par_s_video")}
-        # Le temps (#25) : affiché dans l'issue et au classement, jamais dans la décision. Absent d'un banc d'avant #25.
+        # Le temps par étape (#25) : affiché dans l'issue et au classement. Seule la médiane du rapport (#50) entre dans la décision.
         resultat["score"].update({k: score[k] for k in ("temps", "mode", "attente_tel") if score.get(k) is not None})
+        resultat["score"]["rapport_temps"] = rapport_temps(score)
         resultat["contre"] = (
-            {"score": contre["score"], "composantes": contre["composantes"], "issue": champ.get("issue")} if contre else None
+            {
+                "score": contre["score"],
+                "composantes": contre["composantes"],
+                "issue": champ.get("issue"),
+                "rapport_temps": rapport_temps(contre),
+            }
+            if contre
+            else None
         )
-        resultat["decision"] = decider(score, contre)
+        resultat["decision"] = decider(score, contre, but=resultat["but"])
         # La version en prod (config « prod ») : un repère affiché, jamais un critère de décision.
         try:
             prod = lire_json(Path(config["prod"]), None) if config.get("prod") else None
@@ -787,6 +878,7 @@ def main() -> None:
     p.add_argument("--commit")
     p.add_argument("--moteur", default=DEFAUTS["moteur"])
     p.add_argument("--relecture", action="store_true")
+    p.add_argument("--but", choices=BUTS, default=DEFAUTS["but"], help="fin : ce que vise l'expérience, donc la règle qui la juge (#50)")
     p.add_argument("--contient-champion", action="store_true", help="fin : le commit contient celui du dernier retenu")
     p.add_argument("--memoire-go", type=float)
     p.add_argument("--duree-min", type=int)
