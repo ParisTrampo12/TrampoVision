@@ -24,6 +24,10 @@ def score(points: float, **composantes: float) -> dict:
     return {"score": points, "composantes": {**BASE, **composantes}, "videos": 17, "analysees": 17, "calcul_par_s_video": 20.6}
 
 
+def chrono(points: float, mediane: float, pire: float = 40.0, **composantes: float) -> dict:
+    return {**score(points, **composantes), "rapport_temps": {"mediane": mediane, "pire": pire, "videos": 17}}
+
+
 def issue(numero: int, corps: str, *labels: str) -> dict:
     return {"number": numero, "title": f"essai {numero}", "body": corps, "labels": [{"name": l} for l in labels]}
 
@@ -34,16 +38,21 @@ BLOC = "Contexte.\n\n```factory\nbranche: factory/choix-sauteur-aqa  # le code\n
 class LireSpec(unittest.TestCase):
     def test_bloc_complet(self):
         self.assertEqual(
-            factory.lire_spec(BLOC), {"branche": "factory/choix-sauteur-aqa", "moteur": "rtmpose-humanart", "relecture": False, "mode": "tel"}
+            factory.lire_spec(BLOC), {"branche": "factory/choix-sauteur-aqa", "moteur": "rtmpose-humanart", "relecture": False, "mode": "tel", "but": "justesse"}
         )
 
     def test_defauts(self):
-        self.assertEqual(factory.lire_spec("```factory\n```"), {"branche": "main", "moteur": "rtmpose-humanart", "relecture": True, "mode": "tel"})
+        self.assertEqual(factory.lire_spec("```factory\n```"), {"branche": "main", "moteur": "rtmpose-humanart", "relecture": True, "mode": "tel", "but": "justesse"})
 
     def test_mode(self):
         self.assertEqual(factory.lire_spec("```factory\nmode: Serveur\n```")["mode"], "serveur")
         with self.assertRaises(ValueError):
             factory.lire_spec("```factory\nmode: cloud\n```")
+
+    def test_but(self):
+        self.assertEqual(factory.lire_spec("```factory\nbut: Vitesse\n```")["but"], "vitesse")
+        with self.assertRaises(ValueError):
+            factory.lire_spec("```factory\nbut: rapide\n```")
 
     def test_minutes(self):
         self.assertEqual([factory.en_minutes(x) for x in (45, 60, 90, 3706)], ["45 s", "1 min", "90 s", "62 min"])
@@ -93,6 +102,44 @@ class Decider(unittest.TestCase):
         d = factory.decider(nouveau, contre)
         self.assertFalse(d["retenue"])
         self.assertIn("pas comparable", d["raison"])
+
+
+class Temps(unittest.TestCase):
+    """Le temps de calcul dans la règle (#50) : médiane du rapport temps d'analyse / durée de la vidéo."""
+
+    def test_ralentir_de_plus_de_20_pour_cent_n_est_pas_retenu(self):
+        d = factory.decider(chrono(60.0, 24.2), chrono(55.0, 20.0))
+        self.assertFalse(d["retenue"])
+        self.assertIn("+21.0 %", d["raison"])
+        self.assertTrue(factory.decider(chrono(60.0, 24.0), chrono(55.0, 20.0))["retenue"])  # 20 % juste
+
+    def test_sans_mesure_la_regle_des_points_reste_seule(self):
+        d = factory.decider(chrono(60.0, 24.2), score(55.0))
+        self.assertTrue(d["retenue"])
+        self.assertIsNone(d["variation_temps"])
+        self.assertIn("non comparé", d["raison"])
+
+    def test_vitesse(self):
+        contre = chrono(55.0, 20.0)
+        cas = [
+            (chrono(54.5, 18.0), True),  # 10 % et 0,5 point juste
+            (chrono(54.4, 10.0), False),  # perd trop
+            (chrono(55.0, 18.1), False),  # pas assez rapide
+            (chrono(60.0, 20.0), False),  # gagne des points, n'accélère pas
+            (chrono(55.0, 10.0, tours=0.39), False),  # une composante recule
+            (score(55.0), False),  # temps inconnu
+        ]
+        for nouveau, retenue in cas:
+            with self.subTest(nouveau=nouveau):
+                self.assertEqual(factory.decider(nouveau, contre, but="vitesse")["retenue"], retenue)
+        self.assertFalse(factory.decider(chrono(54.5, 18.0), contre)["retenue"])  # sans `but: vitesse`, la règle ordinaire
+
+    def test_rapport_recalcule_d_un_banc_d_avant(self):
+        lignes = [{"temps": {"analyse": x}} for x in (10.0, 30.0)] + [{"statut": "échec"}]
+        ancien = {"parties": [{"lignes": lignes}, {"lignes": [{"temps": {"analyse": 14.0}}]}]}
+        self.assertEqual(factory.rapport_temps(ancien), {"mediane": 14.0, "pire": 30.0, "videos": 3})
+        self.assertIsNone(factory.rapport_temps({"parties": [{"lignes": [{"statut": "ok"}]}]}))
+        self.assertIsNone(factory.rapport_temps(None))
 
 
 class File(unittest.TestCase):
@@ -147,6 +194,13 @@ class LigneScore(unittest.TestCase):
         self.assertIn("| tours | 0.450 | 0.450 | 0.450 |", texte)
         self.assertIn("+27.9 contre la prod (29.2)", factory.resume(self.resultat(prod=prod)))
         self.assertIn("+2.0 contre le dernier retenu (55.1)", factory.resume(self.resultat(prod=prod)))
+
+    def test_rapport_de_temps(self):
+        contre = {"score": 55.1, "composantes": BASE, "issue": 42, "rapport_temps": {"mediane": 25.7, "pire": 31.8, "videos": 17}}
+        texte = factory.ligne_score(self.resultat(score=chrono(57.1, 23.0), contre=contre, prod=factory.contre_prod(score(57.1), score(29.2))))
+        self.assertIn("cette expérience 23 (pire 40), dernier retenu 25.7 (pire 31.8), prod non mesuré", texte)
+        self.assertIn("pas sur iPhone", texte)
+        self.assertNotIn("iPhone", factory.ligne_score(self.resultat()))
 
     def test_prod_sur_un_autre_jeu_sans_ecart(self):
         prod = factory.contre_prod({**score(57.1), "jeu": "b"}, {**score(29.2), "jeu": "a"})
@@ -240,7 +294,8 @@ class Etat(unittest.TestCase):
         self.config = factory.lire_config(cfg)
 
     def fin(
-        self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None, poste: bool = False
+        self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None, poste: bool = False,
+        but: str = "justesse",
     ) -> Path:
         sortie = self.dossier / f"banc-{issue_n}-{commit}"
         sortie.mkdir()
@@ -256,6 +311,7 @@ class Etat(unittest.TestCase):
             memoire_go=3.0,
             moteur="rtmpose-humanart",
             relecture=True,
+            but=but,
             contient_champion=False,
             hors_experience=hors,
             poste=poste,
@@ -275,6 +331,19 @@ class Etat(unittest.TestCase):
         self.assertFalse(r["decision"]["retenue"])
         self.assertTrue(r["hors_lignee"])
         self.assertEqual(factory.champion(self.config)["issue"], 14)
+
+    def test_vitesse_jugee_sur_le_temps(self):
+        self.fin(58.0, 14, "aaa", jeu=chrono(58.0, 20.0))
+        sortie = self.fin(57.8, 15, "bbb", jeu=chrono(57.8, 15.0), but="vitesse")
+        resultat = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        self.assertTrue(resultat["decision"]["retenue"])
+        self.assertEqual((resultat["but"], resultat["decision"]["variation_temps"]), ("vitesse", -25.0))
+        self.assertEqual(resultat["contre"]["rapport_temps"]["mediane"], 20.0)
+        self.assertEqual(factory.champion(self.config)["issue"], 15)
+
+    def test_but_de_l_issue_transmis_au_verdict(self):
+        # nuit.ps1 relaie les réglages de `file` à `fin` : sans lui, une expérience de vitesse serait jugée sur les points.
+        self.assertIn("'--but', $suivante.but", (Path(factory.__file__).parent / "nuit.ps1").read_text(encoding="utf-8-sig"))
 
     def test_prod_affichee_jamais_decisive(self):
         prod = self.dossier / "prod.json"

@@ -23,10 +23,31 @@ relecture: oui
 - `moteur`, `relecture` : ceux de `make banc` (par défaut `rtmpose-humanart` et `oui`).
 - `mode` : `tel` (par défaut, tout le calcul sur le téléphone) ou `serveur` (#25, `docs/attente-telephone.md`). Il est affiché
   avec le temps de calcul et l'attente estimée sur téléphone, dans l'issue et au classement ; il ne décide de rien.
+- `but` : `justesse` (par défaut) ou `vitesse` (#50) : la règle qui juge l'expérience, voir « La règle de retenue ».
 - L'expérience est **prête** quand sa branche existe sur GitHub. Sinon elle est « à préparer » : une session Claude (issue
   `claude:ok`) écrit le code sur la branche et la pousse.
 
 Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais sur les vidéos jugées.
+
+## La règle de retenue
+
+Contre le dernier retenu, sur le même jeu :
+
+- une expérience est retenue si le score gagne au moins 2 points et qu'aucune composante ne recule de plus de 0,05 ;
+- une expérience qui ralentit la médiane de plus de 20 % n'est pas retenue, même avec +2 points ;
+- une expérience d'optimisation (réglage `but: vitesse` dans le bloc factory) est retenue si elle accélère la médiane d'au
+  moins 10 % sans perdre plus de 0,5 point ni faire reculer une composante de plus de 0,05.
+
+La **médiane** est celle du rapport temps d'analyse / durée de la vidéo, vidéo par vidéo (conversion ffmpeg non comprise) ;
+`score.json` la donne avec le pire (`rapport_temps`), et le commentaire de l'issue pour l'expérience, le dernier retenu et la
+prod. Elle est **mesurée sur le serveur du banc, pas sur iPhone** : un repère, l'objectif restant une attente sur téléphone au
+plus égale à la durée de la vidéo (rapport de 1, #25). Sans temps mesuré d'un des deux côtés, la règle des points s'applique
+seule (le verdict le dit), et une expérience de vitesse n'est pas retenue.
+
+**Limite, le bruit du poste** : le banc tourne à côté d'autres calculs. Le même code a donné 22,88 puis 21,84 à deux passages
+(#16), et des expériences qui ne touchaient ni au détecteur ni à la pose vont de 21,97 (#37) à 25,70 (#42, le dernier retenu au
+15/12). Une version sans aucun changement peut donc paraître 10 % plus rapide que lui : avant d'activer une expérience de
+vitesse retenue de justesse, comparer la charge notée dans `nuit.log` et la repasser au banc.
 
 ## Un créneau (`nuit.ps1`)
 
@@ -68,8 +89,7 @@ tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi
      est arrêté plutôt que de faire tomber la factory photo (au-dessus du budget, c'est l'expérience : essai compté) ;
    - le reste du poste (hors du banc) a pris plus de `charge_max` du processeur pendant le banc et l'appli a laissé plus de
      vidéos non analysées que le dernier retenu, sur le même jeu (son délai de 30 min par vidéo a pu tomber) : pas de verdict.
-7. `factory.py fin` décide : **retenue** si le score gagne au moins 2 points sur le dernier retenu et qu'aucune composante ne
-   recule de plus de 0,05. Une expérience retenue devient le dernier retenu, contre lequel les suivantes sont jugées.
+7. `factory.py fin` décide (« La règle de retenue », plus haut). Une expérience retenue devient le dernier retenu, contre lequel les suivantes sont jugées.
 8. Recommence tant qu'une autre expérience tient avant la fin du créneau (une passe humanart prend environ 2 h : six par nuit
    de semaine, une trentaine par week-end au plus). Sans expérience prête, ou après un banc sans verdict (poste, code), la
    factory réessaie après une pause (`pause_min`, 120 min) tant que le créneau laisse le temps d'un banc : une expérience
@@ -122,7 +142,8 @@ moins de `seuil` expériences prêtes (pas encore passées au banc sur le commit
 2. fait une revue d'erreurs sur le jeu du banc, une question par passe ;
 3. regarde l'amont (nouveautés de l'auteur d'origine pas encore essayées, suivi quotidien #28) et la littérature ;
 4. prépare `a_preparer` expériences, une idée chacune : branche `factory/<nom>` testée (`make check`) et poussée sur le fork,
-   issue `factory` + `recherche` avec son bloc de réglages. Elle ne fusionne rien et ne touche pas au juge ;
+   issue `factory` + `recherche` avec son bloc de réglages. Au moins une vise la vitesse (`but: vitesse`) tant que le rapport
+   médian temps d'analyse / durée de la vidéo du dernier retenu dépasse 1 (#50). Elle ne fusionne rien et ne touche pas au juge ;
 5. réécrit les **findings** (`recherche/findings.md` des données, hors du dépôt) : questions pour Nicolas en tête, où en est la
    factory, où se perd le score, expériences essayées, genres écartés, pistes ouvertes, sources. Ils sont publiés dans le
    dépôt privé du suivi (`research-agent/findings.md`) au passage suivant de `factory.py publier` ; le pilote les relève là.

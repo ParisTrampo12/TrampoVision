@@ -446,6 +446,15 @@ def calcul_par_s(temps: list[dict]) -> float | None:
     return round(sum(t["analyse"] for t in temps) / video, 1) if video else None
 
 
+def rapport_temps(temps: list[dict]) -> dict | None:
+    """Temps d'analyse / durée de la vidéo (#50) : la médiane et le pire des vidéos réussies. 1 = l'analyse dure autant que la
+    vidéo. Mesuré sur le serveur du banc, pas sur iPhone. Le score n'en dépend pas ; la factory s'en sert pour sa règle."""
+    rapports = [t["analyse"] / t["video_s"] for t in temps]
+    if not rapports:
+        return None
+    return {"mediane": round(float(np.median(rapports)), 2), "pire": round(max(rapports), 2), "videos": len(rapports)}
+
+
 def juger(jeu: dict, sortie: Path, regle: str) -> dict:
     from reference import deduire, lire_cache, lire_manifeste
 
@@ -504,6 +513,7 @@ def juger(jeu: dict, sortie: Path, regle: str) -> dict:
         "analysees": sum(1 for l in toutes if l.get("statut") == "ok"),
         "calcul_par_s_video": calcul_par_s(tous_temps),
         "temps": temps_par_s(tous_temps),
+        "rapport_temps": rapport_temps(tous_temps),
         "regle_figures": regle,
         "parties": parties,
     }
@@ -537,6 +547,18 @@ def ligne_attente(resultat: dict, contre: dict | None) -> str:
     return texte
 
 
+def ligne_rapport(resultat: dict, contre: dict | None) -> list[str]:
+    r, avant = resultat.get("rapport_temps"), (contre or {}).get("rapport_temps")
+    if not r:
+        return []
+    return [
+        "",
+        f"Temps d'analyse / durée de la vidéo : médiane **{r['mediane']:g}**, pire {r['pire']:g} ({r['videos']} vidéo(s))"
+        + (f" ; avant : médiane {avant['mediane']:g}, pire {avant['pire']:g}" if avant else "")
+        + ". Mesuré sur le serveur du banc, pas sur iPhone.",
+    ]
+
+
 def tableau_temps(resultat: dict) -> list[str]:
     """Secondes de calcul par seconde de vidéo, étape par étape : l'ensemble, chaque partie, chaque vidéo."""
     rangs = [("ensemble", resultat.get("temps"))]
@@ -568,6 +590,7 @@ def ecrire_md(resultat: dict, chemin: Path, contre: dict | None, titre: str) -> 
         + (f" Calcul : {resultat['calcul_par_s_video']} s par seconde de vidéo." if resultat["calcul_par_s_video"] else ""),
         "",
         ligne_attente(resultat, contre),
+        *ligne_rapport(resultat, contre),
         "",
         f"**Score : {resultat['score']}/100**"
         + (f" (avant : {contre['score']}, écart {resultat['score'] - contre['score']:+.1f})" if contre else ""),
