@@ -56,8 +56,8 @@ RECUL_MAX = 0.05
 # Le temps de calcul dans la règle (15/12, #50) : variation de la médiane, sur les vidéos du jeu, du rapport temps d'analyse /
 # durée de la vidéo, contre le dernier retenu. Mesuré sur le serveur du banc, pas sur iPhone.
 RALENTI_MAX = 20.0  # % : au-delà, une expérience n'est pas retenue, même avec +2 points
-ACCELERE_MIN = 10.0  # % : ce que doit gagner une expérience `but: vitesse`
-PERTE_VITESSE_MAX = 0.5  # points qu'une expérience `but: vitesse` peut perdre
+ACCELERE_MIN = 20.0  # % : ce que doit gagner une expérience `but: vitesse` (10 % était dans le bruit du poste)
+PERTE_VITESSE_MAX = 0.5  # points qu'une expérience `but: vitesse` peut perdre, contre le meilleur score atteint par un retenu
 
 LABEL_FILE = "factory"
 LABEL_OK = "claude:ok"
@@ -142,12 +142,19 @@ def variation_temps(nouveau: dict, contre: dict | None) -> float | None:
 
 
 def decider(
-    nouveau: dict, contre: dict | None, gain_min: float = GAIN_MIN, recul_max: float = RECUL_MAX, but: str = "justesse"
+    nouveau: dict,
+    contre: dict | None,
+    gain_min: float = GAIN_MIN,
+    recul_max: float = RECUL_MAX,
+    but: str = "justesse",
+    meilleur: float | None = None,
 ) -> dict:
     """Retenue ou non, contre le score.json du dernier retenu (`contre`). Sans dernier retenu, la première mesure est retenue.
     Une composante du dernier retenu absente de la nouvelle mesure compte comme un recul : elle ne peut pas être vérifiée.
     Le temps de calcul (#50) : une expérience ordinaire ne ralentit pas la médiane de plus de RALENTI_MAX ; une expérience
-    `but: vitesse` l'accélère d'au moins ACCELERE_MIN sans perdre plus de PERTE_VITESSE_MAX point."""
+    `but: vitesse` l'accélère d'au moins ACCELERE_MIN sans perdre plus de PERTE_VITESSE_MAX point sur le
+    `meilleur` score atteint par un retenu (à défaut, celui du dernier) : d'une expérience de vitesse à l'autre, les pertes ne
+    se cumulent pas."""
     if contre is None:
         return {"retenue": True, "ecart": None, "reculs": [], "raison": "première mesure"}
     ecart = round(nouveau["score"] - contre["score"], 1)
@@ -168,8 +175,10 @@ def decider(
     if reculs:
         raison = "recul de " + ", ".join(r["composante"] for r in reculs)
     elif but == "vitesse":
-        if ecart < -PERTE_VITESSE_MAX - 1e-9:
-            raison = f"perte de {-ecart:.1f} point(s), {PERTE_VITESSE_MAX:g} au plus pour une expérience de vitesse"
+        sommet = max(contre["score"], meilleur or 0)
+        perte = round(sommet - nouveau["score"], 1)
+        if perte > PERTE_VITESSE_MAX + 1e-9:
+            raison = f"perte de {perte:.1f} point(s) sur le meilleur score ({sommet}), {PERTE_VITESSE_MAX:g} au plus pour une expérience de vitesse"
         elif variation is None:
             raison = temps
         elif variation > -ACCELERE_MIN + 1e-9:
@@ -318,7 +327,8 @@ def ecrire_json(chemin: Path, valeur) -> None:
 
 
 def champion(config: dict) -> dict | None:
-    """Le dernier retenu : {score_json, commit, issue}. Au départ, celui de la config (`champion_initial`)."""
+    """Le dernier retenu : {score_json, commit, issue, meilleur}, `meilleur` étant le plus haut score des retenus jusqu'à lui
+    (absent avant le 15/12 : le sien, chaque retenu ayant alors battu le précédent). Au départ, celui de la config (`champion_initial`)."""
     etat = lire_json(config["donnees"] / "champion.json", None)
     if etat is None and config.get("champion_initial"):
         etat = {"score_json": config["champion_initial"], "commit": None, "issue": None}
@@ -567,7 +577,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
             if contre
             else None
         )
-        resultat["decision"] = decider(score, contre, but=resultat["but"])
+        resultat["decision"] = decider(score, contre, but=resultat["but"], meilleur=champ.get("meilleur") if champ else None)
         # La version en prod (config « prod ») : un repère affiché, jamais un critère de décision.
         try:
             prod = lire_json(Path(config["prod"]), None) if config.get("prod") else None
@@ -578,7 +588,10 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         resultat["prod"] = contre_prod(score, prod)
         resultat["hors_lignee"] = bool(champ and champ.get("commit") and not a.contient_champion)
         if resultat["decision"]["retenue"]:
-            ecrire_json(donnees / "champion.json", {"score_json": str(score_json), "commit": a.commit, "issue": a.issue})
+            meilleur = max(score["score"], contre["score"] if contre else 0, (champ or {}).get("meilleur") or 0)
+            ecrire_json(
+                donnees / "champion.json", {"score_json": str(score_json), "commit": a.commit, "issue": a.issue, "meilleur": meilleur}
+            )
     ecrire_json(a.sortie / "resultat.json", resultat)
     noter_journal(donnees, suivi.journal_banc(resultat, a.titre or f"#{a.issue}", resume(resultat), maintenant))
     faits = lire_json(donnees / "faits.json", {})

@@ -124,9 +124,9 @@ class Temps(unittest.TestCase):
     def test_vitesse(self):
         contre = chrono(55.0, 20.0)
         cas = [
-            (chrono(54.5, 18.0), True),  # 10 % et 0,5 point juste
+            (chrono(54.5, 16.0), True),  # 20 % et 0,5 point juste
             (chrono(54.4, 10.0), False),  # perd trop
-            (chrono(55.0, 18.1), False),  # pas assez rapide
+            (chrono(55.0, 16.1), False),  # pas assez rapide
             (chrono(60.0, 20.0), False),  # gagne des points, n'accélère pas
             (chrono(55.0, 10.0, tours=0.39), False),  # une composante recule
             (score(55.0), False),  # temps inconnu
@@ -134,7 +134,7 @@ class Temps(unittest.TestCase):
         for nouveau, retenue in cas:
             with self.subTest(nouveau=nouveau):
                 self.assertEqual(factory.decider(nouveau, contre, but="vitesse")["retenue"], retenue)
-        self.assertFalse(factory.decider(chrono(54.5, 18.0), contre)["retenue"])  # sans `but: vitesse`, la règle ordinaire
+        self.assertFalse(factory.decider(chrono(54.5, 16.0), contre)["retenue"])  # sans `but: vitesse`, la règle ordinaire
 
     def test_seules_les_videos_communes_sont_comparees(self):
         # Le dernier retenu n'avait pas fini deux vidéos lentes : les analyser n'est pas un ralentissement.
@@ -144,6 +144,15 @@ class Temps(unittest.TestCase):
         self.assertTrue(factory.decider(nouveau, contre)["retenue"])
         contre["parties"][0]["lignes"] = []
         self.assertIsNone(factory.variation_temps(nouveau, contre))
+
+    def test_perte_comptee_contre_le_meilleur_score(self):
+        contre = chrono(54.5, 20.0)  # déjà 0,5 point sous le meilleur
+        self.assertTrue(factory.decider(chrono(54.5, 16.0), contre, but="vitesse", meilleur=55.0)["retenue"])
+        d = factory.decider(chrono(54.4, 10.0), contre, but="vitesse", meilleur=55.0)
+        self.assertFalse(d["retenue"])
+        self.assertIn("perte de 0.6 point(s) sur le meilleur score (55.0)", d["raison"])
+        # La règle ordinaire, elle, reste contre le dernier retenu.
+        self.assertTrue(factory.decider(chrono(56.5, 20.0), contre, meilleur=55.0)["retenue"])
 
     def test_rapport_recalcule_d_un_banc_d_avant(self):
         lignes = [{"id": f"t{x:g}", "temps": {"analyse": x}} for x in (10.0, 30.0)] + [{"id": "t0", "statut": "échec"}]
@@ -351,6 +360,25 @@ class Etat(unittest.TestCase):
         self.assertEqual((resultat["but"], resultat["decision"]["variation_temps"]), ("vitesse", -25.0))
         self.assertEqual(resultat["contre"]["rapport_temps"]["mediane"], 20.0)
         self.assertEqual(factory.champion(self.config)["issue"], 15)
+
+    def test_pertes_de_vitesse_non_cumulees(self):
+        self.fin(58.0, 14, "aaa", jeu=chrono(58.0, 20.0))
+        self.fin(57.5, 15, "bbb", jeu=chrono(57.5, 15.0), but="vitesse")
+        champ = factory.champion(self.config)
+        self.assertEqual((champ["issue"], champ["meilleur"]), (15, 58.0))
+        self.fin(57.4, 16, "ccc", jeu=chrono(57.4, 10.0), but="vitesse")  # -0,1 sur le dernier, -0,6 sur le meilleur
+        self.assertEqual(factory.champion(self.config)["issue"], 15)
+        self.fin(60.0, 17, "ddd", jeu=chrono(60.0, 15.0))
+        self.assertEqual(factory.champion(self.config)["meilleur"], 60.0)
+
+    def test_champion_d_avant_sans_meilleur(self):
+        self.fin(58.0, 14, "aaa", jeu=chrono(58.0, 20.0))
+        fichier = self.config["donnees"] / "champion.json"
+        etat = json.loads(fichier.read_text(encoding="utf-8"))
+        del etat["meilleur"]
+        fichier.write_text(json.dumps(etat), encoding="utf-8")
+        self.fin(57.5, 15, "bbb", jeu=chrono(57.5, 15.0), but="vitesse")
+        self.assertEqual(factory.champion(self.config)["meilleur"], 58.0)
 
     def test_but_de_l_issue_transmis_au_verdict(self):
         # nuit.ps1 relaie les réglages de `file` à `fin` : sans lui, une expérience de vitesse serait jugée sur les points.
