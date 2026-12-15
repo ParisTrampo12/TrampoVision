@@ -25,7 +25,9 @@ def score(points: float, **composantes: float) -> dict:
 
 
 def chrono(points: float, mediane: float, pire: float = 40.0, **composantes: float) -> dict:
-    return {**score(points, **composantes), "rapport_temps": {"mediane": mediane, "pire": pire, "videos": 17}}
+    lignes = [{"id": f"t{i}", "temps": {"analyse": x}} for i, x in enumerate((mediane - 1, mediane, pire))]
+    rapport = {"mediane": mediane, "pire": pire, "videos": 3}
+    return {**score(points, **composantes), "rapport_temps": rapport, "parties": [{"nom": "club", "lignes": lignes}]}
 
 
 def issue(numero: int, corps: str, *labels: str) -> dict:
@@ -134,9 +136,18 @@ class Temps(unittest.TestCase):
                 self.assertEqual(factory.decider(nouveau, contre, but="vitesse")["retenue"], retenue)
         self.assertFalse(factory.decider(chrono(54.5, 18.0), contre)["retenue"])  # sans `but: vitesse`, la règle ordinaire
 
+    def test_seules_les_videos_communes_sont_comparees(self):
+        # Le dernier retenu n'avait pas fini deux vidéos lentes : les analyser n'est pas un ralentissement.
+        contre, nouveau = chrono(55.0, 20.0), chrono(60.0, 20.0)
+        nouveau["parties"][0]["lignes"] += [{"id": f"lente{i}", "temps": {"analyse": 90.0}} for i in range(4)]
+        self.assertEqual(factory.variation_temps(nouveau, contre), 0)
+        self.assertTrue(factory.decider(nouveau, contre)["retenue"])
+        contre["parties"][0]["lignes"] = []
+        self.assertIsNone(factory.variation_temps(nouveau, contre))
+
     def test_rapport_recalcule_d_un_banc_d_avant(self):
-        lignes = [{"temps": {"analyse": x}} for x in (10.0, 30.0)] + [{"statut": "échec"}]
-        ancien = {"parties": [{"lignes": lignes}, {"lignes": [{"temps": {"analyse": 14.0}}]}]}
+        lignes = [{"id": f"t{x:g}", "temps": {"analyse": x}} for x in (10.0, 30.0)] + [{"id": "t0", "statut": "échec"}]
+        ancien = {"parties": [{"nom": "club", "lignes": lignes}, {"nom": "aqa", "lignes": [{"id": "t10", "temps": {"analyse": 14.0}}]}]}
         self.assertEqual(factory.rapport_temps(ancien), {"mediane": 14.0, "pire": 30.0, "videos": 3})
         self.assertIsNone(factory.rapport_temps({"parties": [{"lignes": [{"statut": "ok"}]}]}))
         self.assertIsNone(factory.rapport_temps(None))

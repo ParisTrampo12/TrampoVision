@@ -108,25 +108,37 @@ def lire_spec(corps: str) -> dict | None:
     return spec
 
 
+def temps_par_video(score: dict | None) -> dict[tuple, float]:
+    """Le rapport temps d'analyse / durée de la vidéo de chaque vidéo chronométrée d'un score.json, par (partie, id)."""
+    return {
+        (p.get("nom"), l.get("id")): l["temps"]["analyse"]
+        for p in (score or {}).get("parties") or []
+        for l in p.get("lignes") or []
+        if (l.get("temps") or {}).get("analyse") is not None
+    }
+
+
 def rapport_temps(score: dict | None) -> dict | None:
     """Médiane et pire, sur les vidéos, du rapport temps d'analyse / durée de la vidéo : celui de score.json (`rapport_temps`,
     écrit par banc.py), ou recalculé du détail par vidéo d'un banc d'avant #50. None sans temps par vidéo."""
-    score = score or {}
-    if score.get("rapport_temps"):
+    if (score or {}).get("rapport_temps"):
         return score["rapport_temps"]
-    lignes = [l for p in score.get("parties") or [] for l in p.get("lignes") or []]
-    rapports = [l["temps"]["analyse"] for l in lignes if (l.get("temps") or {}).get("analyse") is not None]
+    rapports = list(temps_par_video(score).values())
     if not rapports:
         return None
     return {"mediane": round(statistics.median(rapports), 2), "pire": max(rapports), "videos": len(rapports)}
 
 
 def variation_temps(nouveau: dict, contre: dict | None) -> float | None:
-    """De combien la médiane du rapport de temps change, en % (positif : plus lent). None si l'une des deux manque."""
-    avant, apres = rapport_temps(contre), rapport_temps(nouveau)
-    if not avant or not apres or not avant["mediane"]:
+    """De combien la médiane du rapport de temps change, en % (positif : plus lent), sur les vidéos chronométrées des deux
+    côtés : une vidéo lente analysée par une seule des deux versions ne doit pas passer pour un écart de vitesse. None sans
+    vidéo commune."""
+    avant, apres = temps_par_video(contre), temps_par_video(nouveau)
+    communes = avant.keys() & apres.keys()
+    reference = statistics.median(avant[v] for v in communes) if communes else 0
+    if not reference:
         return None
-    return (apres["mediane"] / avant["mediane"] - 1) * 100
+    return (statistics.median(apres[v] for v in communes) / reference - 1) * 100
 
 
 def decider(
