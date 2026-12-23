@@ -549,14 +549,14 @@ def cmd_rapport(config: dict) -> None:
     """Écrit dans chaque issue la ligne de score pas encore écrite, puis la passe en statut:à-valider. Ce qui échoue (réseau)
     reste dans la liste pour le passage suivant."""
     donnees = config["donnees"]
-    restants = []
+    restants, illisibles = [], []
     for chemin in lire_json(donnees / "a-rapporter.json", []):
         try:
             resultat = lire_json(Path(chemin), None)
             corps = corps_rapport(resultat) if resultat else None
         except (KeyError, TypeError, ValueError) as e:
-            # Une entrée illisible n'arrête pas les suivantes ; elle reste en attente.
-            print(f"[factory] {Path(chemin).parent.name} : résultat illisible ({type(e).__name__})", flush=True)
+            # Une entrée illisible n'arrête pas les suivantes ; elle reste en attente, et la commande finit en erreur pour nuit.log.
+            illisibles.append(f"{Path(chemin).parent.name} ({type(e).__name__})")
             restants.append(chemin)
             continue
         if corps is None:
@@ -575,6 +575,8 @@ def cmd_rapport(config: dict) -> None:
             print(f"[factory] issue {resultat['issue']} : {e}", flush=True)
             restants.append(chemin)
     ecrire_json(donnees / "a-rapporter.json", restants)
+    if illisibles:
+        sys.exit(f"résultat(s) illisible(s), pas rapporté(s) : {', '.join(illisibles)}")
 
 
 # --- suivi au format photo-factory (#20) -------------------------------------------------------------------------------

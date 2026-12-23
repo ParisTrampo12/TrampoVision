@@ -270,6 +270,8 @@ def juger(config: dict, racine: Path, sortie: Path, etage: str, but: str = "just
     jugees = sorted(jeu["reglage"])
     resultat = {"regle": jeu["regle"], "jeu": jeu["nom"], "poids": {"f1": 1}, "etage": etage, "but": but}
     champ = factory.champion_figures(config)
+    # Tout sera jugé contre la mesure de départ : à moitié ratée, elle ferait retenir n'importe quoi.
+    depart = not champ or champ.get("jeu") != jeu["nom"]
     mesures = []
     if etage == "amont":
         dossier_poses = sortie / "poses"
@@ -289,6 +291,9 @@ def juger(config: dict, racine: Path, sortie: Path, etage: str, but: str = "just
         mesures = [temps]
         if not any(v in poses for v in jugees):
             raise Echec("aucune pose en cache pour les vidéos à juger", poste=True)
+        en_cache = sum(1 for v in jugees if v in poses)
+        if depart and en_cache < DEPART_ANALYSEES_MIN * len(jugees):
+            raise Echec(f"mesure de départ : {en_cache}/{len(jugees)} vidéos à juger ont des poses en cache", poste=True)
 
     predictions, nommage, video_s = {}, {}, 0.0
     groupes = {v: fiches[v]["groupe"] for v in jugees}
@@ -304,8 +309,7 @@ def juger(config: dict, racine: Path, sortie: Path, etage: str, but: str = "just
     factory.ecrire_json(sortie / "predictions.json", predictions)
     if not predictions:
         raise Echec("aucune vidéo analysée par le nommage")
-    if (not champ or champ.get("jeu") != jeu["nom"]) and len(predictions) < DEPART_ANALYSEES_MIN * len(jugees):
-        # Tout sera jugé contre cette mesure : un départ à moitié raté ferait retenir n'importe quoi.
+    if depart and len(predictions) < DEPART_ANALYSEES_MIN * len(jugees):
         raise Echec(f"mesure de départ : {len(predictions)}/{len(jugees)} vidéos analysées seulement")
     par_video = {v: figures.compter(jeu["reglage"][v], predictions.get(v, [])) for v in jugees}
     resultat.update(figures.mesurer(par_video))

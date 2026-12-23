@@ -290,9 +290,10 @@ def importer(
     if not nouveau_tirage:
         # Les registres cumulent tous les imports : une vidéo sortie d'un export puis revenue garde son jeu. Celui des jeux visibles
         # l'emporte : une vidéo déjà vue n'entre pas au test.
-        for f in (scelle / "vues.json", d / "vues.json"):
+        for f in (scelle / "test.json", scelle / "vues.json", d / "jeu.json", d / "vues.json"):
             if f.exists():
-                avant.update(json.loads(f.read_text(encoding="utf-8")))
+                lu = json.loads(f.read_text(encoding="utf-8"))
+                avant.update(lu if f.name == "vues.json" else {v: x["jeu"] for v, x in lu["videos"].items()})
         if (d / "jeu.json").exists() and not (scelle / "test.json").exists():
             raise Erreur("un jeu existe déjà, mais pas son test dans ce dossier scellé : donner le même dossier, ou --nouveau-tirage")
     groupes = grouper(list(videos), seances, athletes)

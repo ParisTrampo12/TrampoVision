@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 PERTINENTS = ("src/pose/", "src/pose3d/", "src/analysis/", "src/motion/", "src/skills/", "tools/reference/")
 # Les outils de mesure rangés sous ces chemins, que l'appli n'exécute pas (banc de pose de l'amont, `make pose-bench`).
 EXCLUS = ("src/pose/bench/",)
+# Détecteur, modèle, choix et suivi du sauteur : l'étage « amont » de la factory (tools/factory/README.md).
+CHANGE_LES_POSES = ("src/pose/", "src/motion/", "src/analysis/extractPoseTrack", "src/analysis/flightReread", "src/analysis/jumperTracks")
 # Ce que déploie deploy-worker.yml : un push fait avec le jeton du workflow ne le déclenche pas.
 WORKER = ("worker/", "src/skills/", "src/i18n/", "package.json", "package-lock.json")
 TITRE_CONFLIT = "amont : conflit"
@@ -145,8 +147,10 @@ def liste(commits: list[Commit]) -> str:
 
 
 def bloc_experience(commit: Commit) -> str:
-    fichiers = "\n".join(f"- `{f}`" for f in commit.fichiers if f.startswith(PERTINENTS) and not f.startswith(EXCLUS))
-    etage = "amont" if any(f.startswith("src/pose/") for f in commit.fichiers) else "nommage"
+    touches = [f for f in commit.fichiers if f.startswith(PERTINENTS) and not f.startswith(EXCLUS)]
+    fichiers = "\n".join(f"- `{f}`" for f in touches)
+    # Ce qui change les poses se rejuge en les recalculant ; le reste relit celles du cache.
+    etage = "amont" if any(f.startswith(CHANGE_LES_POSES) and ".test." not in f for f in touches) else "nommage"
     return (
         f"Nouveauté de l'amont, ajoutée par le suivi quotidien (#28) : `{commit.sha}`, « {commit.sujet} ».\n\n"
         f"Fichiers de l'analyse touchés :\n{fichiers}\n\n"

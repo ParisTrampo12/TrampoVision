@@ -234,5 +234,18 @@ class Pertinent(unittest.TestCase):
         self.assertTrue(amont.pertinent(amont.Commit("a" * 40, "x", ["src/pose/bench/run.ts", "src/pose/fusion.ts"])))
 
 
+
+class Etage(unittest.TestCase):
+    def test_etage_selon_les_fichiers(self):
+        for fichiers, attendu in (
+            (["src/motion/a.ts"], "amont"),
+            (["src/analysis/jumperTracks.ts"], "amont"),
+            (["src/skills/x.ts", "src/pose/bench/y.ts"], "nommage"),
+            (["src/skills/x.ts", "src/pose/a.test.ts"], "nommage"),
+        ):
+            commit = Namespace(sha="a" * 40, court="aaaaaaa", sujet="s", fichiers=fichiers)
+            with self.subTest(fichiers=fichiers):
+                self.assertEqual(factory.lire_spec(amont.bloc_experience(commit))["etage"], attendu)
+
 if __name__ == "__main__":
     unittest.main()

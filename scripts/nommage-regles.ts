@@ -36,8 +36,4 @@ for (const { videoId, poses } of videos) {
     console.error(`${videoId}: not read (${e instanceof Error ? e.message : String(e)})`);
   }
 }
-if (videos.length > 0 && Object.keys(out).length === 0) {
-  console.error('no pose series could be read');
-  process.exit(1);
-}
 writeFileSync(sortie, JSON.stringify({ videos: out }) + '\n');

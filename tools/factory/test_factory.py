@@ -349,8 +349,9 @@ class Etat(unittest.TestCase):
             factory.ecrire_json(f, r)
             chemins.append(str(f))
         factory.ecrire_json(self.config["donnees"] / "a-rapporter.json", chemins)
-        with mock.patch.object(factory, "gh") as gh, mock.patch("builtins.print"):
+        with mock.patch.object(factory, "gh") as gh, self.assertRaises(SystemExit) as e:
             factory.cmd_rapport(self.config)
+        self.assertIn("illisible", str(e.exception))
         self.assertIn("ancien banc, score 61.0/100", gh.call_args_list[0].kwargs["entree"])
         self.assertEqual(json.loads((self.config["donnees"] / "a-rapporter.json").read_text(encoding="utf-8")), chemins[:1])
 

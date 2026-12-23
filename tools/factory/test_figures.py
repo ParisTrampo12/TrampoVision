@@ -336,6 +336,9 @@ class Jeux(Base):
     def test_video_sortie_puis_revenue_garde_son_jeu(self):
         avant = {v: x["jeu"] for v, x in self.importer()["videos"].items()}
         v = next(v for v, j in avant.items() if j == "entrainement")
+        for f in (self.scelle / "vues.json", self.dossier / "donnees" / "figures" / "vues.json"):
+            f.unlink()  # registres perdus : le jeu en place suffit encore à fixer ses vidéos
+        self.assertEqual({v: x["jeu"] for v, x in self.importer()["videos"].items()}, avant)
         self.export.write_text(export([l for l in self.lignes if l["videoId"][:3] != v[:3]]), encoding="utf-8")
         self.assertNotIn(v, self.importer()["videos"])
         self.export.write_text(export(self.lignes), encoding="utf-8")
@@ -571,6 +574,7 @@ class Juger(Arbre):
         with self.assertRaises(juge.Echec) as e:
             self.juger()
         self.assertIn("mesure de départ : 6/9", str(e.exception))
+        self.assertTrue(e.exception.poste)  # des poses manquent sur le poste : le code n'y est pour rien
 
 
 class Scelle(Arbre):
