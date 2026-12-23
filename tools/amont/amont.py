@@ -146,17 +146,16 @@ def liste(commits: list[Commit]) -> str:
 
 def bloc_experience(commit: Commit) -> str:
     fichiers = "\n".join(f"- `{f}`" for f in commit.fichiers if f.startswith(PERTINENTS) and not f.startswith(EXCLUS))
+    etage = "amont" if any(f.startswith("src/pose/") for f in commit.fichiers) else "nommage"
     return (
         f"Nouveauté de l'amont, ajoutée par le suivi quotidien (#28) : `{commit.sha}`, « {commit.sujet} ».\n\n"
         f"Fichiers de l'analyse touchés :\n{fichiers}\n\n"
-        "**À préparer** (session Claude) : décider ce qui se compare au dernier retenu (moteur, choix du sauteur #15, relecture des "
-        "vols), écrire le code sur la branche ci-dessous et la pousser ; corriger le bloc de réglages s'il le faut. Si la nouveauté "
+        "**À préparer** (session Claude) : lire `tools/nommage/README.md`, décider ce qui se compare au dernier retenu et à quel "
+        "étage (`nommage` : poses en cache ; `amont` : poses recalculées par la chaîne native), écrire le code sur la branche ci-dessous et la pousser ; corriger le bloc de réglages s'il le faut. Si la nouveauté "
         "ne change rien à l'analyse, fermer l'issue en le disant.\n\n"
         "```factory\n"
         f"branche: factory/amont-{commit.court}\n"
-        "moteur: rtmpose-humanart\n"
-        "relecture: oui\n"
-        "mode: tel\n"
+        f"etage: {etage}\n"
         "```\n"
     )
 

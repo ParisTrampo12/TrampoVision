@@ -44,6 +44,10 @@ DELAI_MIN = 30  # par pli à nommer et par vidéo de l'étage amont (config figu
 TEST_ECART = timedelta(days=7)
 
 
+# Part des vidéos que la mesure de départ doit avoir analysées.
+DEPART_ANALYSEES_MIN = 0.8
+
+
 class Echec(Exception):
     """L'expérience ne peut pas être jugée : la cause, publiable telle quelle. `poste` : elle ne tient pas au code essayé."""
 
@@ -136,9 +140,16 @@ def nommer(config: dict, racine: Path, travail: Path, videos: list[str], notes: 
 # --- l'étage amont --------------------------------------------------------------------------------------------------------
 
 
-def calculer_poses(config: dict, racine: Path, sources: dict[str, Path], sortie: Path, max_s: float | None = None) -> dict[str, float]:
+def video_de(analyse: Path) -> str | None:
+    try:
+        return json.loads(analyse.read_text(encoding="utf-8"))["source"]["videoId"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def calculer_poses(config: dict, racine: Path, sources: dict[str, Path], sortie: Path, max_s: float | None = None) -> dict[str, float | None]:
     """Les poses de chaque vidéo par la chaîne native de l'expérience, une à la fois, et le temps pris par chacune (s), chronométré
-    ici : chargement des modèles et décodage compris. Une vidéo en échec reste sans poses (tous ses sauts sont manqués)."""
+    ici : chargement des modèles et décodage compris. Une vidéo en échec reste sans poses (tous ses sauts sont manqués), temps None."""
     script = racine / AMONT
     if not script.exists():
         raise Echec("étage amont : la branche n'a pas de tools/nommage/amont.py (la chaîne native)")
@@ -155,22 +166,42 @@ def calculer_poses(config: dict, racine: Path, sources: dict[str, Path], sortie:
         code = executer([*cmd, *(["--max", f"{max_s:g}"] if max_s else [])], racine, delai_s(config))
         if code == 0 and cible.exists():
             temps[v] = round(time.monotonic() - debut, 2)
+            # Le cache se relit par source.videoId (jeux.index_poses) : sans lui, ces poses seraient ignorées plus tard en silence.
+            if video_de(cible) != v:
+                raise Echec("étage amont : une analyse ne porte pas l'identifiant demandé (source.videoId)")
         else:
+            temps[v] = None
             cible.unlink(missing_ok=True)
             print(f"[juge] {v} : pas de poses (code {code})", flush=True)
-    if not temps:
+    if all(t is None for t in temps.values()):
         raise Echec("étage amont : aucune vidéo analysée")
     return temps
 
 
-def rapports(temps: dict[str, float], fiches: dict[str, dict], videos) -> list[float]:
-    return [temps[v] / fiches[v]["duree_s"] for v in videos if temps.get(v) is not None and (fiches.get(v) or {}).get("duree_s")]
+def rapports(temps: dict[str, float | None], nommage: dict[str, float], fiches: dict[str, dict], videos) -> dict[str, float | None]:
+    """{vidéo: temps de calcul (poses et nommage) / durée}, None pour une vidéo que la chaîne n'a pas su analyser."""
+    connues = [v for v in videos if v in temps and (fiches.get(v) or {}).get("duree_s")]
+    return {v: None if temps[v] is None else round((temps[v] + nommage.get(v, 0.0)) / fiches[v]["duree_s"], 4) for v in connues}
+
+
+def manifeste_de(base: Path) -> dict[str, dict]:
+    try:
+        return jeux.lire_manifeste(base)
+    except OSError:
+        raise Echec("base de vidéos inaccessible sur le poste", poste=True) from None
 
 
 def sources_videos(config: dict, fiches: dict[str, dict]) -> dict[str, Path]:
+    """Le fichier de chaque vidéo. Une vidéo d'entraînement absente du manifeste est écartée ; il faut toutes celles qu'on juge."""
     base = Path(reglage(config)["base"])
-    manifeste = jeux.lire_manifeste(base)
-    return {v: base / ((manifeste.get(x.get("id") or "") or {}).get("chemin") or "absente") for v, x in fiches.items()}
+    manifeste = manifeste_de(base)
+    chemins = {v: (manifeste.get(x.get("id") or "") or {}).get("chemin") for v, x in fiches.items()}
+    inconnues = [v for v, c in chemins.items() if not c]
+    if any(fiches[v]["jeu"] != "entrainement" for v in inconnues):
+        raise Echec("une vidéo à juger n'est pas au manifeste de la base", poste=True)
+    if inconnues:
+        print(f"[juge] {len(inconnues)} vidéo(s) d'entraînement absentes du manifeste, écartées", flush=True)
+    return {v: base / c for v, c in chemins.items() if c}
 
 
 def partie_club(config: dict) -> dict | None:
@@ -188,7 +219,7 @@ def garde_fou(config: dict, racine: Path, sortie: Path) -> dict | None:
     partie = partie_club(config)
     if not partie:
         return None
-    manifeste = jeux.lire_manifeste(Path(partie["base"]))
+    manifeste = manifeste_de(Path(partie["base"]))
     sources = {i: Path(partie["base"]) / (manifeste.get(i) or {}).get("chemin", "absente") for i in partie["ids"]}
     calculer_poses(config, racine, sources, sortie / "club", partie.get("max_s"))
     cmd = [*python(config), str(BANC), "--jeu", str(config["jeu"]), "--sortie", str(sortie), "--parties", "club"]
@@ -224,6 +255,9 @@ def poses_en_cache(config: dict, champ: dict | None) -> tuple[dict[str, dict], d
         d = Path(champ["poses"])
         index.update(jeux.index_poses([d]))
         temps = factory.lire_json(d / "temps.json", {})
+        # Tentée et manquée par la chaîne retenue : pas de poses du navigateur à la place, ce serait un gain sans mérite.
+        for v in [v for v, t in temps.items() if t is None]:
+            index.pop(v, None)
     return index, temps
 
 
@@ -235,22 +269,24 @@ def juger(config: dict, racine: Path, sortie: Path, etage: str, but: str = "just
     sortie.mkdir(parents=True, exist_ok=True)
     jugees = sorted(jeu["reglage"])
     resultat = {"regle": jeu["regle"], "jeu": jeu["nom"], "poids": {"f1": 1}, "etage": etage, "but": but}
-    medianes = []
+    champ = factory.champion_figures(config)
+    mesures = []
     if etage == "amont":
         dossier_poses = sortie / "poses"
         sources = sources_videos(config, fiches)
         temps = calculer_poses(config, racine, sources, dossier_poses)
         factory.ecrire_json(dossier_poses / "temps.json", temps)
         # calculer_poses nomme les fichiers par videoId : pas besoin de les relire tous.
-        poses = {v: {"fichier": str(dossier_poses / f"{v}.pose.json")} for v in temps}
+        poses = {v: {"fichier": str(dossier_poses / f"{v}.pose.json")} for v, t in temps.items() if t is not None}
+        mesures = [temps]
         if but == "vitesse":
-            encore = calculer_poses(config, racine, {v: sources[v] for v in jugees}, sortie / "poses-2")
-            medianes = [round(statistics.median(r), 2) for t in (temps, encore) if (r := rapports(t, fiches, jugees))]
+            mesures.append(calculer_poses(config, racine, {v: sources[v] for v in jugees}, sortie / "poses-2"))
         resultat["garde_fou"] = garde_fou(config, racine, sortie / "garde-fou")
         resultat["garde_fou_reference"] = reference_garde_fou(config)
         resultat["poses"] = str(dossier_poses)
     else:
-        poses, temps = poses_en_cache(config, factory.champion_figures(config))
+        poses, temps = poses_en_cache(config, champ)
+        mesures = [temps]
         if not any(v in poses for v in jugees):
             raise Echec("aucune pose en cache pour les vidéos à juger", poste=True)
 
@@ -266,17 +302,21 @@ def juger(config: dict, racine: Path, sortie: Path, etage: str, but: str = "just
         nommage.update({v: duree * d / sum(durees.values()) for v, d in durees.items()})
         video_s += sum(durees.values())
     factory.ecrire_json(sortie / "predictions.json", predictions)
+    if not predictions:
+        raise Echec("aucune vidéo analysée par le nommage")
+    if (not champ or champ.get("jeu") != jeu["nom"]) and len(predictions) < DEPART_ANALYSEES_MIN * len(jugees):
+        # Tout sera jugé contre cette mesure : un départ à moitié raté ferait retenir n'importe quoi.
+        raise Echec(f"mesure de départ : {len(predictions)}/{len(jugees)} vidéos analysées seulement")
     par_video = {v: figures.compter(jeu["reglage"][v], predictions.get(v, [])) for v in jugees}
     resultat.update(figures.mesurer(par_video))
     resultat.update(videos=len(jugees), analysees=len(predictions), par_video=par_video)
     resultat["ic95"] = figures.reechantillonner(par_video, graine=jeu["nom"])["f1"]
     if video_s:
         resultat["rapport_nommage"] = round(sum(nommage.values()) / video_s, 3)
-    natif = rapports({v: t + nommage.get(v, 0.0) for v, t in temps.items()}, fiches, jugees)
-    if natif:
+    r = [x for t in mesures if (x := rapports(t, nommage, fiches, jugees))]
+    if r and (natif := [x for x in r[0].values() if x is not None]):
         resultat["rapport_temps"] = {"mediane": round(statistics.median(natif), 2), "pire": round(max(natif), 2), "videos": len(natif)}
-    if medianes:
-        resultat["medianes_temps"] = medianes
+        resultat["rapports_temps"] = r
     factory.ecrire_json(sortie / "score.json", resultat)
     (sortie / "score.md").write_text(factory.tableau_figures(resultat) + "\n", encoding="utf-8")
     return resultat
@@ -285,21 +325,35 @@ def juger(config: dict, racine: Path, sortie: Path, etage: str, but: str = "just
 # --- le test scellé -------------------------------------------------------------------------------------------------------
 
 
-def tester(config: dict, racine: Path, scelle: Path, maintenant: datetime | None = None, session=accords.session_relecteur) -> dict:
+def _arbre_au_commit(racine: Path, commit: str, quoi: str) -> Path:
+    racine = Path(racine).resolve()
+    if factory.git("-C", str(racine), "rev-parse", "HEAD").strip() != commit:
+        raise Echec(f"test scellé : l'arbre donné n'est pas au commit {quoi} ({commit[:7]})")
+    if factory.git("-C", str(racine), "status", "--porcelain", "--untracked-files=no").strip():
+        raise Echec("test scellé : l'arbre donné a des fichiers modifiés")
+    return racine
+
+
+def tester(
+    config: dict, racine: Path, scelle: Path, maintenant: datetime | None = None, session=accords.session_relecteur, racine_amont: Path | None = None
+) -> dict:
     """Le dernier retenu, jugé une fois sur le test scellé. Rend des agrégats, comparés à la consultation précédente."""
     session(accords.relecteur(config), quoi="test scellé")
     maintenant = maintenant or datetime.now()
-    scelle, racine = jeux.verifier_scelle(config, scelle), Path(racine).resolve()
+    scelle = jeux.verifier_scelle(config, scelle)
     jeu, raison = jeux.charger(config)
     if jeu is None:
         raise Echec(raison)
     champ = factory.champion_figures(config)
     if not champ or champ.get("jeu") != jeu["nom"]:
         raise Echec("test scellé : pas de dernier retenu sur le jeu actuel")
-    if factory.git("-C", str(racine), "rev-parse", "HEAD").strip() != champ["commit"]:
-        raise Echec(f"test scellé : l'arbre donné n'est pas au commit du dernier retenu ({champ['commit'][:7]})")
-    if factory.git("-C", str(racine), "status", "--porcelain", "--untracked-files=no").strip():
-        raise Echec("test scellé : l'arbre donné a des fichiers modifiés")
+    racine = _arbre_au_commit(racine, champ["commit"], "du dernier retenu")
+    # Un nommage retenu a été jugé sur les poses d'une chaîne amont retenue avant lui, que son commit n'a pas forcément.
+    amont = racine
+    if champ.get("poses") and champ.get("commit_amont") not in (None, champ["commit"]):
+        if not racine_amont:
+            raise Echec(f"test scellé : donner --racine-amont, l'arbre au commit de la chaîne amont ({champ['commit_amont'][:7]})")
+        amont = _arbre_au_commit(racine_amont, champ["commit_amont"], "de la chaîne amont")
     registre = scelle / "consultations.jsonl"
     passees = [json.loads(l) for l in registre.read_text(encoding="utf-8").splitlines() if l.strip()] if registre.exists() else []
     finies = [c for c in passees if c.get("etat") == "finie"]
@@ -322,8 +376,9 @@ def tester(config: dict, racine: Path, scelle: Path, maintenant: datetime | None
     travail = scelle / f"consultation-{maintenant:%Y-%m-%d-%H%M%S}"
     poses, _ = poses_en_cache(config, champ)
     if champ.get("poses"):
-        temps = calculer_poses(config, racine, sources_videos(config, test["videos"]), travail / "poses")
-        poses = {**poses, **{v: {"fichier": str(travail / "poses" / f"{v}.pose.json")} for v in temps}}
+        temps = calculer_poses(config, amont, sources_videos(config, test["videos"]), travail / "poses")
+        poses = {v: p for v, p in poses.items() if v not in temps}
+        poses.update({v: {"fichier": str(travail / "poses" / f"{v}.pose.json")} for v, t in temps.items() if t is not None})
     videos = sorted(test["etiquettes"])
     predictions, _ = nommer(config, racine, travail, videos, {**jeu["entrainement"], **jeu["reglage"]}, poses, "test")
     par_video = {v: figures.compter(test["etiquettes"][v], predictions.get(v, [])) for v in videos}
@@ -347,13 +402,14 @@ def main() -> None:
     p.add_argument("--etage", choices=factory.ETAGES, default="nommage")
     p.add_argument("--but", choices=factory.BUTS, default="justesse")
     p.add_argument("--scelle", type=Path)
+    p.add_argument("--racine-amont", type=Path, help="test : l'arbre au commit de la chaîne amont, si ce n'est pas celui du dernier retenu")
     a = p.parse_args()
     config = factory.lire_config(a.config)
     if a.commande == "test":
         if not a.scelle:
             sys.exit("test : --scelle, le dossier scellé")
         try:
-            print(json.dumps(tester(config, a.racine, a.scelle), ensure_ascii=False, indent=1))
+            print(json.dumps(tester(config, a.racine, a.scelle, racine_amont=a.racine_amont), ensure_ascii=False, indent=1))
         except (Echec, accords.Refus, jeux.Erreur, OSError) as e:
             sys.exit(str(e))
         return

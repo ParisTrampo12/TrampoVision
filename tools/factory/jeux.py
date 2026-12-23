@@ -159,7 +159,7 @@ def decouper(
     groupes: dict[str, str], poids: dict[str, tuple[int, int, int]], avant: dict[str, str] | None = None, inconnues: set[str] | None = None, graine: str = GRAINE
 ) -> dict[str, str]:
     """{videoId: jeu}. Un groupe entier va dans un seul jeu. Déjà fixés : le groupe qui a une vidéo vue à l'entraînement ou au
-    réglage (`avant`) y reste, celui dont les vidéos étaient au test y reste ; un groupe plus gros que la part du réglage, ou de séance
+    réglage (`avant`) y reste (à l'entraînement s'il a des deux : ce qui a été étudié ne juge pas), celui dont les vidéos étaient au test y reste ; un groupe plus gros que la part du réglage, ou de séance
     inconnue, ne sert qu'à entraîner (un jeu jugé sur une seule séance ne dirait rien des autres). Le reste est tiré `ESSAIS` fois
     et la découpe la plus proche des parts visées (figures, saltos, vrilles) est gardée."""
     avant, inconnues = avant or {}, inconnues or set()
@@ -172,7 +172,7 @@ def decouper(
     for g, m in sorted(membres.items()):
         vus = {avant[v] for v in m if v in avant}
         if vus - {"test"}:
-            fixe[g] = "reglage" if "reglage" in vus else "entrainement"
+            fixe[g] = "entrainement" if "entrainement" in vus else "reglage"
         elif vus:
             fixe[g] = "test"
         elif set(m) & inconnues or masse[g][0] > PARTS["reglage"] * totaux[0]:
@@ -262,7 +262,8 @@ def verifier_scelle(config: dict, scelle: Path) -> Path:
         i = i.resolve()
         if scelle == i or i in scelle.parents or scelle in i.parents:
             raise Erreur("dossier scellé : ni dans les données de la factory, sa copie ou le dépôt, ni au-dessus")
-    if str(scelle).lower() in json.dumps(config, default=str, ensure_ascii=False).replace("\\\\", "\\").lower():
+    texte = json.dumps(config, default=str, ensure_ascii=False).replace("\\\\", "/").lower()
+    if scelle.as_posix().lower() in texte:
         raise Erreur("dossier scellé : il est nommé dans la configuration de la factory, l'en retirer")
     return scelle
 
@@ -287,10 +288,11 @@ def importer(
     d = dossier(config)
     avant = {}
     if not nouveau_tirage:
-        for f in (d / "jeu.json", scelle / "test.json"):
+        # Les registres cumulent tous les imports : une vidéo sortie d'un export puis revenue garde son jeu. Celui des jeux visibles
+        # l'emporte : une vidéo déjà vue n'entre pas au test.
+        for f in (scelle / "vues.json", d / "vues.json"):
             if f.exists():
-                ancien = json.loads(f.read_text(encoding="utf-8"))
-                avant.update({v: x["jeu"] for v, x in ancien["videos"].items()})
+                avant.update(json.loads(f.read_text(encoding="utf-8")))
         if (d / "jeu.json").exists() and not (scelle / "test.json").exists():
             raise Erreur("un jeu existe déjà, mais pas son test dans ce dossier scellé : donner le même dossier, ou --nouveau-tirage")
     groupes = grouper(list(videos), seances, athletes)
@@ -321,13 +323,16 @@ def importer(
         "test_empreinte": empreinte(test),
     }
     marque = f"{maintenant:%Y-%m-%d-%H%M%S}"
-    for f in (*(d / f"{n}.json" for n in ("jeu", "entrainement", "reglage")), scelle / "test.json"):
+    for f in (*(d / f"{n}.json" for n in ("jeu", "entrainement", "reglage", "vues")), scelle / "test.json", scelle / "vues.json"):
         if f.exists():
             (f.parent / "OLD").mkdir(exist_ok=True)
             shutil.copy2(f, f.parent / "OLD" / f"{f.stem}-avant-{marque}.json")
     scelle.mkdir(parents=True, exist_ok=True)
     (scelle / f"notes-{marque}.csv").write_text(texte, encoding="utf-8")
     _ecrire(scelle / "test.json", test)
+    tous = {**avant, **choix}
+    _ecrire(scelle / "vues.json", {v: j for v, j in tous.items() if j == "test"})
+    _ecrire(d / "vues.json", {v: j for v, j in tous.items() if j != "test"})
     _ecrire(d / "entrainement.json", par_jeu["entrainement"])
     _ecrire(d / "reglage.json", par_jeu["reglage"])
     _ecrire(d / "jeu.json", jeu)  # en dernier : son empreinte dit que le reste est complet

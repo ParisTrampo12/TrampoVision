@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import random
+import statistics
 from collections import Counter
 
 REGLE = "figures-1"  # à changer dès que le compte change : deux scores de règles différentes ne se comparent pas
@@ -320,12 +321,19 @@ def _accelere(nouveau: dict, contre: dict) -> list[str]:
     """Une expérience de vitesse est mesurée deux fois (le poste varie de 15 %) : chaque mesure doit gagner 20 %. Tant que le
     dernier retenu n'a pas de temps natif (poses venues du navigateur), il n'y a rien à battre : chaque mesure doit alors tenir
     la cible, la durée de la vidéo."""
-    mesures = nouveau.get("medianes_temps") or []
+    mesures = nouveau.get("rapports_temps") or []
     if len(mesures) < 2:
         return ["deux mesures du temps natif demandées"]
-    avant = (contre.get("rapport_temps") or {}).get("mediane")
-    if avant is None:
-        lentes = [m for m in mesures if m > TEMPS_MAX + EPS]
-        return [f"temps médian {max(lentes):g} fois la durée de la vidéo, {TEMPS_MAX:g} au plus (dernier retenu sans temps natif)"] if lentes else []
-    gains = [100 * (1 - m / avant) for m in mesures]
+    reference = next(iter(contre.get("rapports_temps") or []), None)
+    if reference is None:
+        # Une vidéo que la chaîne n'analyse pas ne tient pas le temps.
+        pire = max(statistics.median(math.inf if x is None else x for x in m.values()) for m in mesures)
+        return [f"temps médian {pire:.2f} fois la durée de la vidéo, {TEMPS_MAX:g} au plus (dernier retenu sans temps natif)"] if pire > TEMPS_MAX + EPS else []
+    gains = []
+    for m in mesures:
+        # Les mêmes vidéos des deux côtés : échouer sur les plus lentes n'accélère rien.
+        communes = [v for v, x in m.items() if x is not None and reference.get(v) is not None]
+        if not communes:
+            return ["aucune vidéo chronométrée des deux côtés"]
+        gains.append(100 * (1 - statistics.median(m[v] for v in communes) / statistics.median(reference[v] for v in communes)))
     return [] if min(gains) >= ACCELERE_MIN - EPS else [f"accélère de {min(gains):.0f} % à la moins bonne des deux mesures, {ACCELERE_MIN:g} % demandés"]

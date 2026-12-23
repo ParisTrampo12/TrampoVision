@@ -143,8 +143,8 @@ def mesure(par_video: dict, **plus) -> dict:
     return {"jeu": "j", "regle": figures.REGLE, "etage": "nommage", "videos": len(par_video), "par_video": par_video, **figures.mesurer(par_video), **plus}
 
 
-def temps(x: float) -> dict:
-    return {"rapport_temps": {"mediane": x, "pire": x, "videos": 3}}
+def temps(x: float, n: int = 12) -> dict:
+    return {"rapports_temps": [{f"v{i}": x for i in range(n)}], "rapport_temps": {"mediane": x, "pire": x, "videos": 3}}
 
 
 CLUB = {"suivi": 0.86, "vols": 0.88}
@@ -196,7 +196,7 @@ class Decider(unittest.TestCase):
 
     def test_vitesse(self):
         contre = mesure(videos(12, 500, 1000), **temps(5.0))
-        rapide = lambda justes, *m: mesure(videos(12, justes, 1000), etage="amont", garde_fou=CLUB, garde_fou_reference=CLUB, medianes_temps=list(m))  # noqa: E731
+        rapide = lambda justes, *m: mesure(videos(12, justes, 1000), etage="amont", garde_fou=CLUB, garde_fou_reference=CLUB, rapports_temps=[{f"v{i}": x for i in range(12)} for x in m])  # noqa: E731
         d = lambda n, c=contre, **k: figures.decider(n, c, but="vitesse", **k)["retenue"]  # noqa: E731
         self.assertTrue(d(rapide(495, 4.0, 3.9)))  # 20 % et 0,5 point juste, encore au-dessus de la cible
         self.assertFalse(d(rapide(494, 2.0, 2.0)))
@@ -207,11 +207,18 @@ class Decider(unittest.TestCase):
         self.assertTrue(d(rapide(500, 0.9, 1.0), mesure(videos(12, 500, 1000))))
         self.assertFalse(d(rapide(500, 0.9, 1.1), mesure(videos(12, 500, 1000))))
 
+    def test_echouer_sur_les_videos_lentes_n_accelere_rien(self):
+        avant = {"v0": 1.0, "v1": 1.0, "v2": 2.0, "v3": 3.0, "v4": 3.0}
+        n = {"rapports_temps": [{**avant, "v3": None, "v4": None}] * 2}
+        self.assertIn("accélère de 0 %", figures._accelere(n, {"rapports_temps": [avant]})[0])
+        # Sans référence native non plus : une vidéo manquée ne tient pas la cible.
+        self.assertTrue(figures._accelere({"rapports_temps": [{"v0": 0.5, "v1": None, "v2": None}] * 2}, {}))
+
     def test_vitesse_borne_basse(self):
         # Même F1 en tout, mais une vidéo gagne ce que les autres perdent : rien ne dit que la justesse tient.
         n = videos(6, 4)
         n["v0"].update(justes=10, top3=10)
-        n = mesure(n, etage="amont", garde_fou=CLUB, garde_fou_reference=CLUB, medianes_temps=[0.5, 0.5])
+        n = mesure(n, etage="amont", garde_fou=CLUB, garde_fou_reference=CLUB, rapports_temps=[{f"v{i}": 0.5 for i in range(6)}] * 2)
         self.assertIn("borne basse", figures.decider(n, mesure(videos(6, 5)), but="vitesse")["raison"])
 
     def test_pas_comparable(self):
@@ -326,6 +333,19 @@ class Jeux(Base):
         with self.assertRaises(jeux.Erreur):
             self.importer()
 
+    def test_video_sortie_puis_revenue_garde_son_jeu(self):
+        avant = {v: x["jeu"] for v, x in self.importer()["videos"].items()}
+        v = next(v for v, j in avant.items() if j == "entrainement")
+        self.export.write_text(export([l for l in self.lignes if l["videoId"][:3] != v[:3]]), encoding="utf-8")
+        self.assertNotIn(v, self.importer()["videos"])
+        self.export.write_text(export(self.lignes), encoding="utf-8")
+        self.assertEqual(self.importer()["videos"][v]["jeu"], "entrainement")
+
+    def test_groupe_vu_a_l_entrainement_ne_juge_pas(self):
+        groupes = {"a": "g", "b": "g", "c": "h", "d": "i"}
+        ou = jeux.decouper(groupes, dict.fromkeys(groupes, (1, 0, 0)), {"a": "entrainement", "b": "reglage"})
+        self.assertEqual((ou["a"], ou["b"]), ("entrainement", "entrainement"))
+
     def test_seance_dominante_ne_sert_qu_a_entrainer(self):
         groupes = {f"v{i}": "gros" if i < 6 else f"g{i}" for i in range(12)}
         ou = jeux.decouper(groupes, dict.fromkeys(groupes, (10, 5, 0)))
@@ -358,9 +378,10 @@ class Jeux(Base):
             with self.subTest(mauvais=mauvais.name), self.assertRaises(jeux.Erreur):
                 self.importer()
         self.scelle = self.dossier / "scelle"
-        self.config["scelle"] = str(self.scelle.resolve())
-        with self.assertRaises(jeux.Erreur):
-            self.importer()
+        for ecrit in (str(self.scelle.resolve()), self.scelle.resolve().as_posix()):
+            self.config["scelle"] = ecrit
+            with self.assertRaises(jeux.Erreur):
+                self.importer()
 
     def test_export_illisible_sans_identifiant_dans_le_message(self):
         for texte in ("a,b\n1,2\n", export([]), export([{"videoId": "v-00", "apexS": "x", **BACK}]), export([{"videoId": "v-00", "apexS": 1, **fig(0.3)}])):
@@ -485,7 +506,7 @@ class Juger(Arbre):
         (self.nommage / "amont.py").write_text(AMONT, encoding="utf-8")
         with mock.patch.object(juge, "garde_fou", return_value=CLUB):
             r = self.juger("amont", "vitesse")
-        self.assertEqual((r["score"], r["analysees"], len(r["medianes_temps"])), (0.0, 9, 2))
+        self.assertEqual((r["score"], r["analysees"], len(r["rapports_temps"])), (0.0, 9, 2))
         self.assertEqual(r["rapport_temps"]["videos"], 9)
         self.assertEqual(r["garde_fou"], CLUB)
         temps_ = json.loads((Path(r["poses"]) / "temps.json").read_text(encoding="utf-8"))
@@ -508,7 +529,48 @@ class Juger(Arbre):
         film.write_text("")
         with mock.patch("builtins.print"):
             t = juge.calculer_poses(self.config, self.racine, {"v-manquee": film, "v-ok": film}, self.dossier / "p")
-        self.assertEqual(list(t), ["v-ok"])
+        self.assertEqual((t["v-manquee"], t["v-ok"] is None), (None, False))
+
+    def test_poses_natives_manquees_pas_remplacees_par_le_navigateur(self):
+        d = self.dossier / "natives"
+        d.mkdir()
+        v = sorted(self.jeu["videos"])
+        self.poses(d, v[0], "x")
+        factory.ecrire_json(d / "temps.json", {v[0]: 1.0, v[1]: None})
+        index, _ = juge.poses_en_cache(self.config, {"poses": str(d)})
+        self.assertIn("natives", index[v[0]]["fichier"])
+        self.assertNotIn(v[1], index)
+        self.assertIn(v[2], index)  # jamais tentée : les poses du navigateur restent
+
+    def test_analyse_sans_identifiant_refusee(self):
+        (self.nommage / "amont.py").write_text(AMONT.replace('"videoId": a.id, ', ""), encoding="utf-8")
+        with self.assertRaises(juge.Echec) as e:
+            self.juger("amont")
+        self.assertIn("source.videoId", str(e.exception))
+
+    def test_base_inaccessible_tient_au_poste(self):
+        (self.dossier / "base" / "base" / "manifeste.csv").unlink()
+        with self.assertRaises(juge.Echec) as e:
+            juge.sources_videos(self.config, self.jeu["videos"])
+        self.assertTrue(e.exception.poste)
+
+    def test_video_d_entrainement_sans_source_ecartee(self):
+        fiches = {"a": {"jeu": "entrainement", "id": None}, "b": {"jeu": "reglage", "id": "m00"}}
+        self.assertEqual(list(juge.sources_videos(self.config, fiches)), ["b"])
+        with self.assertRaises(juge.Echec):
+            juge.sources_videos(self.config, {"a": {"jeu": "reglage", "id": None}})
+
+    def test_depart_rate_refuse(self):
+        vides = "import sys; open(sys.argv[4], 'w').write('{\"videos\": {}}')"
+        (self.nommage / "nommer.py").write_text(vides, encoding="utf-8")
+        with self.assertRaises(juge.Echec):
+            self.juger()
+        (self.nommage / "nommer.py").write_text(NOMMEUR, encoding="utf-8")
+        for v in [v for v, x in self.jeu["videos"].items() if x["jeu"] == "reglage"][:3]:
+            (self.dossier / "poses" / f"m{v[2:]}.pose.json").unlink()
+        with self.assertRaises(juge.Echec) as e:
+            self.juger()
+        self.assertIn("mesure de départ : 6/9", str(e.exception))
 
 
 class Scelle(Arbre):
@@ -542,6 +604,25 @@ class Scelle(Arbre):
         self.assertNotIn("75", journal)
         for f in self.config["donnees"].rglob("*"):
             self.assertNotIn("predictions-test", f.name)
+
+    def test_chaine_amont_d_un_autre_commit(self):
+        f = self.config["donnees"] / "champion-figures.json"
+        champ = {**json.loads(f.read_text(encoding="utf-8")), "poses": str(self.dossier / "poses"), "commit_amont": "a" * 40}
+        factory.ecrire_json(f, champ)
+        with self.assertRaises(juge.Echec) as e:
+            self.consulter()
+        self.assertIn("--racine-amont", str(e.exception))
+        self.assertFalse((self.scelle / "consultations.jsonl").exists())
+        autre = self.dossier / "chaine"
+        subprocess.run(["git", "clone", "--quiet", str(self.racine), str(autre)], check=True, capture_output=True)
+        (autre / "tools" / "nommage" / "amont.py").write_text(AMONT, encoding="utf-8")
+        g = ["git", "-C", str(autre), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "add", "-A"], check=True, capture_output=True)
+        subprocess.run([*g, "commit", "--quiet", "-m", "y"], check=True, capture_output=True)
+        commit = subprocess.run([*g, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        factory.ecrire_json(f, {**champ, "commit_amont": commit})
+        r = juge.tester(self.config, self.racine, self.scelle, self.le, lambda nom, quoi: 1, autre)
+        self.assertEqual(r["score"], 0.0)  # les poses vides de cette chaîne, pas celles du cache
 
     def test_un_essai_rate_est_journalise_sans_couter_la_semaine(self):
         with mock.patch.object(juge, "nommer", side_effect=juge.Echec("x")), self.assertRaises(juge.Echec):

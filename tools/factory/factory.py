@@ -158,6 +158,15 @@ def ligne_temps(s: dict, contre: dict | None) -> str:
     return f"Temps de calcul natif non mesuré (poses en cache, calculées dans le navigateur){seul}."
 
 
+def ligne_ancienne(resultat: dict) -> str:
+    """Un résultat de l'ancien banc (avant #53) resté à rapporter."""
+    d = resultat["decision"]
+    return (
+        f"**Factory, créneau du {resultat['nuit']}** : ancien banc, score {resultat['score']['score']}/100 sur le commit `{resultat['commit'][:7]}` : "
+        f"{'**retenue**' if d['retenue'] else 'non retenue'} ({d['raison']}). La factory juge maintenant les figures nommées (#53)."
+    )
+
+
 def ligne_score(resultat: dict) -> str:
     """Le commentaire du matin dans l'issue : F1, écart, composantes, verdict. Rien que des agrégats : ni id de vidéo, ni
     chemin, ni nom (le fork est public)."""
@@ -327,7 +336,9 @@ def refus_relecture(config: dict, issue: dict, commit: str | None, lus: list[dic
     return f"à relire par {accords.relecteur(config)} (factory.py accorder, commit {court})"
 
 
-def cmd_file(config: dict) -> None:
+def cmd_file(config: dict, trop_longs: tuple[str, ...] = ()) -> None:
+    """La prochaine expérience à juger. `trop_longs` : les étages qui ne tiennent plus avant la fin du créneau ; une expérience plus
+    courte passe devant."""
     jeu, absent = jeux.charger(config)
     champ = champion_figures(config)
     if jeu and champ and champ.get("jeu") == jeu["nom"] and not Path(champ["score_json"]).exists():
@@ -346,7 +357,7 @@ def cmd_file(config: dict) -> None:
         print(json.dumps({"attente": attente, "bloque": absent}, ensure_ascii=False))
         return
     par_numero = {i["number"]: i for i in sortie}
-    lus = accords.lire(config)
+    lus, reportee = accords.lire(config), False
     for exp in pretes:
         commit = branche_existe(config["depot"], exp["branche"])
         refus = (
@@ -359,9 +370,13 @@ def cmd_file(config: dict) -> None:
             continue
         if deja_jugee(config, exp["issue"], commit, jeu["nom"]):
             continue
+        if exp["etage"] in trop_longs:
+            attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": f"étage {exp['etage']} : ne tient plus avant la fin du créneau"})
+            reportee = True
+            continue
         print(json.dumps({**exp, "commit": commit, "attente": attente}, ensure_ascii=False))
         return
-    print(json.dumps({"attente": attente}, ensure_ascii=False))
+    print(json.dumps({"attente": attente, "trop_long": reportee}, ensure_ascii=False))
 
 
 def cmd_accorder(config: dict, issue: int, commit: str, session=accords.session_relecteur, passe_en_cours=None) -> dict:
@@ -439,19 +454,24 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     # Un dernier retenu sur un autre jeu ne juge rien : la file n'a laissé passer que la mesure de départ (attend_le_depart).
     depart = score is not None and (champ is None or champ.get("jeu") != score["jeu"])
     contre = None if champ is None or depart else lire_json(Path(champ["score_json"]), None)
+    if contre and not contre.get("garde_fou"):
+        # Un nommage est jugé sans garde-fou : la référence reste celle de la chaîne amont en place.
+        contre["garde_fou"] = champ.get("garde_fou")
+    # Sans score, le jeu est celui du poste : essais et échec valent pour lui.
+    nom_jeu = score["jeu"] if score else (jeux.charger(config)[0] or {}).get("nom")
+    cle = cle_fait(a.issue, a.commit, nom_jeu)
     hors = a.hors_experience
     if depart and not hors and (refus := attend_le_depart(champ, score["jeu"], {"branche": a.branche}, a.commit)):
         hors = refus
     elif champ and not depart and contre is None and not hors:
         # Sans le dernier retenu, la mesure serait retenue d'office (« première mesure ») : jamais.
         hors = f"dernier retenu illisible ({Path(champ['score_json']).name})"
-    elif getattr(a, "poste", False) and hors and compter_poste(donnees, f"{a.issue}@{a.commit}") <= POSTE_MAX:
+    elif getattr(a, "poste", False) and hors and compter_poste(donnees, cle) <= POSTE_MAX:
         pass  # le poste, pas l'expérience : ni essai compté, ni verdict (POSTE_MAX nuits au plus, puis le cas ordinaire)
     elif score is None:
         # Un banc sans score peut venir du poste (base absente, port pris, créneau dépassé) autant que du code : la première
         # fois, l'expérience repasse au passage suivant ; la deuxième sur le même commit, c'est un échec rapporté.
         essais = lire_json(donnees / "essais.json", {})
-        cle = f"{a.issue}@{a.commit}"
         essais[cle] = essais.get(cle, 0) + 1
         ecrire_json(donnees / "essais.json", essais)
         if essais[cle] < 2:
@@ -499,20 +519,30 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
                     "issue": a.issue,
                     "jeu": score["jeu"],
                     "meilleur": max(score["f1"], (champ.get("meilleur") or contre["f1"]) if contre else 0),
+                    # La chaîne amont en place, gardée d'un nommage retenu à l'autre.
                     "poses": score.get("poses") or (champ or {}).get("poses"),
+                    "commit_amont": a.commit if score.get("poses") else (champ or {}).get("commit_amont"),
+                    "garde_fou": score.get("garde_fou") or (champ or {}).get("garde_fou"),
                 },
             )
     ecrire_json(a.sortie / "resultat.json", resultat)
     noter_journal(donnees, suivi.journal_banc(resultat, a.titre or f"#{a.issue}", resume(resultat), maintenant))
-    # Sans score, le jeu est celui du poste : l'échec vaut pour lui.
-    nom_jeu = score["jeu"] if score else (jeux.charger(config)[0] or {}).get("nom")
     faits = lire_json(donnees / "faits-figures.json", {})
-    faits[cle_fait(a.issue, a.commit, nom_jeu)] = str(a.sortie)
+    faits[cle] = str(a.sortie)
     ecrire_json(donnees / "faits-figures.json", faits)
     a_rapporter = lire_json(donnees / "a-rapporter.json", [])
     a_rapporter.append(str(a.sortie / "resultat.json"))
     ecrire_json(donnees / "a-rapporter.json", a_rapporter)
     print(json.dumps({**{k: resultat.get(k) for k in ("issue", "decision", "echec")}, "resume": resume(resultat)}, ensure_ascii=False))
+
+
+def corps_rapport(resultat: dict) -> str:
+    if resultat.get("echec"):
+        return (
+            f"**Factory, créneau du {resultat['nuit']}** : échec sur le commit `{resultat['commit'][:7]}` : {resultat['echec']}. "
+            "Elle ne sera pas relancée sur ce commit."
+        )
+    return ligne_score(resultat) if resultat.get("etage") else ligne_ancienne(resultat)
 
 
 def cmd_rapport(config: dict) -> None:
@@ -521,16 +551,16 @@ def cmd_rapport(config: dict) -> None:
     donnees = config["donnees"]
     restants = []
     for chemin in lire_json(donnees / "a-rapporter.json", []):
-        resultat = lire_json(Path(chemin), None)
-        if resultat is None:
+        try:
+            resultat = lire_json(Path(chemin), None)
+            corps = corps_rapport(resultat) if resultat else None
+        except (KeyError, TypeError, ValueError) as e:
+            # Une entrée illisible n'arrête pas les suivantes ; elle reste en attente.
+            print(f"[factory] {Path(chemin).parent.name} : résultat illisible ({type(e).__name__})", flush=True)
+            restants.append(chemin)
             continue
-        if resultat.get("echec"):
-            corps = (
-                f"**Factory, créneau du {resultat['nuit']}** : échec sur le commit `{resultat['commit'][:7]}` : {resultat['echec']}. "
-                "Elle ne sera pas relancée sur ce commit."
-            )
-        else:
-            corps = ligne_score(resultat)
+        if corps is None:
+            continue
         try:
             # Le commentaire n'est écrit qu'une fois : si seul le label échoue, le passage suivant ne refait que le label.
             if not resultat.get("commente"):
@@ -812,6 +842,7 @@ def main() -> None:
     p.add_argument(
         "--poste", action="store_true", help="fin : la cause hors expérience tient au poste (mémoire, charge) ; pas comptée comme essai"
     )
+    p.add_argument("--trop-long", action="append", default=[], choices=ETAGES, help="file : un étage qui ne tient plus avant la fin du créneau")
     p.add_argument("--nuit", help="fin : la date de la nuit (AAAA-MM-JJ), aujourd'hui sinon")
     p.add_argument("--titre", help="fin : le titre de l'issue (nom de l'expérience dans le suivi)")
     p.add_argument("--nuit-debut", help="publier : début de la nuit (ISO 8601), pour l'entrée de nuit du journal")
@@ -821,7 +852,7 @@ def main() -> None:
     a = p.parse_args()
     config = lire_config(a.config)
     if a.commande == "file":
-        cmd_file(config)
+        cmd_file(config, tuple(a.trop_long))
     elif a.commande == "debut":
         cmd_debut(config, a.issue)
     elif a.commande == "fin":

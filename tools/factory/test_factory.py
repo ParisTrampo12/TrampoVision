@@ -101,14 +101,14 @@ class CmdFile(unittest.TestCase):
         self.issues = [issue(60, BLOC, "factory", "claude:ok"), issue(61, depart, "factory", "claude:ok")]
         self.jeu = ({"nom": JEU_F}, None)
 
-    def file(self) -> dict:
+    def file(self, *trop_longs: str) -> dict:
         with (
             mock.patch.object(factory, "gh", return_value=json.dumps(self.issues)),
             mock.patch.object(factory, "branche_existe", side_effect=lambda d, b: "c-" + b),
             mock.patch.object(jeux, "charger", side_effect=lambda c: self.jeu),
             mock.patch("builtins.print") as sortie,
         ):
-            factory.cmd_file(self.config)
+            factory.cmd_file(self.config, trop_longs)
         return json.loads(sortie.call_args[0][0])
 
     def retenir(self, jeu: str = JEU_F, commit: str = "c-main") -> None:
@@ -137,6 +137,17 @@ class CmdFile(unittest.TestCase):
         # Le dernier retenu d'avant, pas encore fusionné, peut servir de départ.
         self.retenir(jeu="figures-ancien", commit="c-factory/classifieur-facteurs")
         self.assertEqual(self.file()["issue"], 60)
+
+    def test_une_courte_passe_devant_une_trop_longue(self):
+        self.retenir()
+        self.issues[0]["body"] = BLOC.replace("etage: nommage", "etage: amont")
+        self.assertEqual(self.file()["issue"], 60)
+        r = self.file("amont")
+        self.assertEqual(r["issue"], 61)
+        self.assertIn("ne tient plus", r["attente"][0]["raison"])
+        r = self.file("amont", "nommage")
+        self.assertTrue(r["trop_long"])
+        self.assertNotIn("issue", r)
 
     def test_deja_jugee_sur_ce_jeu(self):
         self.retenir()
@@ -317,7 +328,31 @@ class Etat(unittest.TestCase):
         self.fin(58, 14, "aaa", jeu={"etage": "amont", "poses": "P", "garde_fou": club, "garde_fou_reference": club, "rapport_temps": temps})
         self.assertEqual(factory.champion_figures(self.config)["poses"], "P")
         self.fin(62, 15, "bbb", jeu={"rapport_temps": temps})
-        self.assertEqual((factory.champion_figures(self.config)["issue"], factory.champion_figures(self.config)["poses"]), (15, "P"))
+        champ = factory.champion_figures(self.config)
+        self.assertEqual((champ["issue"], champ["poses"], champ["commit_amont"]), (15, "P", "aaa"))
+        # Le garde-fou de cette chaîne reste la référence, pas celui, plus bas, de l'ancien banc.
+        recul = {"garde_fou": {"suivi": 0.68, "vols": 0.9}, "garde_fou_reference": {"suivi": 0.7, "vols": 0.9}}
+        r = self.lire(self.fin(70, 16, "ccc", jeu={"etage": "amont", "poses": "Q", "rapport_temps": temps, **recul}))
+        self.assertIn("recul de suivi", r["decision"]["raison"])
+
+    def test_essais_comptes_par_jeu(self):
+        self.fin(0, 14, "aaa", ecrire=False)
+        (self.dossier / "banc-14-aaa").rename(self.dossier / "banc-1")
+        with mock.patch.object(jeux, "charger", return_value=({"nom": "figures-nouveau"}, None)):
+            self.assertIn("hors_experience", self.lire(self.fin(0, 14, "aaa", ecrire=False)))
+
+    def test_rapport_de_l_ancien_banc_et_entree_illisible(self):
+        d, chemins = self.dossier, []
+        ancien = {"issue": 9, "commit": "f" * 40, "nuit": "2026-12-22", "score": {"score": 61.0}, "decision": {"retenue": False, "raison": "x"}}
+        for n, r in enumerate(({"issue": 8, "commit": "e"}, ancien)):
+            f = d / f"r{n}.json"
+            factory.ecrire_json(f, r)
+            chemins.append(str(f))
+        factory.ecrire_json(self.config["donnees"] / "a-rapporter.json", chemins)
+        with mock.patch.object(factory, "gh") as gh, mock.patch("builtins.print"):
+            factory.cmd_rapport(self.config)
+        self.assertIn("ancien banc, score 61.0/100", gh.call_args_list[0].kwargs["entree"])
+        self.assertEqual(json.loads((self.config["donnees"] / "a-rapporter.json").read_text(encoding="utf-8")), chemins[:1])
 
     def test_autre_jeu_seul_le_depart_est_retenu(self):
         r = self.lire(self.fin(90, 14, "aaa", jeu={"jeu": "figures-nouveau"}))

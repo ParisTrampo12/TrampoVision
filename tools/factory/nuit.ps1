@@ -451,13 +451,15 @@ while ($true) {
   if (Test-Path (Join-Path $Donnees 'arret')) { Note 'factory suspendue en cours de créneau (fichier arret)'; break }
   if ((Get-Date) -ge $Fin) { break }
   git -C $Clone pull --quiet --ff-only *>> $Journal  # factory.py et juge.py à jour, même au milieu d'un long week-end
-  try { $suivante = (Factory file) | ConvertFrom-Json } catch { if (Patienter "file illisible : $_") { continue } else { break } }
+  # Ce qui ne tient plus avant la fin laisse passer une expérience plus courte.
+  $file = @('file') + @('nommage', 'amont' | Where-Object { (Get-Date).AddMinutes((Duree $_)) -gt $Fin } | ForEach-Object { '--trop-long'; $_ })
+  try { $suivante = (Factory @file) | ConvertFrom-Json } catch { if (Patienter "file illisible : $_") { continue } else { break } }
   $attente = @($suivante.attente)
+  if (-not $suivante.issue -and $suivante.trop_long) { Note "plus rien ne tient avant $(Jour $Fin)"; break }
   if (-not $suivante.issue) { if (Patienter ($suivante.bloque ?? 'plus d''expérience prête')) { continue } else { break } }
   $DernierePause = $null
   $duree = Duree $suivante.etage
-  if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $(Jour $Fin)"; break }
-  if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; break }
+  if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; Start-Sleep 1; continue }
   $autres = Calculs $Motif
   if ($autres) { Note "#$($suivante.issue) démarre en parallèle de : $(Noms $autres) (priorité $Priorite)" }
   $charge = Charge

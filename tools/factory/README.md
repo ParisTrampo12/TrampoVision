@@ -84,7 +84,9 @@ python <clone>/tools/factory/juge.py test --config <config.json> --racine <arbre
 ```
 
 Chaque ouverture est inscrite avant toute lecture dans `consultations.jsonl` du dossier scellé. Le journal de la factory dit qu'il
-y a eu consultation, jamais le résultat (le researcher le lit). `recul: true` contre la consultation précédente : ne pas fusionner.
+y a eu consultation, jamais le résultat (le researcher le lit). Quand le dernier retenu
+nomme sur les poses d'une chaîne amont retenue avant lui, la commande demande aussi `--racine-amont`, l'arbre au commit de cette
+chaîne. `recul: true` contre la consultation précédente : ne pas fusionner.
 
 **Ce que ces gardes ne font pas** : tout tourne sous le même compte Windows. Le scellé tient parce que son chemin n'est écrit
 nulle part, que la commande est réservée à la session du pilote et que le pilote relit chaque branche ; ce n'est pas une barrière
@@ -96,7 +98,7 @@ compte rendu et dans `jeux.py etat`.
 ## La mesure de départ (E0)
 
 Sur un jeu neuf, seule passe d'abord une issue `factory` avec `branche: main` et `etage: nommage` : les règles actuelles de l'appli
-(`tools/nommage/nommer.py`), jugées par la nouvelle mesure. Elle devient le dernier retenu, contre lequel tout le reste est jugé.
+(`tools/nommage/nommer.py`), jugées par la nouvelle mesure. Elle devient le dernier retenu, contre lequel tout le reste est jugé ; elle est refusée si moins de 80 % des vidéos ont été analysées.
 Les autres expériences attendent. Le dernier retenu d'un jeu précédent, s'il n'est pas fusionné, peut aussi servir de départ.
 
 ## La règle de retenue (`figures.decider`)
@@ -117,6 +119,8 @@ coup, sauf quand le dernier retenu n'a pas de temps natif (poses venues du navig
 **Étage amont** : en plus, le **garde-fou du club**. La partie club de l'ancien banc (`tools/reference/banc.py --parties club`) est
 rejugée ; ni « suivi » ni « vols » ne reculent de plus de 0,05. Ils n'ont aucun poids dans le score. La référence est le garde-fou du
 dernier retenu, sinon la partie club du dernier retenu de l'ancien banc (`champion.json`). La partie télévision n'est plus un objectif.
+
+Les deux mesures se comparent sur les vidéos chronométrées des deux côtés : échouer sur les plus lentes n'accélère rien.
 
 **Le temps** est chronométré par le juge, vidéo par vidéo, chargement des modèles et décodage compris, plus la part du nommage
 (apprentissage compris). Les poses en cache du départ viennent du navigateur : leur temps natif est inconnu, le compte rendu le dit,
