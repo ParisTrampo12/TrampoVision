@@ -7,8 +7,8 @@
 # continu. Hors créneau, le script ne fait rien ; dans un créneau déjà fini, rien non plus ; dans un créneau en cours qu'aucune
 # passe n'a fini (redémarrage du poste), il le reprend là où il en était (creneau.json, dans les données).
 # Une expérience à la fois, tant qu'elle peut finir avant la fin du créneau : attendre qu'aucun calcul lourd de
-# TrampoVision ne tourne et qu'il reste assez de mémoire, mettre le commit de l'expérience dans l'arbre de travail de la factory, lancer tools/reference/banc.py contre le dernier
-# retenu en mesurant la mémoire, puis factory.py décide et écrit la ligne de score dans l'issue. File vide ou banc sans score :
+# TrampoVision ne tourne et qu'il reste assez de mémoire, mettre le commit de l'expérience dans l'arbre de travail de la factory,
+# la faire juger par tools/factory/juge.py (F1 des figures nommées, #53) en mesurant la mémoire, puis factory.py décide et écrit la ligne de score dans l'issue. File vide ou banc sans score :
 # nouvel essai après une pause (« pause_min »), tant que le créneau le permet. Un compte rendu à la fin du créneau, et un bilan
 # chaque matin du week-end. -Essai montre le créneau, la file et l'état du poste sans rien lancer ni écrire sur GitHub. Créer le
 # fichier « arret » dans le dossier des données suspend la factory, y compris en cours de créneau (entre deux bancs).
@@ -28,6 +28,8 @@ New-Item -ItemType Directory -Force $Donnees | Out-Null
 $Journal = Join-Path $Donnees 'nuit.log'
 $Py = $C.python
 $Factory = Join-Path $PSScriptRoot 'factory.py'
+# Le juge des figures nommées (#53), toujours celui de main.
+$Juge = Join-Path $PSScriptRoot 'juge.py'
 $Clone = Split-Path (Split-Path $PSScriptRoot)
 $Arbre = $C.arbre ?? (Join-Path $Clone '.claude\worktrees\experience')
 # Sans expérience prête, ou après un banc sans score, la factory réessaie au bout de cette pause, tant que le créneau le permet.
@@ -46,11 +48,11 @@ if ($Priorite -notin 'BelowNormal', 'Idle') { throw "priorite : BelowNormal ou I
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = $Priorite
 # Les calculs lourds connus de TrampoVision et du poste : ils n'empêchent plus de démarrer, le banc tourne à côté d'eux en
 # priorité basse (#22) ; ils sont notés au démarrage, et AnalyseCoupee ne juge pas un banc qu'ils ont gêné.
-$Motif = $C.motif_occupe ?? 'reference\.py|base-eval|banc\.py|pose-eval|precompute-samples|sports2d|photocull\.v2|-Mode entrainement'
-# Seul un autre banc empêche de démarrer (deux bancs fausseraient les temps des deux) : un python qui exécute banc.py ou
+$Motif = $C.motif_occupe ?? 'reference\.py|base-eval|banc\.py|juge\.py|pose-eval|precompute-samples|sports2d|photocull\.v2|-Mode entrainement'
+# Seul un autre banc empêche de démarrer (deux bancs fausseraient les temps des deux) : un python qui exécute juge.py, banc.py ou
 # reference.py, reconnu à son exécutable et à son script, pas à un mot de sa ligne de commande (un node dont un argument
 # contenait « base-eval » a bloqué la factory 17 h, le 12/12). Même lui, au-delà de attente_max_min, n'empêche plus de démarrer.
-$MotifExclusif = $C.motif_exclusif ?? '[\\/ "](banc|reference)\.py("|\s|$)'
+$MotifExclusif = $C.motif_exclusif ?? '[\\/ "](banc|juge|reference)\.py("|\s|$)'
 $AttenteMax = [math]::Max(1, [int]($C.attente_max_min ?? 120))
 
 function Note($m) {
@@ -175,16 +177,19 @@ function MemoireUtiliseeGo {
   $os = Get-CimInstance Win32_OperatingSystem
   ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB
 }
-function Durees {
-  $f = Join-Path $Donnees 'durees.json'
+function FichierDurees([string]$Etage) { Join-Path $Donnees "durees-$Etage.json" }
+function Durees([string]$Etage) {
+  $f = FichierDurees $Etage
   if (Test-Path $f) { @((Get-Content $f -Raw | ConvertFrom-Json)) } else { @() }
 }
-function Duree {
-  # La durée prévue d'une expérience : la médiane des cinq derniers bancs réussis, au moins celle de la configuration.
-  # Un banc coupé n'y entre pas : il ne doit pas fermer la porte aux nuits suivantes.
-  $d = @(Durees | Select-Object -Last 5 | Sort-Object)
+function Duree([string]$Etage = 'nommage') {
+  # La durée prévue d'une expérience, par étage (#53) : la médiane des cinq derniers passages réussis, au moins celle de la
+  # configuration (« nommage » relit des poses en cache : quelques minutes ; « amont » recalcule tout). Un passage coupé n'y
+  # entre pas : il ne doit pas fermer la porte aux nuits suivantes.
+  $d = @(Durees $Etage | Select-Object -Last 5 | Sort-Object)
   $mediane = if ($d.Count) { [int]$d[[int][math]::Floor(($d.Count - 1) / 2)] } else { 0 }
-  [math]::Max([int]($C.duree_min ?? 150), $mediane)
+  $min = if ($Etage -eq 'amont') { [int]($C.duree_min ?? 150) } else { [int]($C.duree_min_nommage ?? 20) }
+  [math]::Max($min, $mediane)
 }
 function PreparerArbre([string]$Commit) {
   $arbre = $Arbre
@@ -238,16 +243,11 @@ function ChargeAutre($Avant, $Apres) {
   [int][math]::Max(0, [math]::Min(100, 100 * $autre / $total))
 }
 function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
-  # Le banc contre le dernier retenu. Renvoie la mémoire prise par le banc au plus (Go, somme de son arbre de processus, relevée
+  # L'expérience jugée sur les figures nommées. Renvoie la mémoire prise par le banc au plus (Go, somme de son arbre de processus, relevée
   # chaque minute), la plus haute part du processeur prise par le reste du poste pendant le banc et, si le banc a été arrêté, la cause : elle
   # tient au créneau ou au poste, pas au code de l'expérience (« poste » : elle ne compte pas comme essai).
-  $champ = Join-Path $Donnees 'champion.json'
-  $contre = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json } else { $C.champion_initial }
-  # Le juge est celui de ce dépôt (main, à jour) ; seule l'appli analysée vient de l'expérience (--racine).
-  $argsBanc = @('-X', 'utf8', (Join-Path $PSScriptRoot '..\reference\banc.py'), '--jeu', $C.jeu, '--sortie', $Sortie, '--moteur', $Exp.moteur, '--racine', $Arbre)
-  $argsBanc += @('--relecture', $(if ($Exp.relecture) { 'on' } else { 'off' }))  # explicite : le défaut de l'appli peut changer
-  if ($Exp.mode) { $argsBanc += @('--mode', $Exp.mode) }  # #25 : où tourne le calcul de l'expérience (tel par défaut)
-  if ($contre) { $argsBanc += @('--contre', $contre) }
+  # Le juge est celui de ce dépôt (main, à jour) ; seul le code qui nomme et calcule les poses vient de l'expérience (--racine).
+  $argsBanc = @('-X', 'utf8', $Juge, 'juger', '--config', $Config, '--racine', $Arbre, '--sortie', $Sortie, '--etage', $Exp.etage, '--but', $Exp.but)
   New-Item -ItemType Directory -Force $Sortie | Out-Null
   $max = 0.0  # un double : [math]::Max(0, x) prendrait la version entière et tronquerait les Go
   $chargeHaute = 0
@@ -304,13 +304,13 @@ function Banc($Exp, [string]$Sortie, [datetime]$Limite) {
   @{ memoire = [math]::Round($max, 1); charge = $chargeHaute; coupe = $coupe; poste = $poste }
 }
 function AnalyseCoupee([string]$Sortie, [int]$Charge) {
-  # Plus de vidéos non analysées que le dernier retenu, quand le reste du poste chargeait le processeur : les délais de l'appli (30 min par vidéo) ont pu
+  # Plus de vidéos non analysées que le dernier retenu, quand le reste du poste chargeait le processeur : les délais du juge (30 min par vidéo) ont pu
   # tomber à cause de la factory photo. Pas de verdict sur cette mesure, elle repasse (#22). Sans charge haute, c'est l'expérience.
   if ($Charge -le $ChargeMax) { return $null }
   $f = Join-Path $Sortie 'score.json'
   if (-not (Test-Path $f)) { return $null }
-  $champ = Join-Path $Donnees 'champion.json'
-  $ref = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json } else { $C.champion_initial }
+  $champ = Join-Path $Donnees 'champion-figures.json'
+  $ref = if (Test-Path $champ) { (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).score_json }
   if (-not $ref -or -not (Test-Path $ref)) { return $null }
   $exp = Get-Content $f -Raw -Encoding utf8 | ConvertFrom-Json
   $avant = Get-Content $ref -Raw -Encoding utf8 | ConvertFrom-Json
@@ -383,7 +383,7 @@ function Patienter([string]$Raison) {
   $true
 }
 
-# Les outils de la factory suivent main : nuit.ps1 changé sert la passe suivante, factory.py et banc.py tout de suite.
+# Les outils de la factory suivent main : nuit.ps1 changé sert la passe suivante, factory.py et juge.py tout de suite.
 if (-not $Essai) { git -C $Clone pull --quiet --ff-only *>> $Journal }
 $sortieCr = @(Factory creneau)
 $sortieCr | Select-Object -SkipLast 1 | ForEach-Object { Note "$_" }  # un avertissement sur la config
@@ -450,14 +450,16 @@ while ($true) {
   BilanMatin
   if (Test-Path (Join-Path $Donnees 'arret')) { Note 'factory suspendue en cours de créneau (fichier arret)'; break }
   if ((Get-Date) -ge $Fin) { break }
-  git -C $Clone pull --quiet --ff-only *>> $Journal  # factory.py et banc.py à jour, même au milieu d'un long week-end
-  try { $suivante = (Factory file) | ConvertFrom-Json } catch { if (Patienter "file illisible : $_") { continue } else { break } }
+  git -C $Clone pull --quiet --ff-only *>> $Journal  # factory.py et juge.py à jour, même au milieu d'un long week-end
+  # Ce qui ne tient plus avant la fin laisse passer une expérience plus courte.
+  $file = @('file') + @('nommage', 'amont' | Where-Object { (Get-Date).AddMinutes((Duree $_)) -gt $Fin } | ForEach-Object { '--trop-long'; $_ })
+  try { $suivante = (Factory @file) | ConvertFrom-Json } catch { if (Patienter "file illisible : $_") { continue } else { break } }
   $attente = @($suivante.attente)
-  if (-not $suivante.issue) { if (Patienter 'plus d''expérience prête') { continue } else { break } }
+  if (-not $suivante.issue -and $suivante.trop_long) { Note "plus rien ne tient avant $(Jour $Fin)"; break }
+  if (-not $suivante.issue) { if (Patienter ($suivante.bloque ?? 'plus d''expérience prête')) { continue } else { break } }
   $DernierePause = $null
-  $duree = Duree
-  if ((Get-Date).AddMinutes($duree) -gt $Fin) { Note "#$($suivante.issue) attendra : $duree min ne tiennent plus avant $(Jour $Fin)"; break }
-  if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; break }
+  $duree = Duree $suivante.etage
+  if (-not (Attendre $Fin.AddMinutes(-$duree))) { Note "#$($suivante.issue) attendra : le poste n'a pas été libre à temps"; Start-Sleep 1; continue }
   $autres = Calculs $Motif
   if ($autres) { Note "#$($suivante.issue) démarre en parallèle de : $(Noms $autres) (priorité $Priorite)" }
   $charge = Charge
@@ -468,7 +470,7 @@ while ($true) {
   # L'heure dans le nom : une expérience peut repasser dans le même créneau (week-end), chaque banc a son dossier.
   $nom = "$(Get-Date -Format 'yyyy-MM-dd_HHmm')`_$($suivante.issue)-$($suivante.commit.Substring(0, 7))"
   $sortie = Join-Path $Donnees $nom
-  Note "#$($suivante.issue) ($($suivante.titre)) : commit $($suivante.commit.Substring(0, 7)), moteur $($suivante.moteur), relecture $($suivante.relecture)"
+  Note "#$($suivante.issue) ($($suivante.titre)) : commit $($suivante.commit.Substring(0, 7)), étage $($suivante.etage), but $($suivante.but)"
   $debut = Get-Date
   $memoire = $null
   $horsExp = $null
@@ -480,7 +482,7 @@ while ($true) {
     # Réseau, npm : rien n'est jugé, l'expérience repasse après la pause.
     if (Patienter "#$($suivante.issue) : arbre non préparé ($_)") { continue } else { break }
   }
-  $champ = Join-Path $Donnees 'champion.json'
+  $champ = Join-Path $Donnees 'champion-figures.json'
   if (Test-Path $champ) {
     $commitChamp = (Get-Content $champ -Raw -Encoding utf8 | ConvertFrom-Json).commit
     if ($commitChamp) { git -C $arbre merge-base --is-ancestor $commitChamp $suivante.commit; $contient = -not $LASTEXITCODE }
@@ -500,8 +502,7 @@ while ($true) {
     $horsExp = "banc non lancé : $_"
   }
   $minutes = [int]((Get-Date) - $debut).TotalMinutes
-  $finArgs = @('--issue', $suivante.issue, "--titre=$($suivante.titre)", '--sortie', $sortie, '--commit', $suivante.commit, '--moteur', $suivante.moteur, '--duree-min', $minutes, '--nuit', $Nuit)
-  if ($suivante.relecture) { $finArgs += '--relecture' }
+  $finArgs = @('--issue', $suivante.issue, "--titre=$($suivante.titre)", '--sortie', $sortie, '--commit', $suivante.commit, '--branche', $suivante.branche, '--etage', $suivante.etage, '--duree-min', $minutes, '--nuit', $Nuit)
   if ($suivante.but) { $finArgs += @('--but', $suivante.but) }
   if ($contient) { $finArgs += '--contient-champion' }
   if ($null -ne $memoire) { $finArgs += @('--memoire-go', $memoire) }
@@ -512,7 +513,7 @@ while ($true) {
   }
   Note "#$($suivante.issue) finie en $minutes min, mémoire du banc $memoire Go : $decision"
   if (-not $poste -and (Test-Path (Join-Path $sortie 'score.json'))) {  # un banc gêné par le poste ne fixe pas la durée prévue
-    ConvertTo-Json -InputObject @(@(Durees) + $minutes | Select-Object -Last 20) | Set-Content (Join-Path $Donnees 'durees.json')
+    ConvertTo-Json -InputObject @(@(Durees $suivante.etage) + $minutes | Select-Object -Last 20) | Set-Content (FichierDurees $suivante.etage)
   }
   if ($C.copie) {
     New-Item -ItemType Directory -Force (Join-Path $C.copie $nom) | Out-Null

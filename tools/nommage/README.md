@@ -1,0 +1,73 @@
+# Nommer les figures : ce qu'une expérience fournit à la factory
+
+La factory (`tools/factory/juge.py`, #53) lance ces deux scripts **de la branche de l'expérience**, depuis la racine de son arbre,
+et juge ce qu'ils rendent avec le code de `main`. Le contrat ne change pas dans une branche d'expérience.
+
+## `nommer.py` : les deux étages
+
+```
+python tools/nommage/nommer.py --demande <demande.json> --sortie <predictions.json>
+```
+
+La demande donne les vidéos à nommer et, à part, de quoi apprendre (d'autres vidéos, d'autres séances) :
+
+```json
+{
+  "videos": [{ "videoId": "…", "poses": "<fichier .pose.json>" }],
+  "apprentissage": [
+    {
+      "videoId": "…",
+      "poses": "<fichier .pose.json>",
+      "sauts": [
+        {
+          "apexS": 3.2,
+          "etat": "figure",
+          "figure": { "quarts": 4, "sens": "back", "demi": 0, "position": "tuck", "simple": null }
+        },
+        { "apexS": 5.1, "etat": "rate" }
+      ]
+    }
+  ]
+}
+```
+
+La réponse donne **tous** les sauts que la chaîne voit, avec trois propositions au plus, la plus probable d'abord :
+
+```json
+{
+  "videos": {
+    "…": {
+      "sauts": [
+        {
+          "apexS": 3.18,
+          "propositions": [
+            { "somersaults": 1, "direction": "back", "halfTwists": 0, "position": "tuck", "figure_simple": null }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+- `somersaults` en tours (par quarts), `direction` `front` ou `back`, `position` `tuck`, `pike` ou `straight` : le format des notes
+  du site. `figure_simple` (`assis`, `ventre`, `dos`, `ecart`…) ne nomme la figure que si `position` est vide.
+- Un saut sans proposition est un saut rendu, jamais juste. Une vidéo absente de la réponse compte comme non analysée. Une vidéo
+  non demandée ou une valeur illisible fait échouer l'expérience.
+- `etat` peut aussi valoir `neutre` (avis partagés) : à ne pas apprendre.
+- Le script ne lit que ce que la demande lui donne : aucune autre note du poste. Même demande, même réponse (graines fixées).
+- Un code de sortie non nul, ou plus de 30 min pour un appel, est un échec.
+
+Sur `main` : les règles actuelles de l'appli (`scripts/nommage-regles.ts`), le point de départ E0. Elles n'apprennent rien.
+
+## `amont.py` : l'étage « amont » seulement
+
+```
+python tools/nommage/amont.py --video <fichier> --id <id> --sortie <dossier> [--max <secondes>]
+```
+
+Analyse une vidéo en natif, sans navigateur, et écrit `<dossier>/<id>.pose.json` au format des analyses de l'appli
+(`trampovision.pose-series`, avec `source.videoId` égal à `<id>`), que `nommer.py` et l'ancien banc savent lire. Le juge
+chronomètre l'appel entier. `--max` : seulement les premières secondes (garde-fou du club).
+
+`main` n'en a pas encore : la chaîne native est la piste E5. Une expérience « amont » sans ce fichier échoue en le disant.

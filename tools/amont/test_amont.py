@@ -9,7 +9,9 @@ from argparse import Namespace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parents[1] / "factory"))
 import amont  # noqa: E402
+import factory  # noqa: E402
 
 
 class FauxGitHub(amont.GitHub):
@@ -112,7 +114,8 @@ class Suivre(unittest.TestCase):
         self.assertIn("Nouveau moteur", crees[0][crees[0].index("--title") + 1])
         corps = crees[0][crees[0].index("--body") + 1]
         self.assertIn("```factory\nbranche: factory/amont-", corps)
-        self.assertIn("mode: tel", corps)
+        # Le bloc entre dans la file tel quel : la factory sait le lire.
+        self.assertEqual(factory.lire_spec(corps)["etage"], "amont")
         self.assertEqual([crees[0][i + 1] for i, a in enumerate(crees[0]) if a == "--label"], ["factory", "claude:ok"])
         compte_rendu = github.commentaires(28)[0]
         self.assertIn("3 commit(s) fusionné(s)", compte_rendu)
@@ -230,6 +233,19 @@ class Pertinent(unittest.TestCase):
         self.assertFalse(amont.pertinent(amont.Commit("a" * 40, "x", ["src/pose/bench/score.ts", "scripts/pose-bench.ts"])))
         self.assertTrue(amont.pertinent(amont.Commit("a" * 40, "x", ["src/pose/bench/run.ts", "src/pose/fusion.ts"])))
 
+
+
+class Etage(unittest.TestCase):
+    def test_etage_selon_les_fichiers(self):
+        for fichiers, attendu in (
+            (["src/motion/a.ts"], "amont"),
+            (["src/analysis/jumperTracks.ts"], "amont"),
+            (["src/skills/x.ts", "src/pose/bench/y.ts"], "nommage"),
+            (["src/skills/x.ts", "src/pose/a.test.ts"], "nommage"),
+        ):
+            commit = Namespace(sha="a" * 40, court="aaaaaaa", sujet="s", fichiers=fichiers)
+            with self.subTest(fichiers=fichiers):
+                self.assertEqual(factory.lire_spec(amont.bloc_experience(commit))["etage"], attendu)
 
 if __name__ == "__main__":
     unittest.main()

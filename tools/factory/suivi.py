@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 
 # Les composantes du banc, dans l'ordre de tools/reference/banc.py (colonnes du classement).
 COMPOSANTES = ("suivi", "pas_autre", "vols", "tours", "figures", "temps_vol")
+# Celles du F1 des figures nommées (#53, figures.mesurer).
+COMPOSANTES_FIGURES = ("rappel", "precision", "top3", "sauts", "avec_salto", "avec_vrille")
 # Un chemin dans un message d'erreur ne sort pas du serveur.
 # Un chemin Windows peut contenir des espaces (dossier utilisateur) : tout ce qui suit le lecteur est masqué, jusqu'à la fin de
 # la ligne ou un guillemet. Un chemin Unix s'arrête au premier blanc ; une URL (« https://… ») n'est pas un chemin.
@@ -59,8 +61,8 @@ def mesure(experience: str, modele: str, quoi: str, score: dict, at: str, datase
             "composante": {k: v for k, v in (score.get("composantes") or {}).items()},
             **({"temps": score["temps"]} if score.get("temps") else {}),
         },
-        "mode": score.get("mode") or "tel",
-        "compute_per_s": score.get("calcul_par_s_video"),
+        "mode": "serveur" if score.get("etage") else score.get("mode") or "tel",
+        "compute_per_s": (score.get("rapport_temps") or {}).get("mediane") if score.get("etage") else score.get("calcul_par_s_video"),
         "phone_wait_s": (score.get("attente_tel") or {}).get("attente_s"),
         "check": None,
         "problem": probleme(score),
@@ -94,13 +96,15 @@ def leaderboard(mesures: list[dict], courant: str) -> str:
     retenues = [m for m in mesures if m.get("ok") and m.get("problem") == courant and isinstance(m.get("value"), (int, float))]
     autres = sum(1 for m in mesures if m.get("ok") and m.get("problem") != courant)
     retenues.sort(key=lambda m: (-m["value"], str(m.get("at") or "")))
+    nouvelles = any("top3" in ((m.get("groups") or {}).get("composante") or {}) for m in retenues)
+    colonnes, quoi = (COMPOSANTES_FIGURES, "F1 des figures nommées, sur 100") if nouvelles else (COMPOSANTES, "score du banc sur 100")
     lignes = [
         "# Leaderboard",
         "",
-        f"problem `{courant}`. Higher is better (score du banc sur 100). {autres} score lines at other hashes not shown.",
+        f"problem `{courant}`. Higher is better ({quoi}). {autres} score lines at other hashes not shown.",
         "",
-        "| # | model | what | value | " + " | ".join(COMPOSANTES) + " | mode | calcul s/s vidéo | attente tel 1 min (s) | n | dataset | at |",
-        "|---|---|---|---|" + "---|" * len(COMPOSANTES) + "---|---|---|---|---|---|",
+        "| # | model | what | value | " + " | ".join(colonnes) + " | mode | calcul s/s vidéo | attente tel 1 min (s) | n | dataset | at |",
+        "|---|---|---|---|" + "---|" * len(colonnes) + "---|---|---|---|---|---|",
     ]
     for rang, m in enumerate(retenues, 1):
         comp = (m.get("groups") or {}).get("composante") or {}
@@ -109,7 +113,7 @@ def leaderboard(mesures: list[dict], courant: str) -> str:
             f"{m['experiment']}/{m['model']}",
             (m.get("what") or "").replace("|", "/"),
             f"{m['value']:g}",
-            *("" if comp.get(k) is None else f"{comp[k]:g}" for k in COMPOSANTES),
+            *("" if comp.get(k) is None else f"{comp[k]:g}" for k in colonnes),
             m.get("mode") or "tel",
             "" if m.get("compute_per_s") is None else f"{m['compute_per_s']:g}",
             "" if m.get("phone_wait_s") is None else str(m["phone_wait_s"]),
@@ -136,7 +140,7 @@ def journal_banc(resultat: dict, titre: str, texte: str, fin: datetime) -> dict:
         "run": "banc",
         "experiment": f"#{resultat['issue']}",
         "model": str(resultat.get("commit") or "")[:7],
-        "kind": str(resultat.get("moteur") or "") + (" + relecture" if resultat.get("relecture") else ""),
+        "kind": str(resultat.get("etage") or ""),
         "outcome": issue_,
         "duration_s": duree_s,
         "entry": sans_chemin(f"{titre} : {texte}")[:400],

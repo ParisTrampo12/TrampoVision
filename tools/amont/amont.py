@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 PERTINENTS = ("src/pose/", "src/pose3d/", "src/analysis/", "src/motion/", "src/skills/", "tools/reference/")
 # Les outils de mesure rangés sous ces chemins, que l'appli n'exécute pas (banc de pose de l'amont, `make pose-bench`).
 EXCLUS = ("src/pose/bench/",)
+# Détecteur, modèle, choix et suivi du sauteur : l'étage « amont » de la factory (tools/factory/README.md).
+CHANGE_LES_POSES = ("src/pose/", "src/motion/", "src/analysis/extractPoseTrack", "src/analysis/flightReread", "src/analysis/jumperTracks")
 # Ce que déploie deploy-worker.yml : un push fait avec le jeton du workflow ne le déclenche pas.
 WORKER = ("worker/", "src/skills/", "src/i18n/", "package.json", "package-lock.json")
 TITRE_CONFLIT = "amont : conflit"
@@ -145,18 +147,19 @@ def liste(commits: list[Commit]) -> str:
 
 
 def bloc_experience(commit: Commit) -> str:
-    fichiers = "\n".join(f"- `{f}`" for f in commit.fichiers if f.startswith(PERTINENTS) and not f.startswith(EXCLUS))
+    touches = [f for f in commit.fichiers if f.startswith(PERTINENTS) and not f.startswith(EXCLUS)]
+    fichiers = "\n".join(f"- `{f}`" for f in touches)
+    # Ce qui change les poses se rejuge en les recalculant ; le reste relit celles du cache.
+    etage = "amont" if any(f.startswith(CHANGE_LES_POSES) and ".test." not in f for f in touches) else "nommage"
     return (
         f"Nouveauté de l'amont, ajoutée par le suivi quotidien (#28) : `{commit.sha}`, « {commit.sujet} ».\n\n"
         f"Fichiers de l'analyse touchés :\n{fichiers}\n\n"
-        "**À préparer** (session Claude) : décider ce qui se compare au dernier retenu (moteur, choix du sauteur #15, relecture des "
-        "vols), écrire le code sur la branche ci-dessous et la pousser ; corriger le bloc de réglages s'il le faut. Si la nouveauté "
+        "**À préparer** (session Claude) : lire `tools/nommage/README.md`, décider ce qui se compare au dernier retenu et à quel "
+        "étage (`nommage` : poses en cache ; `amont` : poses recalculées par la chaîne native), écrire le code sur la branche ci-dessous et la pousser ; corriger le bloc de réglages s'il le faut. Si la nouveauté "
         "ne change rien à l'analyse, fermer l'issue en le disant.\n\n"
         "```factory\n"
         f"branche: factory/amont-{commit.court}\n"
-        "moteur: rtmpose-humanart\n"
-        "relecture: oui\n"
-        "mode: tel\n"
+        f"etage: {etage}\n"
         "```\n"
     )
 
