@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import accords  # noqa: E402
 import factory  # noqa: E402
+import jeux  # noqa: E402
 import suivi  # noqa: E402
 
 RACINE = Path(__file__).resolve().parents[2]  # le clone réservé à la factory
@@ -135,24 +136,47 @@ def commande(r: dict, prompt: str) -> list[str]:
 
 
 def mediane_retenue(config: dict) -> float | None:
-    """La médiane du rapport temps d'analyse / durée de la vidéo du dernier retenu (#50) ; None si elle n'est pas mesurée."""
-    champ = factory.champion(config)
+    """La médiane du temps de calcul natif / durée de la vidéo du dernier retenu (#53) ; None si elle n'est pas mesurée."""
+    champ = factory.champion_figures(config)
     try:
-        rapport = factory.rapport_temps(factory.lire_json(Path(champ["score_json"]), None)) if champ else None
+        rapport = (factory.lire_json(Path(champ["score_json"]), None) or {}).get("rapport_temps") if champ else None
     except (OSError, ValueError):
         return None  # la factory, elle, refuse de rien lancer sans ce fichier : la passe n'a pas à en mourir
     return rapport["mediane"] if rapport else None
 
 
 def consigne_vitesse(mediane: float | None) -> str:
-    """La part de la vitesse dans la passe (#50) : une proposition au moins tant que l'analyse dure plus que la vidéo."""
+    """La part de la vitesse dans la passe (#53) : le temps est une contrainte, une proposition au moins tant qu'elle n'est pas tenue."""
     if mediane is not None and mediane <= 1:
-        return f"Temps d'analyse / durée de la vidéo du dernier retenu : médiane {mediane:g} sur le serveur du banc, 1 au plus : vitesse facultative. "
-    mesure = "pas encore mesuré" if mediane is None else f"médiane {mediane:g} sur le serveur du banc, plus de 1"
+        return f"Temps de calcul natif / durée de la vidéo du dernier retenu : médiane {mediane:g}, la cible (1) est tenue : vitesse facultative. "
+    mesure = "pas encore mesuré en natif" if mediane is None else f"médiane {mediane:g}, au-dessus de la cible (1)"
     return (
-        f"Temps d'analyse / durée de la vidéo du dernier retenu : {mesure}. Au moins une de ces expériences vise le temps de calcul "
-        "(`but: vitesse` dans le bloc factory) : taille d'entrée du modèle, images sautées, détecteur plus léger ou lancé moins "
-        "souvent, calcul en dehors des vols. "
+        f"Temps de calcul natif / durée de la vidéo du dernier retenu : {mesure}. Au moins une de ces expériences vise le temps de calcul "
+        "(`etage: amont` et `but: vitesse` dans le bloc factory, piste E5). "
+    )
+
+
+ARRET_NOMMAGE = 5  # expériences de nommage de suite non retenues : le critère d'arrêt se vérifie avant d'en proposer d'autres
+
+
+def nommages_non_retenus(config: dict) -> int:
+    """Les dernières expériences de nommage jugées de suite sans être retenues (échecs exclus)."""
+    resultats = [factory.lire_json(Path(d) / "resultat.json", None) for d in factory.lire_json(config["donnees"] / "faits-figures.json", {}).values()]
+    n = 0
+    for x in sorted((x for x in resultats if x and x.get("decision") and x.get("etage") == "nommage"), key=lambda x: str(x.get("at")), reverse=True):
+        if x["decision"]["retenue"]:
+            break
+        n += 1
+    return n
+
+
+def consigne_arret(n: int) -> str:
+    if n < ARRET_NOMMAGE:
+        return ""
+    return (
+        f"{n} expériences de nommage de suite non retenues : avant toute autre, trace la courbe d'apprentissage sur le jeu d'entraînement. "
+        "Si elle monte encore, ce sont les notes qui manquent ; si elle est plate, c'est le capteur : écris-le en tête des findings et ne "
+        "propose plus de nommage (critère d'arrêt). "
     )
 
 
@@ -168,7 +192,8 @@ def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
         "Passe de recherche de la factory (tools/factory/README.md, « Le researcher »). "
         f"Configuration de la factory : {config['chemin']}. Données : {config['donnees']}. Findings : {findings}. "
         f"Expériences prêtes en file : {file}. Prépare {r['a_preparer']} expérience(s) nouvelle(s), "
-        f"labels de leurs issues : {labels} ({entree}). {consigne_vitesse(mediane_retenue(config))}"
+        f"labels de leurs issues : {labels} ({entree}). Notes d'entraînement, les seules que tu lis : "
+        f"{jeux.dossier(config) / 'entrainement.json'}. {consigne_vitesse(mediane_retenue(config))}{consigne_arret(nommages_non_retenus(config))}"
         "Puis mets les findings à jour."
     )
 
@@ -242,7 +267,17 @@ def etat_bloquant(config: dict, r: dict, maintenant: datetime, vivant=vivant) ->
         return "researcher arrêté : " + arret.read_text(encoding="utf-8").strip().splitlines()[0]
     if accords.accord_en_cours(config):
         return "un accord du relecteur est en cours"
-    return None
+    return metrique_absente(config)
+
+
+def metrique_absente(config: dict) -> str | None:
+    """Pas de passe tant que la mesure n'est pas en place (#53) : jeux de figures importés et mesure de départ (E0) faite. Sans elle,
+    le researcher viserait à l'aveugle."""
+    jeu, raison = jeux.charger(config)
+    if jeu is None:
+        return raison
+    champ = factory.champion_figures(config)
+    return None if champ and champ.get("jeu") == jeu["nom"] else "mesure de départ (E0) pas encore faite sur le jeu de figures actuel"
 
 
 def surveiller_accords(config: dict, maintenant: datetime, memoire: dict | None = None) -> bool:
@@ -301,7 +336,7 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     propositions du researcher à relire)."""
     toutes = issues_factory(config)
     issues = issues_factory(config, "open")
-    faits = factory.lire_json(config["donnees"] / "faits.json", {})
+    nom_jeu = (jeux.charger(config)[0] or {}).get("nom")
     candidates, _ = factory.candidates(issues)
     par_numero = {i["number"]: i for i in issues}
     pretes, relire = [], a_relire(issues)
@@ -313,7 +348,7 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
         if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
             relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas
             continue
-        if f"{exp['issue']}@{commit}" not in faits:
+        if not factory.deja_jugee(config, exp["issue"], commit, nom_jeu):
             pretes.append({**exp, "commit": commit})
     return pretes, {i["number"] for i in toutes}, sorted(relire)
 

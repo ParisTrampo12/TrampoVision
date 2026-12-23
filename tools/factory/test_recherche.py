@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent))
 import accords  # noqa: E402
 import factory  # noqa: E402
+import jeux  # noqa: E402
 import recherche  # noqa: E402
 
 R = recherche.reglage({})
@@ -27,6 +28,19 @@ LUNDI_MIDI = datetime(2026, 12, 14, 12, 0)  # hors créneau, le prochain à 18 h
 LUNDI_9H = datetime(2026, 12, 14, 9, 0)
 LUNDI_20H = datetime(2026, 12, 14, 20, 0)  # créneau en cours
 SAMEDI = datetime(2026, 12, 12, 15, 0)  # créneau du week-end
+
+
+JEU = {"nom": "figures-x"}
+
+
+def metrique_en_place(test: unittest.TestCase, donnees: Path) -> None:
+    """Jeux importés et mesure de départ faite."""
+    f = donnees / "score-depart.json"
+    f.write_text("{}", encoding="utf-8")
+    factory.ecrire_json(donnees / "champion-figures.json", {"jeu": JEU["nom"], "commit": "d", "score_json": str(f)})
+    p = mock.patch.object(jeux, "charger", return_value=(JEU, None))
+    p.start()
+    test.addCleanup(p.stop)
 
 
 def cren(maintenant: datetime) -> dict:
@@ -98,15 +112,38 @@ class Reglage(unittest.TestCase):
     def test_vitesse_tant_que_l_analyse_dure_plus_que_la_video(self):
         with tempfile.TemporaryDirectory() as d:
             retenu = Path(d) / "score.json"
-            config = {"chemin": "c.json", "donnees": Path(d), "champion_initial": str(retenu)}
-            self.assertIn("pas encore mesuré. Au moins une", recherche.demande(config, R, Path("f.md"), []))
-            for mediane, voulue in ((25.7, True), (1.01, True), (1.0, False)):
+            config = {"chemin": "c.json", "donnees": Path(d)}
+            factory.ecrire_json(Path(d) / "champion-figures.json", {"score_json": str(retenu)})
+            self.assertIn("pas encore mesuré en natif. Au moins une", recherche.demande(config, R, Path("f.md"), []))
+            for mediane, voulue in ((5.4, True), (1.01, True), (1.0, False)):
                 retenu.write_text(json.dumps({"rapport_temps": {"mediane": mediane, "pire": 30, "videos": 17}}), encoding="utf-8")
                 texte = recherche.demande(config, R, Path("f.md"), [])
                 self.assertEqual("but: vitesse" in texte, voulue, mediane)
-                self.assertIn(f"médiane {mediane:g} sur le serveur", texte)
+                self.assertIn(f"médiane {mediane:g}", texte)
             retenu.write_text("{", encoding="utf-8")
             self.assertIsNone(recherche.mediane_retenue(config))
+
+    def test_critere_d_arret_apres_cinq_nommages_sans_gain(self):
+        with tempfile.TemporaryDirectory() as d:
+            config, faits = {"chemin": "c.json", "donnees": Path(d)}, {}
+
+            def juger(n: int, retenue: bool, etage: str = "nommage") -> None:
+                sortie = Path(d) / f"s{n}"
+                sortie.mkdir()
+                factory.ecrire_json(sortie / "resultat.json", {"at": f"2027-01-{n:02}", "etage": etage, "decision": {"retenue": retenue}})
+                faits[f"{n}@c@j"] = str(sortie)
+                factory.ecrire_json(Path(d) / "faits-figures.json", faits)
+
+            juger(1, False)
+            juger(2, True)
+            juger(3, False, "amont")
+            for n in range(4, 8):
+                juger(n, False)
+            self.assertEqual(recherche.nommages_non_retenus(config), 4)
+            self.assertNotIn("critère d'arrêt", recherche.demande(config, R, Path("f.md"), []))
+            juger(8, False)
+            self.assertIn("critère d'arrêt", recherche.demande(config, R, Path("f.md"), []))
+            self.assertIn("entrainement.json", recherche.demande(config, R, Path("f.md"), []))
 
     def test_commande(self):
         cmd = recherche.commande({**R, "commande": ["claude-introuvable", "--x"], "modele": "opus"}, "-demande")
@@ -140,7 +177,7 @@ class Issues(unittest.TestCase):
 
 
 def spec(branche: str) -> str:
-    return f"```factory\nbranche: {branche}\n```\n"
+    return f"```factory\nbranche: {branche}\netage: nommage\n```\n"
 
 
 class Passe(unittest.TestCase):
@@ -150,6 +187,7 @@ class Passe(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.donnees = Path(self.tmp.name)
         self.config = {"depot": "ParisTrampo12/TrampoVision", "donnees": self.donnees, "chemin": "config.json"}
+        metrique_en_place(self, self.donnees)
         self.issues = [{"number": 36, "title": "a", "body": spec("factory/a"), "labels": [{"name": "factory"}, {"name": "claude:ok"}]}]
         self.branches = {"factory/a": "aaa"}
         self.lancees = []
@@ -178,6 +216,16 @@ class Passe(unittest.TestCase):
             return code
 
         return executer
+
+    def test_pas_de_passe_sans_la_metrique(self):
+        # #53 : sans notes importées, ou sans mesure de départ, le researcher viserait à l'aveugle.
+        with mock.patch.object(jeux, "charger", return_value=(None, "notes des coachs absentes")):
+            r = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_MIDI, executer=self.executer_qui_prepare(2))
+        self.assertEqual((r["lancer"], r["raison"]), (False, "notes des coachs absentes"))
+        (self.donnees / "champion-figures.json").unlink()
+        r = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_MIDI, executer=self.executer_qui_prepare(2))
+        self.assertIn("E0", r["raison"])
+        self.assertEqual(self.lancees, [])
 
     def test_passe_reussie(self):
         res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(2))
@@ -391,6 +439,7 @@ class RefusRelecture(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.config = {"depot": "d", "donnees": Path(self.tmp.name), "recherche": ACTIF}
+        metrique_en_place(self, Path(self.tmp.name))
 
     def issue(self, *labels):
         return {"number": 9, "labels": [{"name": l} for l in ("factory", "claude:ok", *labels)]}
@@ -617,7 +666,7 @@ class Agent(unittest.TestCase):
         agent = Path(__file__).resolve().parents[2] / ".claude" / "agents" / f"{R['agent']}.md"
         texte = agent.read_text(encoding="utf-8")
         self.assertIn(f"name: {R['agent']}", texte)
-        for regle in ("public", "upstream", "Questions pour Nicolas", "make check", "claude:ok"):
+        for regle in ("public", "upstream", "Questions pour Nicolas", "make check", "claude:ok", "entrainement.json", "test scellé", "etage: nommage", "Critère d'arrêt", *(f"**E{n}**" for n in range(7))):
             self.assertIn(regle, texte)
 
 

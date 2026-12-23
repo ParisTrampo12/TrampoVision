@@ -15,151 +15,63 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import factory  # noqa: E402
+import figures  # noqa: E402
+import jeux  # noqa: E402
 import suivi  # noqa: E402
 
 BASE = {"suivi": 0.70, "pas_autre": 0.88, "vols": 0.76, "tours": 0.45, "figures": 0.27, "temps_vol": 0.17}
+JEU_F = "figures-2026-12-23-abcdef01"
 
 
 def score(points: float, **composantes: float) -> dict:
+    """Un score.json de l'ancien banc."""
     return {"score": points, "composantes": {**BASE, **composantes}, "videos": 17, "analysees": 17, "calcul_par_s_video": 20.6}
 
 
-def chrono(points: float, mediane: float, pire: float = 40.0, **composantes: float) -> dict:
-    lignes = [{"id": f"t{i}", "temps": {"analyse": x}} for i, x in enumerate((mediane - 1, mediane, pire))]
-    rapport = {"mediane": mediane, "pire": pire, "videos": 3}
-    return {**score(points, **composantes), "rapport_temps": rapport, "parties": [{"nom": "club", "lignes": lignes}]}
+def score_figures(pourcent: int, jeu: str = JEU_F, **plus) -> dict:
+    """Un score.json de juge.py : 12 vidéos de 100 sauts notés et rendus, `pourcent` bien nommés."""
+    c = {**dict.fromkeys(figures.COMPTES, 0), "notees": 100, "rendus": 100, "retrouves": 100, "justes": pourcent, "top3": pourcent}
+    par_video = {f"v{i}": dict(c) for i in range(12)}
+    return {
+        "jeu": jeu, "regle": figures.REGLE, "poids": {"f1": 1}, "etage": "nommage", "videos": 12, "analysees": 12, "par_video": par_video,
+        "ic95": [10.0, 90.0], "rapport_nommage": 0.02, **figures.mesurer(par_video), **plus,
+    }  # fmt: skip
 
 
 def issue(numero: int, corps: str, *labels: str) -> dict:
     return {"number": numero, "title": f"essai {numero}", "body": corps, "labels": [{"name": l} for l in labels]}
 
 
-BLOC = "Contexte.\n\n```factory\nbranche: factory/choix-sauteur-aqa  # le code\nmoteur: rtmpose-humanart\nrelecture: non\n```\n"
+BLOC = "Contexte.\n\n```factory\nbranche: factory/classifieur-facteurs  # le code\netage: nommage\n```\n"
 
 
 class LireSpec(unittest.TestCase):
     def test_bloc_complet(self):
-        self.assertEqual(
-            factory.lire_spec(BLOC), {"branche": "factory/choix-sauteur-aqa", "moteur": "rtmpose-humanart", "relecture": False, "mode": "tel", "but": "justesse"}
-        )
+        self.assertEqual(factory.lire_spec(BLOC), {"branche": "factory/classifieur-facteurs", "etage": "nommage", "but": "justesse"})
 
     def test_defauts(self):
-        self.assertEqual(factory.lire_spec("```factory\n```"), {"branche": "main", "moteur": "rtmpose-humanart", "relecture": True, "mode": "tel", "but": "justesse"})
+        self.assertEqual(factory.lire_spec("```factory\netage: Amont\n```"), {"branche": "main", "etage": "amont", "but": "justesse"})
 
-    def test_mode(self):
-        self.assertEqual(factory.lire_spec("```factory\nmode: Serveur\n```")["mode"], "serveur")
-        with self.assertRaises(ValueError):
-            factory.lire_spec("```factory\nmode: cloud\n```")
+    def test_etage_a_preciser(self):
+        # Une expérience d'avant #53 (moteur, relecture) ne passe pas au nouveau juge par défaut.
+        for corps in ("branche: main", "etage: pose", "etage: nommage\nmoteur: rtmpose-humanart"):
+            with self.subTest(corps=corps), self.assertRaises(ValueError):
+                factory.lire_spec(f"```factory\n{corps}\n```")
 
     def test_but(self):
-        self.assertEqual(factory.lire_spec("```factory\nbut: Vitesse\n```")["but"], "vitesse")
-        with self.assertRaises(ValueError):
-            factory.lire_spec("```factory\nbut: rapide\n```")
-
-    def test_minutes(self):
-        self.assertEqual([factory.en_minutes(x) for x in (45, 60, 90, 3706)], ["45 s", "1 min", "90 s", "62 min"])
+        self.assertEqual(factory.lire_spec("```factory\netage: amont\nbut: Vitesse\n```")["but"], "vitesse")
+        for corps in ("etage: amont\nbut: rapide", "etage: nommage\nbut: vitesse"):
+            with self.subTest(corps=corps), self.assertRaises(ValueError):
+                factory.lire_spec(f"```factory\n{corps}\n```")
 
     def test_sans_bloc(self):
         self.assertIsNone(factory.lire_spec("rien ici"))
         self.assertIsNone(factory.lire_spec(None))
 
     def test_refuse_ce_qui_passerait_sur_une_ligne_de_commande(self):
-        for ligne in ("branche: x; rm -rf /", "branche: --upload-pack=x", "moteur: a b", "branche: ../x", "relecture: peut-être", "cible: x"):
+        for ligne in ("branche: x; rm -rf /", "branche: --upload-pack=x", "branche: ../x", "etage: a b", "cible: x"):
             with self.subTest(ligne=ligne), self.assertRaises(ValueError):
-                factory.lire_spec(f"```factory\n{ligne}\n```")
-
-
-class Decider(unittest.TestCase):
-    def test_retenue_a_deux_points(self):
-        d = factory.decider(score(57.1), score(55.1))
-        self.assertTrue(d["retenue"])
-        self.assertEqual(d["ecart"], 2.0)
-
-    def test_gain_trop_petit(self):
-        d = factory.decider(score(56.9), score(55.1))
-        self.assertFalse(d["retenue"])
-        self.assertIn("< 2", d["raison"])
-
-    def test_recul_d_une_composante(self):
-        d = factory.decider(score(60.0, tours=0.39), score(55.1))
-        self.assertFalse(d["retenue"])
-        self.assertEqual([r["composante"] for r in d["reculs"]], ["tours"])
-
-    def test_recul_tolere_jusqu_a_0_05(self):
-        self.assertTrue(factory.decider(score(60.0, tours=0.40), score(55.1))["retenue"])
-
-    def test_composante_disparue_compte_comme_recul(self):
-        nouveau = score(60.0)
-        del nouveau["composantes"]["figures"]
-        d = factory.decider(nouveau, score(55.1))
-        self.assertFalse(d["retenue"])
-        self.assertEqual(d["reculs"][0]["apres"], None)
-
-    def test_premiere_mesure(self):
-        self.assertTrue(factory.decider(score(30.0), None)["retenue"])
-
-    def test_jeu_different_pas_comparable(self):
-        nouveau, contre = score(60.0), score(55.1)
-        nouveau["jeu"], contre["jeu"] = "banc-2026-12-10-sauteurs", "banc-2026-12-10"
-        d = factory.decider(nouveau, contre)
-        self.assertFalse(d["retenue"])
-        self.assertIn("pas comparable", d["raison"])
-
-
-class Temps(unittest.TestCase):
-    """Le temps de calcul dans la règle (#50) : médiane du rapport temps d'analyse / durée de la vidéo."""
-
-    def test_ralentir_de_plus_de_20_pour_cent_n_est_pas_retenu(self):
-        d = factory.decider(chrono(60.0, 24.2), chrono(55.0, 20.0))
-        self.assertFalse(d["retenue"])
-        self.assertIn("+21.0 %", d["raison"])
-        self.assertTrue(factory.decider(chrono(60.0, 24.0), chrono(55.0, 20.0))["retenue"])  # 20 % juste
-
-    def test_sans_mesure_la_regle_des_points_reste_seule(self):
-        d = factory.decider(chrono(60.0, 24.2), score(55.0))
-        self.assertTrue(d["retenue"])
-        self.assertIsNone(d["variation_temps"])
-        self.assertIn("non comparé", d["raison"])
-
-    def test_vitesse(self):
-        contre = chrono(55.0, 20.0)
-        cas = [
-            (chrono(54.5, 16.0), True),  # 20 % et 0,5 point juste
-            (chrono(54.4, 10.0), False),  # perd trop
-            (chrono(55.0, 16.1), False),  # pas assez rapide
-            (chrono(60.0, 20.0), False),  # gagne des points, n'accélère pas
-            (chrono(55.0, 10.0, tours=0.39), False),  # une composante recule
-            (score(55.0), False),  # temps inconnu
-        ]
-        for nouveau, retenue in cas:
-            with self.subTest(nouveau=nouveau):
-                self.assertEqual(factory.decider(nouveau, contre, but="vitesse")["retenue"], retenue)
-        self.assertFalse(factory.decider(chrono(54.5, 16.0), contre)["retenue"])  # sans `but: vitesse`, la règle ordinaire
-
-    def test_seules_les_videos_communes_sont_comparees(self):
-        # Le dernier retenu n'avait pas fini deux vidéos lentes : les analyser n'est pas un ralentissement.
-        contre, nouveau = chrono(55.0, 20.0), chrono(60.0, 20.0)
-        nouveau["parties"][0]["lignes"] += [{"id": f"lente{i}", "temps": {"analyse": 90.0}} for i in range(4)]
-        self.assertEqual(factory.variation_temps(nouveau, contre), 0)
-        self.assertTrue(factory.decider(nouveau, contre)["retenue"])
-        contre["parties"][0]["lignes"] = []
-        self.assertIsNone(factory.variation_temps(nouveau, contre))
-
-    def test_perte_comptee_contre_le_meilleur_score(self):
-        contre = chrono(54.5, 20.0)  # déjà 0,5 point sous le meilleur
-        self.assertTrue(factory.decider(chrono(54.5, 16.0), contre, but="vitesse", meilleur=55.0)["retenue"])
-        d = factory.decider(chrono(54.4, 10.0), contre, but="vitesse", meilleur=55.0)
-        self.assertFalse(d["retenue"])
-        self.assertIn("perte de 0.6 point(s) sur le meilleur score (55.0)", d["raison"])
-        # La règle ordinaire, elle, reste contre le dernier retenu.
-        self.assertTrue(factory.decider(chrono(56.5, 20.0), contre, meilleur=55.0)["retenue"])
-
-    def test_rapport_recalcule_d_un_banc_d_avant(self):
-        lignes = [{"id": f"t{x:g}", "temps": {"analyse": x}} for x in (10.0, 30.0)] + [{"id": "t0", "statut": "échec"}]
-        ancien = {"parties": [{"nom": "club", "lignes": lignes}, {"nom": "aqa", "lignes": [{"id": "t10", "temps": {"analyse": 14.0}}]}]}
-        self.assertEqual(factory.rapport_temps(ancien), {"mediane": 14.0, "pire": 30.0, "videos": 3})
-        self.assertIsNone(factory.rapport_temps({"parties": [{"lignes": [{"statut": "ok"}]}]}))
-        self.assertIsNone(factory.rapport_temps(None))
+                factory.lire_spec(f"```factory\netage: nommage\n{ligne}\n```")
 
 
 class File(unittest.TestCase):
@@ -171,73 +83,104 @@ class File(unittest.TestCase):
                 issue(16, BLOC, "factory"),  # pas encore confiée
                 issue(17, BLOC, "factory", "claude:ok", "statut:à-valider"),  # déjà rapportée
                 issue(18, "pas de bloc", "factory", "claude:ok"),
-                issue(19, "```factory\nrelecture: bof\n```", "factory", "claude:ok"),
+                issue(19, "```factory\netage: bof\n```", "factory", "claude:ok"),
             ]
         )
         self.assertEqual([p["issue"] for p in pretes], [14, 15])
         self.assertEqual([s["issue"] for s in signalees], [18, 19])
 
 
+class CmdFile(unittest.TestCase):
+    """Ce que la file laisse passer : rien sans notes, le départ d'abord, puis une fois par commit et par jeu."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config = {"depot": "o/r", "donnees": Path(tmp.name)}
+        depart = "```factory\netage: nommage\n```"
+        self.issues = [issue(60, BLOC, "factory", "claude:ok"), issue(61, depart, "factory", "claude:ok")]
+        self.jeu = ({"nom": JEU_F}, None)
+
+    def file(self) -> dict:
+        with (
+            mock.patch.object(factory, "gh", return_value=json.dumps(self.issues)),
+            mock.patch.object(factory, "branche_existe", side_effect=lambda d, b: "c-" + b),
+            mock.patch.object(jeux, "charger", side_effect=lambda c: self.jeu),
+            mock.patch("builtins.print") as sortie,
+        ):
+            factory.cmd_file(self.config)
+        return json.loads(sortie.call_args[0][0])
+
+    def retenir(self, jeu: str = JEU_F, commit: str = "c-main") -> None:
+        f = self.config["donnees"] / "score.json"
+        f.write_text("{}", encoding="utf-8")
+        factory.ecrire_json(self.config["donnees"] / "champion-figures.json", {"jeu": jeu, "commit": commit, "score_json": str(f)})
+
+    def test_sans_notes_la_raison_et_rien_a_lancer(self):
+        self.jeu = (None, "notes des coachs absentes")
+        r = self.file()
+        self.assertNotIn("issue", r)
+        self.assertEqual(r["bloque"], "notes des coachs absentes")
+        self.assertEqual({a["raison"] for a in r["attente"]}, {"notes des coachs absentes"})
+
+    def test_le_depart_passe_d_abord(self):
+        r = self.file()
+        self.assertEqual((r["issue"], r["etage"], r["branche"]), (61, "nommage", "main"))
+        self.assertIn("E0", r["attente"][0]["raison"])
+        self.retenir()
+        self.assertEqual(self.file()["issue"], 60)
+
+    def test_nouveau_jeu_nouveau_depart(self):
+        self.retenir(jeu="figures-ancien")
+        factory.ecrire_json(self.config["donnees"] / "faits-figures.json", {factory.cle_fait(61, "c-main", "figures-ancien"): "x"})
+        self.assertEqual(self.file()["issue"], 61)
+        # Le dernier retenu d'avant, pas encore fusionné, peut servir de départ.
+        self.retenir(jeu="figures-ancien", commit="c-factory/classifieur-facteurs")
+        self.assertEqual(self.file()["issue"], 60)
+
+    def test_deja_jugee_sur_ce_jeu(self):
+        self.retenir()
+        factory.ecrire_json(self.config["donnees"] / "faits-figures.json", {factory.cle_fait(60, "c-factory/classifieur-facteurs", JEU_F): "x"})
+        self.assertEqual(self.file()["issue"], 61)
+
+
 class LigneScore(unittest.TestCase):
-    def resultat(self, **plus):
+    def resultat(self, nouveau=None, contre=None, **plus):
+        nouveau, contre = nouveau or score_figures(60), contre or score_figures(55)
         return {
-            "issue": 14,
-            "commit": "0123456789abcdef",
-            "nuit": "2026-12-11",
-            "moteur": "rtmpose-humanart",
-            "relecture": True,
-            "duree_min": 118,
-            "memoire_go": 3.2,
-            "score": score(57.1),
-            "contre": {"score": 55.1, "composantes": BASE, "issue": None},
-            "decision": factory.decider(score(57.1), score(55.1)),
-            **plus,
-        }
+            "issue": 14, "commit": "0123456789abcdef", "nuit": "2026-12-11", "etage": "nommage", "duree_min": 3, "memoire_go": 0.4,
+            "score": nouveau, "contre": {**contre, "issue": 12}, "decision": figures.decider(nouveau, contre), **plus,
+        }  # fmt: skip
 
     def test_contenu(self):
         texte = factory.ligne_score(self.resultat())
-        self.assertIn("**57.1/100** contre 55.1", texte)
-        self.assertIn("écart +2.0", texte)
-        self.assertIn("**retenue**", texte)
+        self.assertIn("F1 des figures nommées **60.0/100** contre 55.0 (dernier retenu, #12), écart +5.0 : **retenue**", texte)
         self.assertIn("`0123456`", texte)
-        self.assertIn("| tours | 0.450 | 0.450 |", texte)
+        self.assertIn("| figures notées bien nommées | 60.0 % | 720/1200 | 55.0 % |", texte)
+        self.assertIn("non mesuré", texte)  # poses du navigateur : pas de temps natif annoncé
         self.assertNotIn("ne contient pas le dernier retenu", texte)
+        self.assertIn("+5.0 contre le dernier retenu (55.0) : retenue", factory.resume(self.resultat()))
+
+    def test_depart(self):
+        r = self.resultat()
+        r.update(contre=None, decision=figures.decider(r["score"], None))
+        self.assertIn("**retenue** (mesure de départ)", factory.ligne_score(r))
+        self.assertIn("mesure de départ", factory.resume(r))
+
+    def test_temps_natif_et_garde_fou(self):
+        t = {"rapport_temps": {"mediane": 0.9, "pire": 1.4, "videos": 12}, "garde_fou": {"suivi": 0.86, "vols": 0.88, "tours": 0.5}}
+        texte = factory.ligne_score(self.resultat(score_figures(60, **t), score_figures(55, rapport_temps={"mediane": 1.0, "pire": 2.0, "videos": 12})))
+        self.assertIn("médiane 0.9 (pire 1.4), cible 1 au plus ; dernier retenu 1.", texte)
+        self.assertIn("suivi 0.860, vols 0.880.", texte)
 
     def test_avertit_hors_lignee(self):
         self.assertIn("ne contient pas le dernier retenu", factory.ligne_score(self.resultat(hors_lignee=True)))
-
-    def test_contre_la_prod(self):
-        prod = factory.contre_prod(score(57.1), {**score(29.2), "jeu": None})
-        texte = factory.ligne_score(self.resultat(prod=prod))
-        self.assertIn("**+27.9**", texte)
-        self.assertIn("| composante | mesure | dernier retenu | prod |", texte)
-        self.assertIn("| tours | 0.450 | 0.450 | 0.450 |", texte)
-        self.assertIn("+27.9 contre la prod (29.2)", factory.resume(self.resultat(prod=prod)))
-        self.assertIn("+2.0 contre le dernier retenu (55.1)", factory.resume(self.resultat(prod=prod)))
-
-    def test_rapport_de_temps(self):
-        contre = {"score": 55.1, "composantes": BASE, "issue": 42, "rapport_temps": {"mediane": 25.7, "pire": 31.8, "videos": 17}}
-        texte = factory.ligne_score(self.resultat(score=chrono(57.1, 23.0), contre=contre, prod=factory.contre_prod(score(57.1), score(29.2))))
-        self.assertIn("cette expérience 23 (pire 40), dernier retenu 25.7 (pire 31.8), prod non mesuré", texte)
-        self.assertIn("pas sur iPhone", texte)
-        self.assertNotIn("iPhone", factory.ligne_score(self.resultat()))
-
-    def test_prod_sur_un_autre_jeu_sans_ecart(self):
-        prod = factory.contre_prod({**score(57.1), "jeu": "b"}, {**score(29.2), "jeu": "a"})
-        self.assertIsNone(prod["ecart"])
-        self.assertIn("autre jeu", factory.ligne_score(self.resultat(prod=prod)))
-        self.assertIn("autre jeu", factory.resume(self.resultat(prod=prod)))
-
-    def test_sans_prod_rien_ne_change(self):
-        self.assertIsNone(factory.contre_prod(score(57.1), None))
-        texte = factory.ligne_score(self.resultat(prod=None))
-        self.assertNotIn("prod", texte)
 
     def test_rien_de_prive(self):
         # Le fork est public : ni chemin, ni id de vidéo dans le commentaire.
         texte = factory.ligne_score(self.resultat(sortie="C:\\donnees\\nuit"))
         self.assertNotIn("C:\\", texte)
-        self.assertNotRegex(texte, r"\b[va]\d{3}\b")
+        self.assertNotRegex(texte, r"\bv-?\d+\b")
 
 
 class Creneaux(unittest.TestCase):
@@ -303,6 +246,12 @@ def effacer(dossier: Path) -> None:
 
 class Etat(unittest.TestCase):
     def setUp(self):
+        self.preparer()
+        # La mesure de départ, déjà rapportée.
+        self.fin(55, 12, "depart", branche="main")
+        factory.ecrire_json(self.config["donnees"] / "a-rapporter.json", [])
+
+    def preparer(self):
         self.dossier = Path(tempfile.mkdtemp())
         self.addCleanup(effacer, self.dossier)
         initial = self.dossier / "initial.json"
@@ -312,15 +261,20 @@ class Etat(unittest.TestCase):
             json.dumps({"depot": "o/r", "donnees": str(self.dossier / "donnees"), "champion_initial": str(initial)}), encoding="utf-8"
         )
         self.config = factory.lire_config(cfg)
+        patch = mock.patch.object(jeux, "charger", return_value=({"nom": JEU_F}, None))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def fin(
-        self, points: float, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None, poste: bool = False,
-        but: str = "justesse",
+        self, points: int, issue_n: int, commit: str, ecrire: bool = True, hors: str | None = None, jeu: dict | None = None, poste: bool = False,
+        but: str = "justesse", branche: str = "factory/x", cause: dict | None = None,
     ) -> Path:
         sortie = self.dossier / f"banc-{issue_n}-{commit}"
         sortie.mkdir()
         if ecrire:
-            (sortie / "score.json").write_text(json.dumps({**score(points), **(jeu or {})}), encoding="utf-8")
+            (sortie / "score.json").write_text(json.dumps(score_figures(points, **(jeu or {}))), encoding="utf-8")
+        if cause:
+            (sortie / "cause.json").write_text(json.dumps(cause), encoding="utf-8")
         a = Namespace(
             issue=issue_n,
             titre=f"essai {issue_n}",
@@ -329,8 +283,8 @@ class Etat(unittest.TestCase):
             nuit="2026-12-11",
             duree_min=100,
             memoire_go=3.0,
-            moteur="rtmpose-humanart",
-            relecture=True,
+            branche=branche,
+            etage="nommage",
             but=but,
             contient_champion=False,
             hors_experience=hors,
@@ -340,90 +294,75 @@ class Etat(unittest.TestCase):
             factory.cmd_fin(self.config, a)
         return sortie
 
+    def faits(self) -> str:
+        return (self.config["donnees"] / "faits-figures.json").read_text(encoding="utf-8")
+
+    def lire(self, sortie: Path) -> dict:
+        return json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+
     def test_retenue_devient_le_dernier_retenu(self):
-        self.fin(58.0, 14, "aaa")
-        champ = factory.champion(self.config)
-        self.assertEqual((champ["issue"], champ["commit"]), (14, "aaa"))
+        self.fin(58, 14, "aaa")
+        champ = factory.champion_figures(self.config)
+        self.assertEqual((champ["issue"], champ["commit"], champ["jeu"]), (14, "aaa", JEU_F))
         # La suivante est jugée contre celle-ci, pas contre le départ.
-        sortie = self.fin(59.0, 15, "bbb")
-        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
+        r = self.lire(self.fin(59, 15, "bbb"))
         self.assertEqual(r["contre"]["score"], 58.0)
         self.assertFalse(r["decision"]["retenue"])
         self.assertTrue(r["hors_lignee"])
-        self.assertEqual(factory.champion(self.config)["issue"], 14)
+        self.assertEqual(factory.champion_figures(self.config)["issue"], 14)
 
-    def test_vitesse_jugee_sur_le_temps(self):
-        self.fin(58.0, 14, "aaa", jeu=chrono(58.0, 20.0))
-        sortie = self.fin(57.8, 15, "bbb", jeu=chrono(57.8, 15.0), but="vitesse")
-        resultat = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-        self.assertTrue(resultat["decision"]["retenue"])
-        self.assertEqual((resultat["but"], resultat["decision"]["variation_temps"]), ("vitesse", -25.0))
-        self.assertEqual(resultat["contre"]["rapport_temps"]["mediane"], 20.0)
-        self.assertEqual(factory.champion(self.config)["issue"], 15)
+    def test_poses_natives_gardees_d_un_retenu_a_l_autre(self):
+        club = {"suivi": 0.9, "vols": 0.9}
+        temps = {"mediane": 0.9, "pire": 1.0, "videos": 12}
+        self.fin(58, 14, "aaa", jeu={"etage": "amont", "poses": "P", "garde_fou": club, "garde_fou_reference": club, "rapport_temps": temps})
+        self.assertEqual(factory.champion_figures(self.config)["poses"], "P")
+        self.fin(62, 15, "bbb", jeu={"rapport_temps": temps})
+        self.assertEqual((factory.champion_figures(self.config)["issue"], factory.champion_figures(self.config)["poses"]), (15, "P"))
 
-    def test_pertes_de_vitesse_non_cumulees(self):
-        self.fin(58.0, 14, "aaa", jeu=chrono(58.0, 20.0))
-        self.fin(57.5, 15, "bbb", jeu=chrono(57.5, 15.0), but="vitesse")
-        champ = factory.champion(self.config)
-        self.assertEqual((champ["issue"], champ["meilleur"]), (15, 58.0))
-        self.fin(57.4, 16, "ccc", jeu=chrono(57.4, 10.0), but="vitesse")  # -0,1 sur le dernier, -0,6 sur le meilleur
-        self.assertEqual(factory.champion(self.config)["issue"], 15)
-        self.fin(60.0, 17, "ddd", jeu=chrono(60.0, 15.0))
-        self.assertEqual(factory.champion(self.config)["meilleur"], 60.0)
+    def test_autre_jeu_seul_le_depart_est_retenu(self):
+        r = self.lire(self.fin(90, 14, "aaa", jeu={"jeu": "figures-nouveau"}))
+        self.assertIn("départ", r["hors_experience"])
+        self.assertEqual(factory.champion_figures(self.config)["issue"], 12)
+        self.fin(40, 16, "ccc", jeu={"jeu": "figures-nouveau"}, branche="main")
+        champ = factory.champion_figures(self.config)
+        self.assertEqual((champ["issue"], champ["jeu"], champ["meilleur"]), (16, "figures-nouveau", 0.4))
 
-    def test_champion_d_avant_sans_meilleur(self):
-        self.fin(58.0, 14, "aaa", jeu=chrono(58.0, 20.0))
-        fichier = self.config["donnees"] / "champion.json"
-        etat = json.loads(fichier.read_text(encoding="utf-8"))
-        del etat["meilleur"]
-        fichier.write_text(json.dumps(etat), encoding="utf-8")
-        self.fin(57.5, 15, "bbb", jeu=chrono(57.5, 15.0), but="vitesse")
-        self.assertEqual(factory.champion(self.config)["meilleur"], 58.0)
+    def test_cause_du_juge(self):
+        r = self.lire(self.fin(0, 14, "aaa", ecrire=False, cause={"cause": "le nommage a échoué (code 1)", "poste": False}))
+        self.assertEqual(r["hors_experience"], "le nommage a échoué (code 1)")
+        (self.dossier / "banc-14-aaa").rename(self.dossier / "banc-1")
+        r = self.lire(self.fin(0, 14, "aaa", ecrire=False, cause={"cause": "le nommage a échoué (code 1)", "poste": False}))
+        self.assertEqual(r["echec"], "le nommage a échoué (code 1), deux passages de suite")
+        for n in range(factory.POSTE_MAX):
+            s = self.fin(0, 15, "bbb", ecrire=False, cause={"cause": "1 vidéo(s) source introuvable(s) sur le poste", "poste": True})
+            self.assertIn("hors_experience", self.lire(s))
+            s.rename(s.with_name(f"banc-p{n}"))
+        self.assertNotIn("15@bbb", (self.config["donnees"] / "essais.json").read_text(encoding="utf-8"))
 
-    def test_but_de_l_issue_transmis_au_verdict(self):
-        # nuit.ps1 relaie les réglages de `file` à `fin` : sans lui, une expérience de vitesse serait jugée sur les points.
-        self.assertIn("'--but', $suivante.but", (Path(factory.__file__).parent / "nuit.ps1").read_text(encoding="utf-8-sig"))
-
-    def test_prod_affichee_jamais_decisive(self):
-        prod = self.dossier / "prod.json"
-        prod.write_text(json.dumps(score(29.2)), encoding="utf-8")
-        self.config["prod"] = str(prod)
-        sortie = self.fin(56.0, 14, "fff")
-        r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-        self.assertEqual(r["prod"]["ecart"], 26.8)
-        # +26,8 sur la prod mais +0,9 sur le dernier retenu : non retenue.
-        self.assertFalse(r["decision"]["retenue"])
-
-    def test_prod_illisible_ne_bloque_pas(self):
-        for contenu in ("pas du json", json.dumps({"autre": 1})):
-            with self.subTest(contenu=contenu):
-                prod = self.dossier / "prod.json"
-                prod.write_text(contenu, encoding="utf-8")
-                self.config["prod"] = str(prod)
-                with mock.patch("sys.stderr"):
-                    sortie = self.fin(56.0, 14, f"g{len(contenu)}")
-                r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-                self.assertIsNone(r["prod"])
+    def test_reglages_de_l_issue_transmis_au_verdict(self):
+        # nuit.ps1 relaie les réglages de `file` au juge puis à `fin`.
+        texte = (Path(factory.__file__).parent / "nuit.ps1").read_text(encoding="utf-8-sig")
+        for relais in ("'--but', $suivante.but", "'--branche', $suivante.branche, '--etage', $suivante.etage", "'--etage', $Exp.etage, '--but', $Exp.but"):
+            self.assertIn(relais, texte)
 
     def test_sans_score_repasse_une_fois_puis_echec(self):
         sortie = self.fin(0, 14, "ccc", ecrire=False)
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
         self.assertIn("hors_experience", r)
-        self.assertFalse((self.config["donnees"] / "faits.json").exists())
+        self.assertNotIn("14@", self.faits())
         (sortie / "resultat.json").unlink()
         sortie.rename(sortie.with_name("banc-14-ccc-1"))
         sortie = self.fin(0, 14, "ccc", ecrire=False)
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-        self.assertIn("deux bancs", r["echec"])
-        faits = json.loads((self.config["donnees"] / "faits.json").read_text(encoding="utf-8"))
-        self.assertIn("14@ccc", faits)
+        self.assertIn("deux passages", r["echec"])
+        self.assertIn("14@ccc", self.faits())
 
     def test_cause_hors_experience_ni_rapportee_ni_faite(self):
         sortie = self.fin(0, 14, "ddd", ecrire=False, hors="banc arrêté à 07:30, créneau dépassé")
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
         self.assertIn("créneau", r["hors_experience"])
-        self.assertFalse((self.config["donnees"] / "faits.json").exists())
-        self.assertFalse((self.config["donnees"] / "a-rapporter.json").exists())
+        self.assertNotIn("14@", self.faits())
+        self.assertEqual(json.loads((self.config["donnees"] / "a-rapporter.json").read_text(encoding="utf-8")), [])
 
     def test_cause_du_poste_jamais_rangee_en_echec(self):
         # Mémoire manquante plusieurs nuits de suite (factory photo en parallèle, #22) : l'expérience repasse encore.
@@ -432,7 +371,7 @@ class Etat(unittest.TestCase):
             r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
             self.assertIn("mémoire", r["hors_experience"])
             sortie.rename(sortie.with_name(f"banc-14-ppp-{n}"))
-        self.assertFalse((self.config["donnees"] / "faits.json").exists())
+        self.assertNotIn("14@", self.faits())
         self.assertFalse((self.config["donnees"] / "essais.json").exists())
 
     def test_cause_du_poste_durable_finit_en_cas_ordinaire(self):
@@ -440,28 +379,27 @@ class Etat(unittest.TestCase):
         for n in range(factory.POSTE_MAX + 2):
             sortie = self.fin(0, 14, "rrr", ecrire=False, hors="banc arrêté, mémoire libre sous 1.5 Go", poste=True)
             sortie.rename(sortie.with_name(f"banc-14-rrr-{n}"))
-        faits = json.loads((self.config["donnees"] / "faits.json").read_text(encoding="utf-8"))
-        self.assertIn("14@rrr", faits)
+        self.assertIn("14@rrr", self.faits())
 
     def test_analyse_coupee_sous_charge_ni_verdict_ni_retenue(self):
         # Un score existe, mais des vidéos n'ont pas été analysées sous la charge du poste : pas de verdict.
-        sortie = self.fin(70.0, 14, "qqq", hors="2 vidéo(s) non analysée(s), processeur à 95 %", poste=True)
+        sortie = self.fin(70, 14, "qqq", hors="2 vidéo(s) non analysée(s), processeur à 95 %", poste=True)
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
         self.assertIn("processeur", r["hors_experience"])
         self.assertNotIn("decision", r)
-        self.assertFalse((self.config["donnees"] / "champion.json").exists())
+        self.assertEqual(factory.champion_figures(self.config)["issue"], 12)
 
     def test_dernier_retenu_illisible_jamais_retenu(self):
-        Path(self.config["champion_initial"]).unlink()
-        sortie = self.fin(40.0, 14, "eee")
+        Path(factory.champion_figures(self.config)["score_json"]).unlink()
+        sortie = self.fin(90, 14, "eee")
         r = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
         self.assertIn("illisible", r["hors_experience"])
-        self.assertFalse((self.config["donnees"] / "champion.json").exists())
+        self.assertEqual(factory.champion_figures(self.config)["issue"], 12)
         with mock.patch("builtins.print"), self.assertRaises(SystemExit):
             factory.cmd_file(self.config)
 
     def test_commentaire_ecrit_une_seule_fois(self):
-        self.fin(58.0, 14, "aaa")
+        self.fin(58, 14, "aaa")
         commentaires = []
 
         def gh(*args, entree=None):
@@ -479,8 +417,8 @@ class Etat(unittest.TestCase):
         self.assertEqual(json.loads((self.config["donnees"] / "a-rapporter.json").read_text(encoding="utf-8")), [])
 
     def test_rapport_garde_ce_qui_echoue(self):
-        self.fin(58.0, 14, "aaa")
-        self.fin(50.0, 15, "bbb")
+        self.fin(58, 14, "aaa")
+        self.fin(50, 15, "bbb")
         appels = []
 
         def gh(*args, entree=None):
@@ -562,27 +500,36 @@ class Suivi(unittest.TestCase):
 
 
 class Publication(unittest.TestCase):
+    preparer = Etat.preparer
     fin = Etat.fin  # pas de sous-classe : les tests d'Etat ne repassent pas avec ce jeu
 
     def setUp(self):
-        Etat.setUp(self)
+        self.preparer()
         Path(self.config["champion_initial"]).write_text(json.dumps({**score(52.4), **JEU}), encoding="utf-8")
         prod = self.dossier / "prod.json"
         prod.write_text(json.dumps({**score(29.2), **JEU}), encoding="utf-8")
         self.config["prod"] = str(prod)
 
-    def fin_jeu(self, points: float, issue_n: int, commit: str) -> Path:
-        return self.fin(points, issue_n, commit, jeu=JEU)
-
-    def test_temps_de_l_experience_jusqu_au_classement(self):
-        # #25 : le temps et le mode du banc passent par le résultat de la nuit jusqu'à l'issue et au classement.
-        temps = {"mode": "tel", "temps": {"video_s": 334, "analyse": 20.6}, "attente_tel": {"attente_s": 3708, "video_type_s": 60.0}}
-        sortie = self.fin(58.0, 14, "a" * 40, jeu={**JEU, **temps})
-        resultat = json.loads((sortie / "resultat.json").read_text(encoding="utf-8"))
-        self.assertEqual({k: resultat["score"][k] for k in temps}, temps)
-        self.assertIn("mode tel (attente estimée sur tel : 62 min pour 1 min de vidéo)", factory.ligne_score(resultat))
-        md = factory.fichiers_suivi(self.config)["tester/leaderboard.md"]
-        self.assertIn("| tel | 20.6 | 3708 |", md)
+    def test_classement_des_figures(self):
+        temps = {"rapport_temps": {"mediane": 0.9, "pire": 1.4, "videos": 12}}
+        self.fin(55, 12, "a" * 40, branche="main")
+        self.fin(60, 14, "b" * 40, jeu=temps)
+        self.fin(50, 15, "c" * 40)
+        fichiers = factory.fichiers_suivi(self.config)
+        md = fichiers["tester/leaderboard.md"]
+        self.assertIn("F1 des figures nommées, sur 100", md)
+        self.assertIn("2 score lines at other hashes", md)  # les repères de l'ancien banc ne se comparent pas
+        self.assertIn("| rappel | precision | top3 | sauts | avec_salto | avec_vrille |", md)
+        self.assertIn("| 1 | #14/bbbbbbb | essai 14 : dernier retenu | 60 |", md)
+        self.assertIn("| serveur | 0.9 |", md)
+        self.assertIn("| 3 | #15/ccccccc | essai 15 | 50 |", md)
+        journal = [json.loads(l) for l in fichiers["clock/log.jsonl"].splitlines()]
+        self.assertEqual([(j["experiment"], j["kind"], j["outcome"]) for j in journal], [("#12", "nommage", "retenue"), ("#14", "nommage", "retenue"), ("#15", "nommage", "non retenue")])
+        self.assertEqual(journal[0]["duration_s"], 6000)
+        tout = "".join(v or "" for v in fichiers.values())
+        self.assertNotIn(str(self.dossier), tout)
+        self.assertNotIn(str(self.dossier).replace("\\", "\\\\"), tout)
+        self.assertNotIn('"v0"', tout)  # aucun compte par vidéo
 
     def test_reperes_et_dernier_retenu(self):
         fichiers = factory.fichiers_suivi(self.config)
@@ -592,22 +539,6 @@ class Publication(unittest.TestCase):
         self.assertIn("| 2 | prod/mediapipe |", md)
         self.assertEqual(len(fichiers["tester/scores.jsonl"].splitlines()), 2)
         self.assertIsNone(fichiers["clock/stopped"])
-
-    def test_experience_retenue_et_journal(self):
-        self.fin_jeu(58.0, 14, "a" * 40)
-        self.fin_jeu(57.0, 15, "b" * 40)
-        fichiers = factory.fichiers_suivi(self.config)
-        md = fichiers["tester/leaderboard.md"]
-        self.assertIn("| 1 | #14/aaaaaaa | essai 14 : dernier retenu | 58 |", md)
-        self.assertIn("| 2 | #15/bbbbbbb | essai 15 | 57 |", md)
-        self.assertIn("retenu avant la factory", md)
-        self.assertNotIn("avant la factory (rtmpose-humanart + relecture) : dernier retenu", md)
-        journal = [json.loads(l) for l in fichiers["clock/log.jsonl"].splitlines()]
-        self.assertEqual([(j["run"], j["experiment"], j["outcome"]) for j in journal], [("banc", "#14", "retenue"), ("banc", "#15", "non retenue")])
-        self.assertEqual(journal[0]["duration_s"], 6000)
-        tout = "".join(v or "" for v in fichiers.values())
-        self.assertNotIn(str(self.dossier), tout)
-        self.assertNotIn(str(self.dossier).replace("\\", "\\\\"), tout)
 
     def test_banc_qui_repasse_au_journal(self):
         self.fin(0, 14, "ccc", ecrire=False, hors=r"banc non lancé : C:\x\y.json")

@@ -112,6 +112,14 @@ def lire_jeu(chemin: Path) -> dict:
     return jeu
 
 
+def garder_parties(parties: list[dict], noms: str) -> list[dict]:
+    voulues = [n.strip() for n in noms.split(",") if n.strip()]
+    inconnues = [n for n in voulues if n not in {p["nom"] for p in parties}]
+    if inconnues or not voulues:
+        sys.exit(f"jeu : partie(s) inconnue(s) : {', '.join(inconnues) or noms}")
+    return [p for p in parties if p["nom"] in voulues]
+
+
 def fichier_reference(partie: dict, i: str) -> Path:
     """Le `<id>.reference.json` d'une vidéo du jeu : `reference_reglage` (facultatif) pour une vidéo de réglage dont la
     référence a été calculée à part, `reference` sinon. Le banc ne juge que les vidéos jugées : il ne lit que `reference`."""
@@ -639,6 +647,7 @@ def main() -> None:
         type=float,
         help="facteur serveur → téléphone pour l'attente estimée (défaut : FACTEUR_TEL du moteur, s'il est mesuré)",
     )
+    p.add_argument("--parties", help="seulement ces parties du jeu, séparées par des virgules (la factory : club, son garde-fou)")
     p.add_argument("--port", type=int, default=5192)
     p.add_argument(
         "--racine",
@@ -648,6 +657,8 @@ def main() -> None:
     )
     a = p.parse_args()
     jeu = lire_jeu(a.jeu)
+    if a.parties:
+        jeu["parties"] = garder_parties(jeu["parties"], a.parties)
     a.sortie = a.sortie.resolve()
     a.sortie.mkdir(parents=True, exist_ok=True)
     verifier_corrections(jeu)

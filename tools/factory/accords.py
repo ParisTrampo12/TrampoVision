@@ -147,10 +147,10 @@ def creation_windows(pid: int) -> str | None:
         k.CloseHandle(h)
 
 
-def session_relecteur(nom: str, profil: Path | None = None, parents: dict[int, int] | None = None, pid: int | None = None, creation=None) -> int:
+def session_relecteur(nom: str, profil: Path | None = None, parents: dict[int, int] | None = None, pid: int | None = None, creation=None, quoi: str = "accorder") -> int:
     """Le pid de la session Claude Code nommée `nom` dont ce processus descend ; sinon Refus. Le pid doit encore être celui
     de la session : l'heure de création du processus est celle notée dans le fichier (`procStart`), un pid réutilisé après
-    la fin de la session ne compte pas."""
+    la fin de la session ne compte pas. `quoi` : la commande réservée (accorder, importer, test scellé), pour le message."""
     profil = Path(profil or os.environ.get("USERPROFILE") or Path.home())
     sessions: dict[int, str] = {}
     for d in profil.glob(".claude*"):
@@ -162,7 +162,7 @@ def session_relecteur(nom: str, profil: Path | None = None, parents: dict[int, i
             except (OSError, ValueError):
                 continue
     if not sessions:
-        raise Refus(f"accorder : aucune session « {nom} » ouverte sur ce poste")
+        raise Refus(f"{quoi} : aucune session « {nom} » ouverte sur ce poste")
     creation = creation or creation_windows
     parents = parents_windows() if parents is None else parents
     n, vus = pid or os.getpid(), set()
@@ -171,7 +171,7 @@ def session_relecteur(nom: str, profil: Path | None = None, parents: dict[int, i
             return n
         vus.add(n)
         n = parents.get(n)
-    raise Refus(f"accorder : ce processus ne descend pas de la session « {nom} » (seul le relecteur accorde)")
+    raise Refus(f"{quoi} : ce processus ne descend pas de la session « {nom} » (réservé au relecteur)")
 
 
 # --- écrire un accord -----------------------------------------------------------------------------------------------------

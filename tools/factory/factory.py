@@ -4,16 +4,15 @@ Une expérience est une issue ouverte du dépôt avec les labels `factory` et `c
 porte un bloc de réglages :
 
     ```factory
-    branche: factory/choix-sauteur-aqa
-    moteur: rtmpose-humanart
-    relecture: oui
+    branche: factory/classifieur-facteurs
+    etage: nommage
     ```
 
-`branche` est la branche du dépôt qui porte le code à essayer (`main` si absente) ; `moteur` et `relecture` sont ceux de
-`make banc` (rtmpose-humanart et oui si absents). L'expérience est prête quand la branche existe sur GitHub. La nuit,
-tools/factory/nuit.ps1 la passe au banc (tools/reference/banc.py) contre le dernier retenu, puis ce script décide et écrit
-une ligne de score dans l'issue : l'écart avec le dernier retenu (qui décide) et avec la version en prod (config `prod`, le
-progrès réel). La factory ne fusionne rien : l'issue passe en `statut:à-valider`.
+`branche` est la branche du dépôt qui porte le code à essayer (`main` si absente) ; `etage` dit ce qui change : « nommage » (poses
+en cache, passage court) ou « amont » (poses recalculées en natif). L'expérience est prête quand la branche existe sur GitHub.
+La nuit, tools/factory/nuit.ps1 la fait juger (tools/factory/juge.py : F1 des figures nommées contre les notes des coachs, #53)
+contre le dernier retenu, puis ce script décide et écrit une ligne de score dans l'issue. Sans notes sur le poste, rien n'est
+lancé et aucun score n'est annoncé. La factory ne fusionne rien : l'issue passe en `statut:à-valider`.
 
     python factory.py file --config <config.json>                 la prochaine expérience prête (JSON), ou rien
     python factory.py debut --config <config.json> --issue N        l'issue passe en statut:en-cours
@@ -37,7 +36,6 @@ import argparse
 import json
 import os
 import re
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -46,18 +44,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import accords  # noqa: E402
+import figures  # noqa: E402
+import jeux  # noqa: E402
 import suivi  # noqa: E402
-
-# Règle de la décision du 10/12 (ParisTrampo12/TrampoVision#13) : une expérience est retenue si elle gagne au moins 2 points
-# sur le dernier retenu, sans qu'aucune composante recule de plus de 0,05. Moins de 2 points ne départagent pas deux versions
-# (bruit du jeu, tools/reference/README.md).
-GAIN_MIN = 2.0
-RECUL_MAX = 0.05
-# Le temps de calcul dans la règle (15/12, #50) : variation de la médiane, sur les vidéos du jeu, du rapport temps d'analyse /
-# durée de la vidéo, contre le dernier retenu. Mesuré sur le serveur du banc, pas sur iPhone.
-RALENTI_MAX = 20.0  # % : au-delà, une expérience n'est pas retenue, même avec +2 points
-ACCELERE_MIN = 20.0  # % : ce que doit gagner une expérience `but: vitesse` (10 % était dans le bruit du poste)
-PERTE_VITESSE_MAX = 0.5  # points qu'une expérience `but: vitesse` peut perdre, contre le meilleur score atteint par un retenu
 
 LABEL_FILE = "factory"
 LABEL_OK = "claude:ok"
@@ -65,14 +54,12 @@ LABEL_EN_COURS = "statut:en-cours"
 LABEL_A_VALIDER = "statut:à-valider"
 LABEL_RECHERCHE = "recherche"  # issue ouverte par le researcher (#39, recherche.py)
 
-DEFAUTS = {"branche": "main", "moteur": "rtmpose-humanart", "relecture": "oui", "mode": "tel", "but": "justesse"}
-# Où tourne le calcul de l'expérience (#25, docs/attente-telephone.md) : affiché avec son temps, jamais un critère de décision.
-MODES = ("tel", "serveur")
-# Ce que vise l'expérience, donc la règle qui la juge (#50) : le score, ou le temps de calcul à score égal.
+DEFAUTS = {"branche": "main", "etage": "", "but": "justesse"}
+# Ce qui change dans l'expérience (#53) : le nommage seul, sur des poses en cache, ou l'amont (détecteur, suivi, pose, découpage).
+ETAGES = ("nommage", "amont")
+# Ce que vise l'expérience, donc la règle qui la juge (#50) : les figures justes, ou le temps de calcul à justesse égale.
 BUTS = ("justesse", "vitesse")
-OUI = {"oui", "on", "1", "true", "vrai"}
-NON = {"non", "off", "0", "false", "faux"}
-# Une branche et un moteur passent sur une ligne de commande : rien d'autre que ces caractères.
+# Une branche passe sur une ligne de commande : rien d'autre que ces caractères.
 SUR = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
@@ -92,211 +79,109 @@ def lire_spec(corps: str) -> dict | None:
         if not sep or cle not in DEFAUTS:
             raise ValueError(f"ligne inconnue dans le bloc factory : « {ligne} »")
         spec[cle] = valeur
-    for cle in ("branche", "moteur"):
-        if not SUR.match(spec[cle]) or spec[cle].startswith("-") or ".." in spec[cle]:
-            raise ValueError(f"{cle} invalide : « {spec[cle]} »")
-    relecture = spec["relecture"].lower()
-    if relecture not in OUI | NON:
-        raise ValueError(f"relecture : oui ou non, pas « {spec['relecture']} »")
-    spec["relecture"] = relecture in OUI
-    spec["mode"] = spec["mode"].lower()
-    if spec["mode"] not in MODES:
-        raise ValueError(f"mode : tel ou serveur, pas « {spec['mode']} »")
+    if not SUR.match(spec["branche"]) or spec["branche"].startswith("-") or ".." in spec["branche"]:
+        raise ValueError(f"branche invalide : « {spec['branche']} »")
+    spec["etage"] = spec["etage"].lower()
+    if spec["etage"] not in ETAGES:
+        raise ValueError(f"etage : nommage ou amont, à préciser (#53), pas « {spec['etage']} »")
     spec["but"] = spec["but"].lower()
     if spec["but"] not in BUTS:
         raise ValueError(f"but : justesse ou vitesse, pas « {spec['but']} »")
+    if spec["but"] == "vitesse" and spec["etage"] != "amont":
+        raise ValueError("but: vitesse demande l'étage amont : le nommage relit des poses en cache")
     return spec
 
 
-def temps_par_video(score: dict | None) -> dict[tuple, float]:
-    """Le rapport temps d'analyse / durée de la vidéo de chaque vidéo chronométrée d'un score.json, par (partie, id)."""
-    return {
-        (p.get("nom"), l.get("id")): l["temps"]["analyse"]
-        for p in (score or {}).get("parties") or []
-        for l in p.get("lignes") or []
-        if (l.get("temps") or {}).get("analyse") is not None
-    }
-
-
-def rapport_temps(score: dict | None) -> dict | None:
-    """Médiane et pire, sur les vidéos, du rapport temps d'analyse / durée de la vidéo : celui de score.json (`rapport_temps`,
-    écrit par banc.py), ou recalculé du détail par vidéo d'un banc d'avant #50. None sans temps par vidéo."""
-    if (score or {}).get("rapport_temps"):
-        return score["rapport_temps"]
-    rapports = list(temps_par_video(score).values())
-    if not rapports:
-        return None
-    return {"mediane": round(statistics.median(rapports), 2), "pire": max(rapports), "videos": len(rapports)}
-
-
-def variation_temps(nouveau: dict, contre: dict | None) -> float | None:
-    """De combien la médiane du rapport de temps change, en % (positif : plus lent), sur les vidéos chronométrées des deux
-    côtés : une vidéo lente analysée par une seule des deux versions ne doit pas passer pour un écart de vitesse. None sans
-    vidéo commune."""
-    avant, apres = temps_par_video(contre), temps_par_video(nouveau)
-    communes = avant.keys() & apres.keys()
-    reference = statistics.median(avant[v] for v in communes) if communes else 0
-    if not reference:
-        return None
-    return (statistics.median(apres[v] for v in communes) / reference - 1) * 100
-
-
-def decider(
-    nouveau: dict,
-    contre: dict | None,
-    gain_min: float = GAIN_MIN,
-    recul_max: float = RECUL_MAX,
-    but: str = "justesse",
-    meilleur: float | None = None,
-) -> dict:
-    """Retenue ou non, contre le score.json du dernier retenu (`contre`). Sans dernier retenu, la première mesure est retenue.
-    Une composante du dernier retenu absente de la nouvelle mesure compte comme un recul : elle ne peut pas être vérifiée.
-    Le temps de calcul (#50) : une expérience ordinaire ne ralentit pas la médiane de plus de RALENTI_MAX ; une expérience
-    `but: vitesse` l'accélère d'au moins ACCELERE_MIN sans perdre plus de PERTE_VITESSE_MAX point sur le
-    `meilleur` score atteint par un retenu (à défaut, celui du dernier) : d'une expérience de vitesse à l'autre, les pertes ne
-    se cumulent pas."""
-    if contre is None:
-        return {"retenue": True, "ecart": None, "reculs": [], "raison": "première mesure"}
-    ecart = round(nouveau["score"] - contre["score"], 1)
-    if contre.get("jeu") != nouveau.get("jeu"):
-        # Deux juges différents : l'écart ne dit rien du code. Changer de jeu, c'est changer aussi le dernier retenu.
-        raison = f"jugé sur le jeu {nouveau.get('jeu')}, le dernier retenu sur {contre.get('jeu')} : pas comparable"
-        return {"retenue": False, "ecart": ecart, "reculs": [], "raison": raison}
-    reculs = []
-    for cle, avant in (contre.get("composantes") or {}).items():
-        apres = (nouveau.get("composantes") or {}).get(cle)
-        if apres is None:
-            reculs.append({"composante": cle, "avant": avant, "apres": None})
-        elif avant - apres > recul_max + 1e-9:
-            reculs.append({"composante": cle, "avant": avant, "apres": apres})
-    variation = variation_temps(nouveau, contre)
-    temps = "temps de calcul non comparé (mesure absente)" if variation is None else f"temps de calcul médian {variation:+.1f} %"
-    retenue = False
-    if reculs:
-        raison = "recul de " + ", ".join(r["composante"] for r in reculs)
-    elif but == "vitesse":
-        sommet = max(contre["score"], meilleur or 0)
-        perte = round(sommet - nouveau["score"], 1)
-        if perte > PERTE_VITESSE_MAX + 1e-9:
-            raison = f"perte de {perte:.1f} point(s) sur le meilleur score ({sommet}), {PERTE_VITESSE_MAX:g} au plus pour une expérience de vitesse"
-        elif variation is None:
-            raison = temps
-        elif variation > -ACCELERE_MIN + 1e-9:
-            raison = f"{temps}, il faut au moins {ACCELERE_MIN:g} % de moins"
-        else:
-            retenue, raison = True, f"{temps}, score {ecart:+.1f}, aucune composante en recul de plus de {recul_max:g}"
-    elif ecart < gain_min - 1e-9:
-        raison = f"gain {ecart:+.1f} < {gain_min:g} points"
-    elif variation is not None and variation > RALENTI_MAX + 1e-9:
-        raison = f"gain {ecart:+.1f} points mais {temps}, {RALENTI_MAX:g} % de plus au maximum"
-    else:
-        retenue, raison = True, f"gain {ecart:+.1f} points, aucune composante en recul de plus de {recul_max:g}, {temps}"
-    variation = None if variation is None else round(variation, 1)
-    return {"retenue": retenue, "ecart": ecart, "reculs": reculs, "raison": raison, "variation_temps": variation}
-
-
-def contre_prod(nouveau: dict, prod: dict | None) -> dict | None:
-    """L'écart avec la version en prod (décision du 10/12, #13 : le moteur par défaut de l'appli, mediapipe), mesurée sur le même
-    jeu : le progrès réel, à côté de l'écart avec le dernier retenu qui, lui, décide. Sans mesure de la prod, None ; sur un autre
-    jeu, pas d'écart (deux juges différents)."""
-    if not isinstance(prod, dict) or not isinstance(prod.get("score"), (int, float)):
-        return None
-    comparable = prod.get("jeu") == nouveau.get("jeu")
-    return {
-        "score": prod["score"],
-        "composantes": prod.get("composantes") or {},
-        "ecart": round(nouveau["score"] - prod["score"], 1) if comparable else None,
-        "jeu": prod.get("jeu"),
-        "rapport_temps": rapport_temps(prod),
-    }
-
-
 def resume(resultat: dict) -> str:
-    """Une ligne pour le compte rendu de la nuit : le score, contre le dernier retenu (le verdict) et contre la prod (le progrès réel)."""
+    """Une ligne pour le compte rendu de la nuit : le F1, contre le dernier retenu."""
     if resultat.get("echec"):
         return f"échec : {resultat['echec']}"
     if resultat.get("hors_experience"):
         return f"repasse après la pause : {resultat['hors_experience']}"
-    s, c, d, p = resultat["score"], resultat.get("contre"), resultat["decision"], resultat.get("prod")
-    texte = f"{s['score']}/100"
-    texte += f", {d['ecart']:+.1f} contre le dernier retenu ({c['score']})" if c else ""
-    texte += f" : {'retenue' if d['retenue'] else 'non retenue'} ({d['raison']})"
-    if p:
-        texte += f" ; {p['ecart']:+.1f} contre la prod ({p['score']})" if p["ecart"] is not None else f" ; prod mesurée sur un autre jeu ({p['jeu']})"
-    return texte
+    s, c, d = resultat["score"], resultat.get("contre"), resultat["decision"]
+    texte = f"F1 des figures nommées {s['score']}/100"
+    texte += f", {d['ecart']:+.1f} contre le dernier retenu ({c['score']})" if c and d["ecart"] is not None else ""
+    return texte + f" : {'retenue' if d['retenue'] else 'non retenue'} ({d['raison']})"
 
 
-def en_minutes(secondes: float) -> str:
-    """« 45 s », « 1 min », « 62 min » (arrondi à la minute au-delà de 2 min)."""
-    if secondes < 120:
-        return "1 min" if secondes == 60 else f"{round(secondes)} s"
-    return f"{round(secondes / 60)} min"
+NOMS_COMPOSANTES = {
+    "rappel": "figures notées bien nommées",
+    "precision": "sauts rendus bien nommés",
+    "top3": "bonne figure dans les trois premières",
+    "sauts": "sauts notés retrouvés",
+    "saltos": "étage saltos",
+    "sens": "étage sens",
+    "vrilles": "étage vrilles",
+    "position": "étage position",
+    "avec_salto": "figures avec salto bien nommées",
+    "avec_vrille": "figures avec vrille bien nommées",
+}
+# Le numérateur et le dénominateur de chaque composante dans les effectifs (figures.compter).
+FRACTIONS = {
+    "rappel": ("justes", "notees"),
+    "precision": ("justes", "rendus"),
+    "top3": ("top3", "notees"),
+    "sauts": ("retrouves", "notees"),
+    **{e: (f"{e}_ok", f"{e}_n") for e in ("saltos", "sens", "vrilles", "position")},
+    "avec_salto": ("salto_ok", "salto_n"),
+    "avec_vrille": ("vrille_ok", "vrille_n"),
+}
 
 
-def ligne_temps(resultat: dict) -> str | None:
-    """Le rapport temps d'analyse / durée de la vidéo (#50) : médiane et pire, pour l'expérience, le dernier retenu et la prod."""
-    if not rapport_temps(resultat["score"]):
-        return None
-    mesures = [("cette expérience", resultat["score"]), ("dernier retenu", resultat.get("contre")), ("prod", resultat.get("prod"))]
-    textes = []
-    for nom, mesure in mesures:
-        if mesure:
-            r = rapport_temps(mesure)
-            textes.append(f"{nom} {r['mediane']:g} (pire {r['pire']:g})" if r else f"{nom} non mesuré")
-    return (
-        "Temps d'analyse / durée de la vidéo, médiane des vidéos : " + ", ".join(textes)
-        + ". Mesuré sur le serveur du banc, pas sur iPhone : un repère, pas l'attente réelle."
-    )
+def tableau_figures(s: dict, contre: dict | None = None) -> str:
+    """Les composantes et leurs effectifs, en agrégats seulement : publiable."""
+    pourcent = lambda x: "" if x is None else f"{100 * x:.1f} %"  # noqa: E731
+    e, avant = s["effectifs"], (contre or {}).get("composantes") or {}
+    texte = ["| mesure | valeur | effectif |" + (" dernier retenu |" if contre else ""), "|---|---|---|" + ("---|" if contre else "")]
+    texte.append(f"| **F1 des figures nommées** | **{s['score']}** | {s['videos']} vidéos |" + (f" {contre['score']} |" if contre else ""))
+    for k, nom in NOMS_COMPOSANTES.items():
+        if k in s["composantes"]:
+            ok, n = FRACTIONS[k]
+            texte.append(f"| {nom} | {pourcent(s['composantes'][k])} | {e[ok]}/{e[n]} |" + (f" {pourcent(avant.get(k))} |" if contre else ""))
+    texte += [
+        "",
+        f"Sauts rendus : {e['rendus']}, dont {e['rates_rendus']} sur un extrait noté raté et {e['sans_note']} sans note en face"
+        " (la page de notation ne montre que les sauts qu'un moteur précédent avait découpés : un vrai saut jamais noté compte ici comme en trop).",
+    ]
+    if e["neutres"]:
+        texte.append(f"Extraits neutres (avis partagés, pas sûr, figure incomplète) : {e['neutres']}, comptés nulle part.")
+    return "\n".join(texte)
+
+
+def ligne_temps(s: dict, contre: dict | None) -> str:
+    """Le temps de calcul natif contre sa cible, la durée de la vidéo ; ou ce qui manque pour le dire."""
+    r, avant = s.get("rapport_temps"), (contre or {}).get("rapport_temps")
+    if r:
+        texte = f"Temps de calcul natif / durée de la vidéo : médiane {r['mediane']:g} (pire {r['pire']:g}), cible {figures.TEMPS_MAX:g} au plus"
+        return texte + (f" ; dernier retenu {avant['mediane']:g}." if avant else ".")
+    seul = f" ; le nommage seul, apprentissage compris : {s['rapport_nommage']:g}" if s.get("rapport_nommage") is not None else ""
+    return f"Temps de calcul natif non mesuré (poses en cache, calculées dans le navigateur){seul}."
 
 
 def ligne_score(resultat: dict) -> str:
-    """Le commentaire du matin dans l'issue : score, écart, composantes, verdict. Rien que des agrégats : ni id de vidéo, ni
+    """Le commentaire du matin dans l'issue : F1, écart, composantes, verdict. Rien que des agrégats : ni id de vidéo, ni
     chemin, ni nom (le fork est public)."""
-    s, c, d, p = resultat["score"], resultat.get("contre"), resultat["decision"], resultat.get("prod")
-    verdict = "**retenue**" if d["retenue"] else "non retenue"
+    s, c, d = resultat["score"], resultat.get("contre"), resultat["decision"]
     texte = [
-        f"**Factory, créneau du {resultat['nuit']}** : score **{s['score']}/100**"
-        + (f" contre {c['score']} (dernier retenu{', #' + str(c['issue']) if c.get('issue') else ''}), écart {d['ecart']:+.1f}" if c else "")
-        + f" : {verdict} ({d['raison']}).",
+        f"**Factory, créneau du {resultat['nuit']}** : F1 des figures nommées **{s['score']}/100**"
+        + (f" contre {c['score']} (dernier retenu{', #' + str(c['issue']) if c.get('issue') else ''})" if c else "")
+        + (f", écart {d['ecart']:+.1f}" if d["ecart"] is not None else "")
+        + f" : {'**retenue**' if d['retenue'] else 'non retenue'} ({d['raison']}).",
         "",
-    ]
-    if p:
-        texte += [
-            (
-                f"Contre la version en prod (mediapipe, {p['score']}/100 sur le même jeu) : **{p['ecart']:+.1f}**, le progrès réel ;"
-                " le verdict, lui, se prend contre le dernier retenu "
-                + ("(`but: vitesse` : plus rapide à score égal)." if resultat.get("but") == "vitesse" else "(+2 points au moins, pour ne pas reculer).")
-            )
-            if p["ecart"] is not None
-            else f"Version en prod mesurée sur un autre jeu ({p['jeu']}) : pas d'écart."
-        ]
-        texte += [""]
-    texte += [
-        f"Commit `{resultat['commit'][:7]}`, moteur {resultat['moteur']}" + (" + relecture des vols" if resultat["relecture"] else "")
-        + f", {s['analysees']}/{s['videos']} vidéos analysées"
-        + (f", {s['calcul_par_s_video']} s de calcul par s de vidéo" if s.get("calcul_par_s_video") else "")
-        + f", mode {s.get('mode') or 'tel'}"
-        + (
-            f" (attente estimée sur tel : {en_minutes(s['attente_tel']['attente_s'])} pour {en_minutes(s['attente_tel']['video_type_s'])} de vidéo)"
-            if s.get("attente_tel")
-            else ""
-        )
+        f"Commit `{resultat['commit'][:7]}`, étage {s['etage']}, {s['analysees']}/{s['videos']} vidéos analysées, jugées au réglage en validation"
+        " croisée par séance"
         + (f", {resultat['duree_min']} min" if resultat.get("duree_min") else "")
         + (f", mémoire {resultat['memoire_go']} Go au plus" if resultat.get("memoire_go") else "")
+        + f". F1 rééchantillonné par vidéo, intervalle à 95 % : {s['ic95'][0]:g} à {s['ic95'][1]:g}"
+        + (f" ; gain : {d['gain_ic95'][0]:+g} à {d['gain_ic95'][1]:+g}" if d.get("gain_ic95") else "")
         + ".",
-        *(["", temps] if (temps := ligne_temps(resultat)) else []),
         "",
-        "| composante | mesure | dernier retenu |" + (" prod |" if p else ""),
-        "|---|---|---|" + ("---|" if p else ""),
+        ligne_temps(s, c),
+        "",
+        tableau_figures(s, c),
     ]
-    avant = (c or {}).get("composantes") or {}
-    enprod = (p or {}).get("composantes") or {}
-    for cle in dict.fromkeys([*s["composantes"], *avant]):
-        apres = s["composantes"].get(cle)
-        ligne = f"| {cle} | {'' if apres is None else f'{apres:.3f}'} | {'' if cle not in avant else f'{avant[cle]:.3f}'} |"
-        if p:
-            ligne += f" {'' if cle not in enprod else f'{enprod[cle]:.3f}'} |"
-        texte.append(ligne)
+    if s.get("garde_fou"):
+        texte += ["", "Garde-fou du club (sans poids) : " + ", ".join(f"{k} {s['garde_fou'][k]:.3f}" for k in figures.GARDE_FOU if k in s["garde_fou"]) + "."]
     if resultat.get("hors_lignee"):
         texte += ["", "Attention : ce commit ne contient pas le dernier retenu ; l'écart mêle les deux changements."]
     texte += ["", "La factory ne fusionne rien : à valider (`statut:à-valider`). Détail par vidéo hors du dépôt."]
@@ -326,8 +211,32 @@ def ecrire_json(chemin: Path, valeur) -> None:
     tmp.replace(chemin)
 
 
+def champion_figures(config: dict) -> dict | None:
+    """Le dernier retenu sur les figures nommées (#53) : {score_json, commit, issue, jeu, meilleur, poses}. `meilleur` : le plus
+    haut F1 (0 à 1) d'un retenu sur ce jeu ; `poses` : le dossier de ses poses natives, s'il vient de l'étage « amont »."""
+    return lire_json(config["donnees"] / "champion-figures.json", None)
+
+
+def cle_fait(issue: int, commit: str, jeu: str | None) -> str:
+    return f"{issue}@{commit}@{jeu}"
+
+
+def deja_jugee(config: dict, issue: int, commit: str, jeu: str | None) -> bool:
+    return cle_fait(issue, commit, jeu) in lire_json(config["donnees"] / "faits-figures.json", {})
+
+
+def attend_le_depart(champ: dict | None, jeu: str, exp: dict, commit: str) -> str | None:
+    """Rien ne se juge contre rien : sur un jeu sans dernier retenu, seule passe la mesure de départ (`main`, ou le dernier retenu
+    d'avant, remesuré)."""
+    if champ and champ.get("jeu") == jeu:
+        return None
+    if exp["branche"] == "main" or (champ and champ.get("commit") == commit):
+        return None
+    return "attend la mesure de départ (E0 : une issue factory avec branche main) sur le jeu de figures actuel"
+
+
 def champion(config: dict) -> dict | None:
-    """Le dernier retenu : {score_json, commit, issue, meilleur}, `meilleur` étant le plus haut score des retenus jusqu'à lui
+    """Le dernier retenu de l'ancien banc (score sur 100, jusqu'au 23/12), gardé pour l'historique du suivi et le garde-fou du club : {score_json, commit, issue, meilleur}, `meilleur` étant le plus haut score des retenus jusqu'à lui
     (absent avant le 15/12 : le sien, chaque retenu ayant alors battu le précédent). Au départ, celui de la config (`champion_initial`)."""
     etat = lire_json(config["donnees"] / "champion.json", None)
     if etat is None and config.get("champion_initial"):
@@ -419,30 +328,36 @@ def refus_relecture(config: dict, issue: dict, commit: str | None, lus: list[dic
 
 
 def cmd_file(config: dict) -> None:
-    champ = champion(config)
-    if champ and not Path(champ["score_json"]).exists():
+    jeu, absent = jeux.charger(config)
+    champ = champion_figures(config)
+    if jeu and champ and champ.get("jeu") == jeu["nom"] and not Path(champ["score_json"]).exists():
         # Rien ne se lance sans le dernier retenu : la mesure serait jugée contre rien.
         sys.exit(f"dernier retenu introuvable : {champ['score_json']}")
     sortie = json.loads(
         gh("issue", "list", "-R", config["depot"], "--state", "open", "--label", LABEL_FILE, "--limit", "100", "--json", "number,title,body,labels")
     )
-    faits = lire_json(config["donnees"] / "faits.json", {})
     if accords.exige(config):
         _passe_en_cours(config)  # nettoie une passe morte : sinon aucun accord ne compterait
     pretes, signalees = candidates(sortie)
     attente = list(signalees)
+    if jeu is None:
+        # Le dire clairement, et n'annoncer aucun score (#53).
+        attente += [{"issue": e["issue"], "titre": e["titre"], "raison": absent} for e in pretes]
+        print(json.dumps({"attente": attente, "bloque": absent}, ensure_ascii=False))
+        return
     par_numero = {i["number"]: i for i in sortie}
     lus = accords.lire(config)
     for exp in pretes:
         commit = branche_existe(config["depot"], exp["branche"])
-        if not commit:
-            attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": f"branche {exp['branche']} absente : à préparer"})
-            continue
-        refus = refus_relecture(config, par_numero[exp["issue"]], commit, lus)
+        refus = (
+            f"branche {exp['branche']} absente : à préparer"
+            if not commit
+            else refus_relecture(config, par_numero[exp["issue"]], commit, lus) or attend_le_depart(champ, jeu["nom"], exp, commit)
+        )
         if refus:
             attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": refus})
             continue
-        if f"{exp['issue']}@{commit}" in faits:
+        if deja_jugee(config, exp["issue"], commit, jeu["nom"]):
             continue
         print(json.dumps({**exp, "commit": commit, "attente": attente}, ensure_ascii=False))
         return
@@ -515,15 +430,24 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     est traitée comme les autres (verdict sur le score, ou essai compté), pour qu'elle finisse au rapport (#22)."""
     donnees = config["donnees"]
     score_json = a.sortie / "score.json"
-    champ = champion(config)
-    contre = lire_json(Path(champ["score_json"]), None) if champ else None
+    score = lire_json(score_json, None)
+    champ = champion_figures(config)
+    # La cause écrite par juge.py (publiable) quand il n'a pas pu juger.
+    cause = lire_json(a.sortie / "cause.json", None) if score is None else None
+    if cause and not a.hors_experience:
+        a.hors_experience, a.poste = cause["cause"], bool(cause.get("poste")) or getattr(a, "poste", False)
+    # Un dernier retenu sur un autre jeu ne juge rien : la file n'a laissé passer que la mesure de départ (attend_le_depart).
+    depart = score is not None and (champ is None or champ.get("jeu") != score["jeu"])
+    contre = None if champ is None or depart else lire_json(Path(champ["score_json"]), None)
     hors = a.hors_experience
-    if champ and contre is None and not hors:
+    if depart and not hors and (refus := attend_le_depart(champ, score["jeu"], {"branche": a.branche}, a.commit)):
+        hors = refus
+    elif champ and not depart and contre is None and not hors:
         # Sans le dernier retenu, la mesure serait retenue d'office (« première mesure ») : jamais.
         hors = f"dernier retenu illisible ({Path(champ['score_json']).name})"
     elif getattr(a, "poste", False) and hors and compter_poste(donnees, f"{a.issue}@{a.commit}") <= POSTE_MAX:
         pass  # le poste, pas l'expérience : ni essai compté, ni verdict (POSTE_MAX nuits au plus, puis le cas ordinaire)
-    elif not score_json.exists():
+    elif score is None:
         # Un banc sans score peut venir du poste (base absente, port pris, créneau dépassé) autant que du code : la première
         # fois, l'expérience repasse au passage suivant ; la deuxième sur le même commit, c'est un échec rapporté.
         essais = lire_json(donnees / "essais.json", {})
@@ -545,8 +469,7 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         "sortie": str(a.sortie),
         "duree_min": a.duree_min,
         "memoire_go": a.memoire_go,
-        "moteur": a.moteur,
-        "relecture": a.relecture,
+        "etage": a.etage,
         "but": getattr(a, "but", None) or DEFAUTS["but"],
     }
     if hors:
@@ -559,44 +482,33 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
             print(f"[factory] issue {a.issue} : {e}", file=sys.stderr, flush=True)
         print(json.dumps({"issue": a.issue, "hors_experience": hors, "resume": resume(resultat)}, ensure_ascii=False))
         return
-    if not score_json.exists():
-        resultat["echec"] = f"{getattr(a, 'cause', None) or 'pas de score'}, deux bancs de suite (voir le journal de la factory)"
+    if score is None:
+        resultat["echec"] = f"{getattr(a, 'cause', None) or 'pas de score'}, deux passages de suite"
     else:
-        score = json.loads(score_json.read_text(encoding="utf-8"))
-        resultat["score"] = {k: score[k] for k in ("score", "composantes", "videos", "analysees", "calcul_par_s_video")}
-        # Le temps par étape (#25) : affiché dans l'issue et au classement. Seule la médiane du rapport (#50) entre dans la décision.
-        resultat["score"].update({k: score[k] for k in ("temps", "mode", "attente_tel") if score.get(k) is not None})
-        resultat["score"]["rapport_temps"] = rapport_temps(score)
-        resultat["contre"] = (
-            {
-                "score": contre["score"],
-                "composantes": contre["composantes"],
-                "issue": champ.get("issue"),
-                "rapport_temps": rapport_temps(contre),
-            }
-            if contre
-            else None
-        )
-        resultat["decision"] = decider(score, contre, but=resultat["but"], meilleur=champ.get("meilleur") if champ else None)
-        # La version en prod (config « prod ») : un repère affiché, jamais un critère de décision.
-        try:
-            prod = lire_json(Path(config["prod"]), None) if config.get("prod") else None
-        except (OSError, ValueError) as e:
-            # Un repère illisible ne coûte pas la nuit : la ligne de score part sans lui.
-            print(f"[factory] prod illisible : {e}", file=sys.stderr, flush=True)
-            prod = None
-        resultat["prod"] = contre_prod(score, prod)
-        resultat["hors_lignee"] = bool(champ and champ.get("commit") and not a.contient_champion)
+        gardes = ("score", "f1", "composantes", "effectifs", "videos", "analysees", "etage", "ic95", "rapport_temps", "rapport_nommage", "garde_fou")
+        resultat["score"] = {k: score[k] for k in gardes if score.get(k) is not None}
+        resultat["contre"] = {k: contre.get(k) for k in ("score", "composantes", "rapport_temps")} | {"issue": champ.get("issue")} if contre else None
+        resultat["decision"] = figures.decider(score, contre, but=resultat["but"], meilleur=champ.get("meilleur") if contre else None)
+        resultat["hors_lignee"] = bool(contre and champ.get("commit") and not a.contient_champion)
         if resultat["decision"]["retenue"]:
-            meilleur = max(score["score"], contre["score"] if contre else 0, (champ or {}).get("meilleur") or 0)
             ecrire_json(
-                donnees / "champion.json", {"score_json": str(score_json), "commit": a.commit, "issue": a.issue, "meilleur": meilleur}
+                donnees / "champion-figures.json",
+                {
+                    "score_json": str(score_json),
+                    "commit": a.commit,
+                    "issue": a.issue,
+                    "jeu": score["jeu"],
+                    "meilleur": max(score["f1"], (champ.get("meilleur") or contre["f1"]) if contre else 0),
+                    "poses": score.get("poses") or (champ or {}).get("poses"),
+                },
             )
     ecrire_json(a.sortie / "resultat.json", resultat)
     noter_journal(donnees, suivi.journal_banc(resultat, a.titre or f"#{a.issue}", resume(resultat), maintenant))
-    faits = lire_json(donnees / "faits.json", {})
-    faits[f"{a.issue}@{a.commit}"] = str(a.sortie)
-    ecrire_json(donnees / "faits.json", faits)
+    # Sans score, le jeu est celui du poste : l'échec vaut pour lui.
+    nom_jeu = score["jeu"] if score else (jeux.charger(config)[0] or {}).get("nom")
+    faits = lire_json(donnees / "faits-figures.json", {})
+    faits[cle_fait(a.issue, a.commit, nom_jeu)] = str(a.sortie)
+    ecrire_json(donnees / "faits-figures.json", faits)
     a_rapporter = lire_json(donnees / "a-rapporter.json", [])
     a_rapporter.append(str(a.sortie / "resultat.json"))
     ecrire_json(donnees / "a-rapporter.json", a_rapporter)
@@ -723,7 +635,7 @@ def mesures_suivi(config: dict) -> tuple[list[dict], str | None]:
     """Toutes les mesures à publier et le hash du problème courant (celui du dernier retenu). Les repères (prod, dernier
     retenu avant la factory) en font partie, pour situer les expériences sur la page."""
     donnees = config["donnees"]
-    champ = champion(config)
+    champ, actuel = champion(config), champion_figures(config)
     mesures, courant = [], None
     reperes = [
         ("champion_initial", "retenu", "rtmpose-humanart", "dernier retenu avant la factory (rtmpose-humanart + relecture)"),
@@ -745,7 +657,7 @@ def mesures_suivi(config: dict) -> tuple[list[dict], str | None]:
             quoi += " : dernier retenu"
             courant = suivi.probleme(score)
         mesures.append(suivi.mesure(experience, modele, quoi, score, date_fichier(chemin)))
-    for sortie in lire_json(donnees / "faits.json", {}).values():
+    for sortie in [*lire_json(donnees / "faits.json", {}).values(), *lire_json(donnees / "faits-figures.json", {}).values()]:
         chemin = Path(sortie) / "resultat.json"
         try:
             resultat = lire_json(chemin, None)
@@ -763,7 +675,8 @@ def mesures_suivi(config: dict) -> tuple[list[dict], str | None]:
             mesures.append(suivi.echec(experience, modele, quoi, at, resultat["echec"]))
             continue
         score = {**resultat["score"], "jeu": score_json.get("jeu"), "poids": score_json.get("poids")}
-        if champ and champ.get("issue") == resultat["issue"] and champ.get("commit") == resultat.get("commit"):
+        retenu = actuel or champ
+        if retenu and retenu.get("issue") == resultat["issue"] and retenu.get("commit") == resultat.get("commit"):
             quoi += " : dernier retenu"
             courant = suivi.probleme(score)
         mesures.append(suivi.mesure(experience, modele, quoi, score, at))
@@ -791,7 +704,7 @@ def fichiers_suivi(config: dict) -> dict[str, str | None]:
         "README.md": (
             "# Suivi de la factory TrampoVision\n\n"
             "Écrit par la factory du serveur (tools/factory du dépôt TrampoVision), ne pas modifier à la main.\n"
-            "Format de photo-factory ; score du banc sur 100, **plus haut = mieux**.\n"
+            "Format de photo-factory, **plus haut = mieux** : F1 des figures nommées sur 100 depuis #53, score du banc avant.\n"
         ),
     }
 
@@ -889,8 +802,8 @@ def main() -> None:
     p.add_argument("--issue", type=int)
     p.add_argument("--sortie", type=Path, help="fin : le dossier du banc de l'expérience")
     p.add_argument("--commit")
-    p.add_argument("--moteur", default=DEFAUTS["moteur"])
-    p.add_argument("--relecture", action="store_true")
+    p.add_argument("--branche", default=DEFAUTS["branche"])
+    p.add_argument("--etage", choices=ETAGES, default="nommage", help="fin : ce qui change dans l'expérience (#53)")
     p.add_argument("--but", choices=BUTS, default=DEFAUTS["but"], help="fin : ce que vise l'expérience, donc la règle qui la juge (#50)")
     p.add_argument("--contient-champion", action="store_true", help="fin : le commit contient celui du dernier retenu")
     p.add_argument("--memoire-go", type=float)

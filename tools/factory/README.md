@@ -1,10 +1,9 @@
-# Factory : une boucle d'expériences sur le banc, hors des heures de travail
+# Factory : une boucle d'expériences sur les figures nommées, hors des heures de travail
 
-À chaque créneau (en semaine de 18 h à 8 h le lendemain, et du vendredi 18 h au lundi 8 h en continu ; décision du 11/12,
-#24), le serveur passe au banc d'essai (`tools/reference/banc.py`, voir `tools/reference/README.md`) les expériences en
-file, une à la fois, et écrit une ligne de score dans l'issue de chacune. Des sessions Claude
-préparent le code des expériences ; deux scripts sans IA (`nuit.ps1`, `factory.py`) tiennent le score. La factory ne
-fusionne rien.
+La factory optimise ce qui est demandé : **la bonne figure nommée, vite, utilisable depuis un téléphone** (#53). À chaque créneau
+(en semaine de 18 h à 8 h le lendemain, et du vendredi 18 h au lundi 8 h en continu ; décision du 11/12, #24), le serveur juge les
+expériences en file, une à la fois, et écrit une ligne de score dans l'issue de chacune. Des sessions Claude préparent le code des
+expériences ; des scripts sans IA (`nuit.ps1`, `factory.py`, `juge.py`) tiennent le score. La factory ne fusionne rien.
 
 ## Une expérience
 
@@ -12,48 +11,118 @@ Une issue ouverte avec les labels `factory` et `claude:ok`, dont le corps porte 
 
 ````
 ```factory
-branche: factory/choix-sauteur-aqa
-moteur: rtmpose-humanart
-relecture: oui
+branche: factory/classifieur-facteurs
+etage: nommage
 ```
 ````
 
 - `branche` : la branche qui porte le code à essayer (`main` si absente). Elle part de `main`, ou de la branche du dernier
   retenu tant qu'il n'est pas fusionné (sinon le compte rendu prévient que l'écart mêle deux changements).
-- `moteur`, `relecture` : ceux de `make banc` (par défaut `rtmpose-humanart` et `oui`).
-- `mode` : `tel` (par défaut, tout le calcul sur le téléphone) ou `serveur` (#25, `docs/attente-telephone.md`). Il est affiché
-  avec le temps de calcul et l'attente estimée sur téléphone, dans l'issue et au classement ; il ne décide de rien.
-- `but` : `justesse` (par défaut) ou `vitesse` (#50) : la règle qui juge l'expérience, voir « La règle de retenue ».
+- `etage`, **obligatoire** :
+
+  | étage     | ce qui change                                                                         | un passage       |
+  | --------- | ------------------------------------------------------------------------------------- | ---------------- |
+  | `nommage` | classifieur, traits, décodage de la série ; les poses sont relues d'un cache          | court            |
+  | `amont`   | détecteur, suivi, pose, découpage ; les poses sont recalculées en natif, puis nommées | plusieurs heures |
+
+- `but` : `justesse` (par défaut) ou `vitesse` (étage `amont` seulement) : la règle qui juge l'expérience, plus bas.
 - L'expérience est **prête** quand sa branche existe sur GitHub. Sinon elle est « à préparer » : une session Claude (issue
-  `claude:ok`) écrit le code sur la branche et la pousse.
+  `claude:ok`) écrit le code sur la branche et la pousse. Ce que la branche fournit : `tools/nommage/README.md`.
 
-Le réglage d'une expérience se fait sur les vidéos de réglage du jeu, jamais sur les vidéos jugées.
+Une issue d'avant #53 (bloc sans `etage`) n'est pas lancée : la file le signale.
 
-## La règle de retenue
+## La mesure : F1 des figures nommées (`figures.py`)
 
-Contre le dernier retenu, sur le même jeu :
+Contre les notes des coachs (page Notation du site), sur des vidéos que l'expérience n'a pas vues :
 
-- une expérience est retenue si le score gagne au moins 2 points et qu'aucune composante ne recule de plus de 0,05 ;
-- une expérience qui ralentit la médiane de plus de 20 % n'est pas retenue, même avec +2 points ;
-- une expérience d'optimisation (réglage `but: vitesse` dans le bloc factory) est retenue si elle accélère la médiane d'au
-  moins 20 % sans perdre plus de 0,5 point ni faire reculer une composante de plus de 0,05. Les 0,5 point se comptent contre
-  le **meilleur score atteint** par un retenu (`meilleur` de `champion.json`), pas contre le dernier retenu : d'une expérience
-  de vitesse à l'autre, les pertes ne se cumulent pas. Le temps et les composantes restent comparés au dernier retenu.
+- un saut noté est **retrouvé** si la chaîne rend un saut dont le sommet est à 0,3 s au plus, un pour un ;
+- la figure est **juste** si quarts de salto, sens, demi-vrilles et position sont identiques, ou si c'est la même figure simple
+  (assis, ventre, dos, écart…) ;
+- rappel = figures justes / figures notées ; précision = figures justes / sauts rendus ; **F1** des deux, sur 100 ;
+- un extrait noté « raté / pas un saut » sort des figures notées, et compte comme un saut en trop s'il est rendu ;
+- plusieurs notes sur un saut : l'avis le plus donné. À égalité, ou sans figure complète, l'extrait est neutre et ne compte nulle part.
 
-La **médiane** est celle du rapport temps d'analyse / durée de la vidéo, vidéo par vidéo (conversion ffmpeg non comprise) ;
-`score.json` la donne avec le pire (`rapport_temps`), et le commentaire de l'issue pour l'expérience, le dernier retenu et la
-prod. Elle est **mesurée sur le serveur du banc, pas sur iPhone** : un repère, l'objectif restant une attente sur téléphone au
-plus égale à la durée de la vidéo (rapport de 1, #25). Le
-verdict compare les vidéos chronométrées des deux côtés. Sans temps mesuré d'un des deux côtés, la règle des points s'applique
-seule (le verdict le dit), et une expérience de vitesse n'est pas retenue.
+À côté, **sans décider** seuls : top 3, justesse par étage, sous-ensembles « avec salto » (¾ de salto au moins) et « avec
+vrille », effectifs, intervalle à 95 %.
 
-**Limite, le bruit du poste** : le banc tourne à côté d'autres calculs. Le même code a donné 22,88 puis 21,84 à deux passages
-(#16), et des expériences qui ne touchaient ni au détecteur ni à la pose vont de 21,97 (#37) à 25,70 (#42, le dernier retenu au
-15/12). Une version sans aucun changement peut donc paraître 15 % plus rapide que lui, d'où le seuil de 20 % : avant
-d'activer une expérience de vitesse retenue de justesse, comparer la charge notée dans `nuit.log`.
+**Limite connue** : la page de notation ne montre que les sauts qu'un moteur avait découpés. Un vrai saut jamais noté, rendu par
+une meilleure chaîne, compte comme un saut en trop. Le compte rendu donne leur nombre (« sans note en face ») : s'il monte, il faut
+faire noter ces sauts, pas conclure à un recul.
 
-Le chronomètre est dans l'appli et `scripts/base-eval.ts` de la **branche** : à la relecture, vérifier qu'une expérience n'y
-touche pas. Le bloc de l'issue (`but` compris) n'est pas couvert par l'accord, qui porte sur le commit.
+## Les jeux, sans fuite (`jeux.py`)
+
+| jeu            | part visée | qui le lit                                                                        |
+| -------------- | ---------- | --------------------------------------------------------------------------------- |
+| `entrainement` | 25 %       | les expériences pour apprendre, le researcher pour régler et regarder les erreurs |
+| `reglage`      | 35 %       | la factory, pour juger, en validation croisée avec l'entraînement                 |
+| `test` scellé  | 40 %       | le pilote seul, par une commande journalisée                                      |
+
+- La découpe se fait par **vidéo entière et par séance** (date et source du manifeste), jamais par saut. Quand toutes les vidéos
+  d'une séance ont un code d'athlète (`--athletes`, fichier hors du dépôt), le groupe est l'athlète.
+- Le tirage est reproductible, et une vidéo garde son jeu d'un import à l'autre : une vidéo déjà vue n'entre jamais au test.
+- Une séance plus grosse que la part du réglage ne sert qu'à entraîner : jugé sur une seule séance, un jeu ne dirait rien des
+  autres. Les parts réelles s'éloignent alors des parts visées (`jeux.py etat` les donne).
+- Au réglage, chaque pli (cinq au plus) est nommé par un modèle qui n'a vu ni ses vidéos ni leur séance. Le juge ne donne jamais
+  à l'expérience les notes des vidéos qu'elle doit nommer.
+
+**Importer les notes** (le pilote seul, comme un accord) : l'export CSV de la page Notation contient **aussi** le test scellé.
+
+```powershell
+python <clone>/tools/factory/jeux.py importer --config <config.json> --export <notation-sauts-AAAA-MM-JJ.csv> --scelle <dossier scellé>
+python <clone>/tools/factory/jeux.py etat --config <config.json>      # le jeu en place et ses effectifs, ou ce qui manque
+```
+
+Le dossier scellé est choisi par le pilote, hors des données de la factory, de sa copie et du dépôt, et n'est nommé dans aucune
+configuration (la commande le vérifie). L'original de l'export est ensuite à retirer de son emplacement. Un export laissé dans les
+données de la factory la bloque. Nouvel export : même commande, même dossier scellé ; le nouveau jeu demande une nouvelle mesure
+de départ.
+
+**Consulter le test scellé** (le pilote seul) : pour le dernier retenu, avant de le fusionner, une fois par semaine au plus.
+
+```powershell
+python <clone>/tools/factory/juge.py test --config <config.json> --racine <arbre au commit du dernier retenu> --scelle <dossier scellé>
+```
+
+Chaque ouverture est inscrite avant toute lecture dans `consultations.jsonl` du dossier scellé. Le journal de la factory dit qu'il
+y a eu consultation, jamais le résultat (le researcher le lit). `recul: true` contre la consultation précédente : ne pas fusionner.
+
+**Ce que ces gardes ne font pas** : tout tourne sous le même compte Windows. Le scellé tient parce que son chemin n'est écrit
+nulle part, que la commande est réservée à la session du pilote et que le pilote relit chaque branche ; ce n'est pas une barrière
+technique contre un code malveillant.
+
+**Sans notes sur le poste, la factory le dit et n'annonce aucun score** : rien n'est lancé, la raison est dans `nuit.log`, dans le
+compte rendu et dans `jeux.py etat`.
+
+## La mesure de départ (E0)
+
+Sur un jeu neuf, seule passe d'abord une issue `factory` avec `branche: main` et `etage: nommage` : les règles actuelles de l'appli
+(`tools/nommage/nommer.py`), jugées par la nouvelle mesure. Elle devient le dernier retenu, contre lequel tout le reste est jugé.
+Les autres expériences attendent. Le dernier retenu d'un jeu précédent, s'il n'est pas fusionné, peut aussi servir de départ.
+
+## La règle de retenue (`figures.decider`)
+
+**Justesse**, contre le dernier retenu, sur le même jeu. Il faut tout :
+
+- au moins **+2 points de F1** au réglage ;
+- un gain positif dans au moins **95 %** de 2 000 rééchantillonnages appariés, vidéo par vidéo : un gain porté par une seule vidéo ne
+  passe pas ;
+- top 3 et sauts retrouvés : **1 point** perdu au plus ;
+- le **temps**, contrainte et non composante du score : médiane du temps de calcul natif / durée de la vidéo de **1 au plus**.
+
+**Vitesse** (`but: vitesse`) : la médiane gagne au moins 20 % à **chacune de deux mesures** (le poste varie de 15 %) ; 0,5 point de
+F1 perdu au plus contre le **meilleur atteint** (`meilleur` de `champion-figures.json`), pour que les pertes ne se cumulent pas ; borne
+basse du gain rééchantillonné au-dessus de −2 points ; top 3 et sauts retrouvés comme ci-dessus. Elle n'a pas à tenir la cible d'un
+coup, sauf quand le dernier retenu n'a pas de temps natif (poses venues du navigateur) : ses deux mesures doivent alors la tenir.
+
+**Étage amont** : en plus, le **garde-fou du club**. La partie club de l'ancien banc (`tools/reference/banc.py --parties club`) est
+rejugée ; ni « suivi » ni « vols » ne reculent de plus de 0,05. Ils n'ont aucun poids dans le score. La référence est le garde-fou du
+dernier retenu, sinon la partie club du dernier retenu de l'ancien banc (`champion.json`). La partie télévision n'est plus un objectif.
+
+**Le temps** est chronométré par le juge, vidéo par vidéo, chargement des modèles et décodage compris, plus la part du nommage
+(apprentissage compris). Les poses en cache du départ viennent du navigateur : leur temps natif est inconnu, le compte rendu le dit,
+et seul le temps du nommage est alors contrôlé.
+
+Le bloc de l'issue (`but` et `etage` compris) n'est pas couvert par l'accord, qui porte sur le commit.
 
 ## Un créneau (`nuit.ps1`)
 
@@ -74,8 +143,8 @@ tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi
 1. Met à jour les outils de la factory (`git pull` du clone réservé, sur `main`), puis avant chaque expérience.
 2. Prend la première expérience prête (par numéro d'issue) qui n'est pas déjà passée au banc sur le même commit.
 3. La lance seulement si elle peut finir avant la fin du créneau (durée prévue : médiane des cinq derniers bancs réussis,
-   150 min au moins).
-4. Attend qu'aucun calcul lourd connu ne tourne (`reference.py`, `banc.py`, `base-eval`, `sports2d`, photo-cull…) et qu'il
+   20 min au moins pour `nommage`, 150 pour `amont`).
+4. Attend qu'aucun calcul lourd connu ne tourne (`reference.py`, `banc.py`, `juge.py`, `base-eval`, `sports2d`, photo-cull…) et qu'il
    reste au moins 4 Go de mémoire libre, deux fois à 2 min d'écart. **La charge du processeur ne bloque plus** (décision du
    11/12, #22) : la factory tourne en même temps que la factory photo (dans WSL), en **priorité basse** (`BelowNormal`, posée
    sur `nuit.ps1` et héritée par git, npm, le banc, node et le navigateur ; revérifiée chaque minute pendant le banc). Un
@@ -85,7 +154,7 @@ tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi
    une fois par heure au plus), `nuit.log` reçoit les 5 processus les plus gourmands et, si `vmmemWSL` en est, le haut de
    `top` de chaque distribution WSL active : de quoi trouver la cause d'une charge haute.
 5. Met le commit de l'expérience dans l'arbre de travail de la factory (`npm ci` si `package-lock.json` a changé) et lance le
-   banc **de `main`** sur l'appli **de l'expérience** (`banc.py --racine`) : une expérience ne peut pas changer son juge.
+   juge **de `main`** (`juge.py juger`) sur le code **de l'expérience** (`--racine`) : une expérience ne peut pas changer son juge.
 6. Mesure la mémoire du banc lui-même (somme de son arbre de processus : python, node, navigateur ; relevé chaque minute), pas
    celle du poste où tourne la factory photo : le budget mémoire se fixera sur ces mesures. Deux causes tiennent au **poste**,
    pas à l'expérience : l'expérience repasse après la pause (`pause_min`) sans compter comme essai
@@ -94,19 +163,17 @@ tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi
    - la mémoire libre du poste tombe sous 1,5 Go alors que le banc lui-même reste sous `memoire_banc_max_go` (8 Go) : le banc
      est arrêté plutôt que de faire tomber la factory photo (au-dessus du budget, c'est l'expérience : essai compté) ;
    - le reste du poste (hors du banc) a pris plus de `charge_max` du processeur pendant le banc et l'appli a laissé plus de
-     vidéos non analysées que le dernier retenu, sur le même jeu (son délai de 30 min par vidéo a pu tomber) : pas de verdict.
+     vidéos non analysées que le dernier retenu, sur le même jeu (le délai de 30 min par vidéo a pu tomber) : pas de verdict.
 7. `factory.py fin` décide (« La règle de retenue », plus haut). Une expérience retenue devient le dernier retenu, contre lequel les suivantes sont jugées.
-8. Recommence tant qu'une autre expérience tient avant la fin du créneau (une passe humanart prend environ 2 h : six par nuit
-   de semaine, une trentaine par week-end au plus). Sans expérience prête, ou après un banc sans verdict (poste, code), la
+8. Recommence tant qu'une autre expérience tient avant la fin du créneau (un passage `nommage` est court, un passage `amont` peut
+   prendre la nuit). Sans expérience prête, ou après un banc sans verdict (poste, code), la
    factory réessaie après une pause (`pause_min`, 120 min) tant que le créneau laisse le temps d'un banc : une expérience
    préparée le samedi passe le samedi.
-9. `factory.py rapport` écrit dans chaque issue la ligne de score (score, écart, composantes, verdict, durée, mémoire ; jamais
-   d'id de vidéo ni de chemin : le fork est public) et la passe en `statut:à-valider`. Deux écarts y figurent : contre le
-   **dernier retenu**, qui décide (règle des 2 points, pour ne pas reculer), et contre la **version en prod** (`prod` de la
-   configuration), qui donne le progrès réel sans jamais décider. Un commentaire qui échoue (réseau) est
+9. `factory.py rapport` écrit dans chaque issue la ligne de score (F1, écart, intervalle, étages, verdict, temps ; jamais
+   d'id de vidéo ni de chemin : le fork est public) et la passe en `statut:à-valider`. Un commentaire qui échoue (réseau) est
    repris au passage suivant.
-10. Écrit le compte rendu du créneau, `nuit-<date du début>.md` (passées au banc depuis le début du créneau avec leurs deux
-    écarts, en attente et pourquoi), hors du dépôt : à la fin du créneau, et chaque matin du week-end à 8 h (bilan
+10. Écrit le compte rendu du créneau, `nuit-<date du début>.md` (expériences jugées depuis le début du créneau, en attente et
+    pourquoi), hors du dépôt : à la fin du créneau, et chaque matin du week-end à 8 h (bilan
     intermédiaire, à 8 h, ou à la fin du banc en cours : rapport et publication ne se font jamais pendant un banc).
 11. Publie le suivi (après chaque expérience, à chaque bilan du matin et à la fin du créneau, voir plus bas) : une entrée
     `run: nuit` du journal par période, depuis le bilan précédent.
@@ -119,13 +186,13 @@ Le suivi de la factory est publié au format de photo-factory, pour la page Fact
 seul rédacteur : chaque passage réécrit tout depuis l'état des données, si bien qu'une publication manquée (réseau) est rattrapée
 par la suivante.
 
-| fichier                      | contenu                                                                                                                                                                                                                                              |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tester/leaderboard.md`      | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids). Avec le score : le mode, le calcul par s de vidéo et l'attente estimée sur tel (#25, `docs/attente-telephone.md`), qui ne changent pas l'ordre |
-| `tester/scores.jsonl`        | une ligne par mesure : expériences (`#<issue>/<commit>`), prod (`prod/mediapipe`), départ (`retenu/…`)                                                                                                                                               |
-| `clock/log.jsonl`            | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début                                                                                                                                            |
-| `research-agent/findings.md` | les findings du researcher (#39), quand il y en a                                                                                                                                                                                                    |
-| `clock/stopped`              | présent quand le fichier `arret` des données existe                                                                                                                                                                                                  |
+| fichier                      | contenu                                                                                                                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tester/leaderboard.md`      | le classement du problème courant, meilleur en tête ; l'en-tête porte son hash (nom du jeu et poids). Les mesures de l'ancien banc, d'un autre hash, restent dans `scores.jsonl` |
+| `tester/scores.jsonl`        | une ligne par mesure : expériences (`#<issue>/<commit>`), et l'historique de l'ancien banc                                                                                       |
+| `clock/log.jsonl`            | une ligne par banc (`run: banc`, verdict dans `outcome`) et par nuit (`run: nuit`) ; `at` en est le début                                                                        |
+| `research-agent/findings.md` | les findings du researcher (#39), quand il y en a                                                                                                                                |
+| `clock/stopped`              | présent quand le fichier `arret` des données existe                                                                                                                              |
 
 Ici le score est sur 100 et **plus haut = mieux** (la factory photo mesure une erreur : plus bas = mieux). Le dernier retenu est
 marqué « dernier retenu » dans `what`. Seuls des scores, des titres d'issues, des commits et des dates sortent : ni vidéo, ni
@@ -144,12 +211,12 @@ week-end du 12/12. Le researcher est une session Claude sans surveillance (agent
 `.claude/agents/factory-researcher.md`, sur le modèle du research-agent de photo-factory) qui part seule quand la file a
 moins de `seuil` expériences prêtes (pas encore passées au banc sur le commit de leur branche). Une passe :
 
-1. relit les derniers résultats de la factory et les composantes faibles du dernier retenu, vidéo par vidéo ;
-2. fait une revue d'erreurs sur le jeu du banc, une question par passe ;
+1. relit les derniers résultats de la factory et les étages où le dernier retenu perd des figures ;
+2. fait une revue d'erreurs sur les vidéos d'entraînement, une question par passe ;
 3. regarde l'amont (nouveautés de l'auteur d'origine pas encore essayées, suivi quotidien #28) et la littérature ;
 4. prépare `a_preparer` expériences, une idée chacune : branche `factory/<nom>` testée (`make check`) et poussée sur le fork,
-   issue `factory` + `recherche` avec son bloc de réglages. Au moins une vise la vitesse (`but: vitesse`) tant que le rapport
-   médian temps d'analyse / durée de la vidéo du dernier retenu dépasse 1 (#50). Elle ne fusionne rien et ne touche pas au juge ;
+   issue `factory` + `recherche` avec son bloc de réglages. Au moins une vise la vitesse tant que la cible de temps
+   n'est pas tenue. Les pistes E0 à E6 et le critère d'arrêt (#53) sont dans ses consignes. Elle ne fusionne rien et ne touche pas au juge ;
 5. réécrit les **findings** (`recherche/findings.md` des données, hors du dépôt) : questions pour Nicolas en tête, où en est la
    factory, où se perd le score, expériences essayées, genres écartés, pistes ouvertes, sources. Ils sont publiés dans le
    dépôt privé du suivi (`research-agent/findings.md`) au passage suivant de `factory.py publier` ; le pilote les relève là.
@@ -185,6 +252,9 @@ garde reste en place même si le researcher est désactivé (une passe d'alors a
 tuée après avoir effacé aussi le verrou et la copie, ou qui forge un fichier de session, passerait ces gardes ; et le compte
 GitHub de la passe peut pousser sur `main` (une protection de `main` le fermerait). La relecture du diff par le pilote reste
 la vraie barrière.
+
+**En pause tant que la mesure n'est pas en place** (#53) : aucune passe ne part sans jeux importés ni mesure de départ, même avec
+`actif` à vrai. Après cinq expériences de nommage de suite non retenues, la demande impose la courbe d'apprentissage d'abord.
 
 Quand une passe part (`recherche.py doit` le dit sans rien lancer) :
 
@@ -248,13 +318,19 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
   "depot": "ParisTrampo12/TrampoVision",
   "donnees": "<dossier des résultats de la factory>",
   "copie": "<dossier synchronisé où copier score.md, score.json, resultat.json et nuit-<date>.md, facultatif>",
-  "jeu": "<le jeu figé daté du banc, .json>",
   "python": "<python du venv de tools/reference/requirements.txt>",
-  "champion_initial": "<score.json du dernier passage retenu avant la factory>",
-  "prod": "<score.json de la version en prod sur le même jeu, facultatif>",
+  "figures": {
+    "base": "<dossier de la base de vidéos (manifeste)>",
+    "poses": ["<dossiers des analyses .pose.json en cache, le dernier l'emporte>"],
+    "delai_min": 30
+  },
+  "jeu": "<le jeu figé daté de l'ancien banc, .json : garde-fou du club>",
+  "champion_initial": "<score.json de l'ancien banc, historique et garde-fou, facultatif>",
+  "prod": "<score.json de l'ancien banc pour la version en prod, historique, facultatif>",
   "creneaux": { "debut": "18:00", "fin": "08:00", "week_end_continu": true },
   "pause_min": 120,
   "duree_min": 150,
+  "duree_min_nommage": 20,
   "charge_max": 40,
   "memoire_libre_min_go": 4,
   "memoire_libre_arret_go": 1.5,
@@ -268,13 +344,11 @@ La configuration et les résultats restent **hors du dépôt**. Un fichier JSON,
 créneau du vendredi court jusqu'au lundi. Valeurs par défaut : celles de l'exemple. L'ancienne clé `fin` n'est plus lue (un
 avertissement le note dans `nuit.log`). Après un changement de `creneaux`, relancer `installer.ps1` pour les déclencheurs.
 
-`prod` : le point de départ de la factory (décision du 10/12, #13) : la version en prod, moteur par défaut de l'appli
-(`mediapipe`, sans relecture), mesurée sur le jeu de la factory. Sur le jeu `banc-2026-12-10-sauteurs` : **29,2/100**. Sur un
-autre jeu, l'écart n'est pas affiché.
+`figures` : ce que le juge lit (#53). `delai_min` est le délai d'un pli à nommer et d'une vidéo de l'étage amont.
 
 Facultatifs : `arbre` (l'arbre de travail des expériences, par défaut `.claude/worktrees/experience` du clone),
 `motif_occupe` (les calculs lourds connus : ils n'empêchent pas de démarrer, le banc tourne à côté d'eux en priorité basse
-et le note), `motif_exclusif` (un autre banc : un python qui exécute `banc.py` ou `reference.py` ; lui seul fait attendre, au
+et le note), `motif_exclusif` (un autre banc : un python qui exécute `juge.py`, `banc.py` ou `reference.py` ; lui seul fait attendre, au
 plus `attente_max_min`, 120 min par défaut ; le manque de mémoire fait toujours attendre), `charge_max` (seuil au-delà duquel un
 démarrage est noté, sans bloquer), `memoire_libre_min_go` et `memoire_libre_arret_go` (garde-fous de mémoire, 4 et 1,5 Go
 par défaut), `memoire_banc_max_go` (8 Go), `priorite` (`BelowNormal` par défaut, ou `Idle`), `publication` (le dépôt privé du suivi ; sans lui,
@@ -294,15 +368,14 @@ connecté avec un compte qui peut commenter et étiqueter les issues du dépôt.
 créer un fichier `arret` dans le dossier des données (pris en compte entre deux bancs, même au milieu d'un créneau) ; le
 supprimer pour reprendre (la passe suivante, dans l'heure, reprend le créneau en cours). Journal : `nuit.log` du même dossier.
 
-**Changer de jeu** (un jeu corrigé est un nouveau jeu daté, règle du banc) : mettre le nouveau jeu dans `jeu`, rejuger sur lui
-les analyses du dernier retenu (`make banc JEU=<nouveau jeu> OUT=<copie des analyses>`), mettre ce `score.json` dans
-`champion_initial` et retirer `champion.json` ; de même pour la prod (`make banc JEU=<nouveau jeu> OUT=<copie des analyses
-mediapipe>`, dans `prod`). Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
-retenue (« pas comparable ») : deux juges différents, l'écart ne dirait rien du code.
+**Changer de jeu** : réimporter les notes (plus haut). Une expérience jugée sur un autre jeu que le dernier retenu n'est jamais
+retenue (« pas comparable ») : la factory attend une nouvelle mesure de départ, puis rejuge ce qui est encore en file.
 
 Fichiers d'état (dans `donnees`) : `recherche/` (le researcher : `findings.md`, `etat.json`, `verrou.json`, `arret`,
-journaux des passes), `creneau.json` (le créneau en cours : passées au banc, bilans faits, fini), `champion.json` (le dernier retenu), `faits.json` (expériences passées, par commit),
-`essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees.json` (durées des
-bancs réussis), `journal.jsonl` (bancs et nuits, publié en `clock/log.jsonl`), `publication/` (le clone du dépôt de suivi).
+journaux des passes), `creneau.json` (le créneau en cours : passées au banc, bilans faits, fini), `figures/` (les jeux visibles),
+`champion-figures.json` (le dernier retenu), `faits-figures.json` (expériences jugées, par commit et par jeu), `champion.json` et
+`faits.json` (l'ancien banc, historique),
+`essais.json` (bancs sans score, par commit), `a-rapporter.json` (lignes pas encore écrites), `durees-<étage>.json` (durées des
+passages réussis), `journal.jsonl` (bancs et nuits, publié en `clock/log.jsonl`), `publication/` (le clone du dépôt de suivi).
 
 Tests : `make factory-test` (bibliothèque standard seule, en intégration continue).

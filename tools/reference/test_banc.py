@@ -12,6 +12,7 @@ from banc import (
     duree,
     ecrire_md,
     fichier_reference,
+    garder_parties,
     juger_video,
     lire_appli,
     lire_jeu,
@@ -47,6 +48,15 @@ def ecrire_appli(dossier: Path, nom: str, frames: list[dict], jumps: list[dict],
     chemin.write_text(json.dumps(serie), encoding="utf-8")
     return chemin
 
+
+
+class Parties(unittest.TestCase):
+    def test_garder_la_partie_club(self):
+        parties = [{"nom": "club"}, {"nom": "aqa"}]
+        self.assertEqual(garder_parties(parties, "club"), [{"nom": "club"}])
+        for noms in ("tele", " , "):
+            with self.assertRaises(SystemExit):
+                garder_parties(parties, noms)
 
 class Jeu(unittest.TestCase):
     def ecrire(self, jeu: dict) -> Path:

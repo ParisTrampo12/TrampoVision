@@ -1,0 +1,570 @@
+"""Tests du juge des figures nommées (#53) : compte, règle, jeux sans fuite, test scellé. Tout est fabriqué (stdlib seule)."""
+
+import csv
+import io
+import json
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parent))
+import accords  # noqa: E402
+import factory  # noqa: E402
+import figures  # noqa: E402
+import jeux  # noqa: E402
+import juge  # noqa: E402
+
+
+def fig(saltos=0, sens="", demi=0, position="straight", simple="") -> dict:
+    return {"somersaults": saltos, "direction": sens, "halfTwists": demi, "position": position, "figure_simple": simple}
+
+
+CHANDELLE, BACK, BARANI = fig(), fig(1, "back", 0, "tuck"), fig(1, "front", 1, "pike")
+ASSIS = fig(0, "", 0, "", "assis")
+
+
+def note(apex: float, f: dict | None) -> dict:
+    """Une étiquette : figure, raté (None) ou neutre ({})."""
+    if f is None:
+        return {"apexS": apex, "etat": "rate"}
+    return {"apexS": apex, "etat": "figure", "figure": figures.figure(f)} if f else {"apexS": apex, "etat": "neutre"}
+
+
+def rendu(apex: float, *noms: dict) -> dict:
+    return {"apexS": apex, "propositions": list(noms)}
+
+
+class Figure(unittest.TestCase):
+    def test_memes_figures_ecrites_autrement(self):
+        self.assertEqual(figures.cle(figures.figure(fig("1.00", "back", "0", "tuck"))), figures.cle(figures.figure(BACK)))
+        # Sans salto, le sens ne compte pas ; une figure simple dite par ses champs se compare par eux.
+        self.assertEqual(figures.cle(figures.figure(fig(0, "front"))), figures.cle(figures.figure(CHANDELLE)))
+        self.assertEqual(figures.cle(figures.figure(fig(simple="chandelle"))), figures.cle(figures.figure(CHANDELLE)))
+
+    def test_figure_simple_sans_position(self):
+        self.assertEqual(figures.cle(figures.figure(ASSIS)), "simple:assis")
+        self.assertNotEqual(figures.cle(figures.figure(ASSIS)), figures.cle(figures.figure(fig(0, "", 0, "", "ecart"))))
+
+    def test_incomplete(self):
+        for f in (fig(1, ""), fig(position=""), fig(saltos=""), fig(demi=None)):
+            self.assertIsNone(figures.figure(f))
+
+    def test_valeurs_refusees(self):
+        for f in (fig(0.3), fig("x"), fig(position="layout"), fig(1, "avant"), fig(demi=1.5), fig(-1), fig(float("nan")), fig(True)):
+            with self.subTest(f=f), self.assertRaises(ValueError):
+                figures.figure(f)
+
+    def test_etiquette_de_plusieurs_personnes(self):
+        e = lambda *n: figures.etiquette(list(n))["etat"]  # noqa: E731
+        rate = {**CHANDELLE, "rate": True}
+        self.assertEqual(e(BACK, BACK, BARANI), "figure")
+        self.assertEqual(e(BACK, BARANI), "neutre")  # avis partagés : personne ne tranche à leur place
+        self.assertEqual(e(BACK, rate), "neutre")
+        self.assertEqual(e(rate), "rate")
+        self.assertEqual(e(fig(saltos="", demi="", position="")), "neutre")  # pas sûr, rien de rempli
+        self.assertEqual(e(BACK, fig(saltos="", demi="", position="")), "figure")
+
+
+class Apparier(unittest.TestCase):
+    def test_un_pour_un_et_tolerance(self):
+        self.assertEqual(figures.apparier([1.0], [1.3]), [(0, 0)])  # 0,3 s juste
+        self.assertEqual(figures.apparier([1.0], [1.31]), [])
+        self.assertEqual(len(figures.apparier([1.0], [0.9, 1.1])), 1)
+
+    def test_le_plus_de_paires_puis_le_plus_proche(self):
+        # Le plus proche d'abord (1,2 avec 1,25) laisserait 1,0 seul : deux paires existent.
+        self.assertEqual(figures.apparier([1.0, 1.2], [1.25, 1.45]), [(0, 0), (1, 1)])
+        self.assertEqual(figures.apparier([1.0], [1.2, 0.95]), [(0, 1)])
+
+    def test_contre_la_recherche_complete(self):
+        import itertools
+
+        alea = random.Random(3)
+        for _ in range(150):
+            a = [round(alea.uniform(0, 1.5), 2) for _ in range(alea.randint(0, 4))]
+            b = [round(alea.uniform(0, 1.5), 2) for _ in range(alea.randint(0, 4))]
+            meilleur = (0, 0.0)
+            petit, grand = (a, b) if len(a) <= len(b) else (b, a)
+            for perm in itertools.permutations(range(len(grand)), len(petit)):
+                d = [abs(petit[i] - grand[j]) for i, j in enumerate(perm)]
+                ok = [x for x in d if x <= figures.TOLERANCE_S + 1e-9]
+                meilleur = min(meilleur, (-len(ok), sum(ok)))
+            paires = figures.apparier(a, b)
+            self.assertEqual(len(paires), -meilleur[0])
+            self.assertAlmostEqual(sum(abs(a[i] - b[j]) for i, j in paires), meilleur[1])
+            self.assertEqual(len({i for i, _ in paires}), len(paires))
+            self.assertEqual(len({j for _, j in paires}), len(paires))
+
+
+class Compter(unittest.TestCase):
+    def test_f1(self):
+        notes = [note(1, BACK), note(2, BARANI), note(3, CHANDELLE), note(4, None), note(5, {}), note(6, ASSIS)]
+        rendus = [
+            rendu(1.1, BACK),  # juste
+            rendu(2.0, BACK, BARANI),  # faux, mais dans les trois premières
+            rendu(4.0, BACK),  # extrait raté : saut en trop
+            rendu(5.0, BACK),  # extrait neutre : nulle part
+            rendu(6.0, ASSIS),  # juste, figure simple
+            rendu(9.0, BACK),  # sans note : saut en trop
+        ]
+        c = figures.compter(notes, rendus)
+        attendu = {"notees": 4, "retrouves": 3, "justes": 2, "top3": 3, "rendus": 5, "rates": 1, "rates_rendus": 1, "neutres": 1, "sans_note": 1}
+        self.assertEqual({k: c[k] for k in attendu}, attendu)
+        self.assertAlmostEqual(figures.f1(c), 2 * 2 / (5 + 4))
+        self.assertEqual((c["salto_ok"], c["salto_n"], c["vrille_ok"], c["vrille_n"]), (1, 2, 0, 1))
+        # Étages, sur les trois sauts retrouvés : l'assis n'a pas de position.
+        self.assertEqual((c["saltos_ok"], c["saltos_n"], c["sens_ok"], c["sens_n"]), (3, 3, 1, 2))
+        self.assertEqual((c["vrilles_ok"], c["vrilles_n"], c["position_ok"], c["position_n"]), (2, 3, 1, 2))
+
+    def test_saut_sans_nom_est_rendu_jamais_juste(self):
+        c = figures.compter([note(1, BACK)], [rendu(1)])
+        self.assertEqual((c["rendus"], c["retrouves"], c["justes"], c["saltos_ok"]), (1, 1, 0, 0))
+
+    def test_quatrieme_proposition_ignoree(self):
+        self.assertEqual(figures.compter([note(1, BACK)], [rendu(1, CHANDELLE, ASSIS, BARANI, BACK)])["top3"], 0)
+
+    def test_vide(self):
+        m = figures.mesurer({"v": figures.compter([], [])})
+        self.assertEqual((m["score"], m["composantes"]), (0.0, {}))
+
+
+def videos(n: int, justes: int, notees: int = 10, **plus) -> dict:
+    """`n` vidéos identiques : `notees` sauts notés, tous rendus, `justes` bien nommés."""
+    c = {**dict.fromkeys(figures.COMPTES, 0), "notees": notees, "rendus": notees, "retrouves": notees, "justes": justes, "top3": justes, **plus}
+    return {f"v{i}": dict(c) for i in range(n)}
+
+
+def mesure(par_video: dict, **plus) -> dict:
+    return {"jeu": "j", "regle": figures.REGLE, "etage": "nommage", "videos": len(par_video), "par_video": par_video, **figures.mesurer(par_video), **plus}
+
+
+def temps(x: float) -> dict:
+    return {"rapport_temps": {"mediane": x, "pire": x, "videos": 3}}
+
+
+CLUB = {"suivi": 0.86, "vols": 0.88}
+
+
+class Decider(unittest.TestCase):
+    def test_gain_net(self):
+        d = figures.decider(mesure(videos(12, 6)), mesure(videos(12, 5)))
+        self.assertTrue(d["retenue"])
+        self.assertEqual((d["ecart"], d["part_positive"]), (10.0, 1.0))
+
+    def test_gain_porte_par_une_seule_video(self):
+        nouveau = videos(12, 5)
+        nouveau["v0"].update(justes=9, top3=9)
+        d = figures.decider(mesure(nouveau), mesure(videos(12, 5)))
+        self.assertGreaterEqual(d["ecart"], 2)
+        self.assertFalse(d["retenue"])
+        self.assertIn("des tirages", d["raison"])
+
+    def test_gain_sous_deux_points(self):
+        nouveau = mesure(videos(12, 51, 100))
+        d = figures.decider(nouveau, mesure(videos(12, 50, 100)))
+        self.assertFalse(d["retenue"])
+        self.assertIn("il en faut 2", d["raison"])
+        self.assertTrue(figures.decider(mesure(videos(12, 52, 100)), mesure(videos(12, 50, 100)))["retenue"])  # 2 juste
+
+    def test_top3_et_sauts_retrouves(self):
+        contre = mesure(videos(12, 50, 100, top3=80))
+        self.assertTrue(figures.decider(mesure(videos(12, 60, 100, top3=79)), contre)["retenue"])  # 1 point juste
+        self.assertIn("top 3", figures.decider(mesure(videos(12, 60, 100, top3=78)), contre)["raison"])
+        self.assertIn("sauts retrouvés", figures.decider(mesure(videos(12, 60, 100, top3=80, retrouves=98)), contre)["raison"])
+
+    def test_temps_contrainte(self):
+        contre = mesure(videos(12, 5), **temps(0.8))
+        self.assertTrue(figures.decider(mesure(videos(12, 6), **temps(1.0)), contre)["retenue"])
+        self.assertIn("1 au plus", figures.decider(mesure(videos(12, 6), **temps(1.1)), contre)["raison"])
+        self.assertFalse(figures.decider(mesure(videos(12, 6), rapport_nommage=1.2), contre)["retenue"])
+
+    def test_amont_garde_fou_et_temps_obligatoires(self):
+        contre = mesure(videos(12, 5))
+        amont = lambda **p: mesure(videos(12, 6), **{"etage": "amont", **p})  # noqa: E731
+        self.assertIn("non mesuré", figures.decider(amont(**temps(0.9)), contre)["raison"])
+        self.assertIn("temps natif non mesuré", figures.decider(amont(garde_fou=CLUB, garde_fou_reference=CLUB), contre)["raison"])
+        self.assertTrue(figures.decider(amont(garde_fou=CLUB, garde_fou_reference=CLUB, **temps(0.9)), contre)["retenue"])
+        recul = {**CLUB, "vols": 0.82}
+        self.assertIn("recul de vols", figures.decider(amont(garde_fou=recul, garde_fou_reference=CLUB, **temps(0.9)), contre)["raison"])
+        # Le garde-fou du dernier retenu, quand il existe, passe avant celui de l'ancien banc.
+        self.assertTrue(figures.decider(amont(garde_fou=recul, garde_fou_reference=CLUB, **temps(0.9)), {**contre, "garde_fou": recul})["retenue"])
+
+    def test_vitesse(self):
+        contre = mesure(videos(12, 500, 1000), **temps(5.0))
+        rapide = lambda justes, *m: mesure(videos(12, justes, 1000), etage="amont", garde_fou=CLUB, garde_fou_reference=CLUB, medianes_temps=list(m))  # noqa: E731
+        d = lambda n, c=contre, **k: figures.decider(n, c, but="vitesse", **k)["retenue"]  # noqa: E731
+        self.assertTrue(d(rapide(495, 4.0, 3.9)))  # 20 % et 0,5 point juste, encore au-dessus de la cible
+        self.assertFalse(d(rapide(494, 2.0, 2.0)))
+        self.assertFalse(d(rapide(500, 3.0, 4.1)))  # une des deux mesures ne suffit pas
+        self.assertFalse(d(rapide(500, 3.0)))
+        self.assertFalse(d(rapide(500, 3.0, 3.0), meilleur=0.51))  # les pertes ne se cumulent pas
+        # Dernier retenu sans temps natif (poses du navigateur) : tenir la cible aux deux mesures.
+        self.assertTrue(d(rapide(500, 0.9, 1.0), mesure(videos(12, 500, 1000))))
+        self.assertFalse(d(rapide(500, 0.9, 1.1), mesure(videos(12, 500, 1000))))
+
+    def test_vitesse_borne_basse(self):
+        # Même F1 en tout, mais une vidéo gagne ce que les autres perdent : rien ne dit que la justesse tient.
+        n = videos(6, 4)
+        n["v0"].update(justes=10, top3=10)
+        n = mesure(n, etage="amont", garde_fou=CLUB, garde_fou_reference=CLUB, medianes_temps=[0.5, 0.5])
+        self.assertIn("borne basse", figures.decider(n, mesure(videos(6, 5)), but="vitesse")["raison"])
+
+    def test_pas_comparable(self):
+        for autre in ({"jeu": "k"}, {"regle": "figures-0"}):
+            self.assertIn("pas comparable", figures.decider(mesure(videos(3, 9)), {**mesure(videos(3, 1)), **autre})["raison"])
+
+    def test_meme_entree_meme_resultat(self):
+        a, b = videos(9, 5), videos(9, 4)
+        a["v3"]["justes"] = 1
+        self.assertEqual(figures.reechantillonner(a, b), figures.reechantillonner(dict(reversed(a.items())), b))
+        with self.assertRaises(ValueError):
+            figures.reechantillonner(a, videos(8, 4))
+
+
+COLONNES = [*jeux.COLONNES, "origine", "note"]
+
+
+def export(lignes: list[dict]) -> str:
+    f = io.StringIO()
+    w = csv.DictWriter(f, fieldnames=COLONNES, extrasaction="ignore")
+    w.writeheader()
+    for l in lignes:
+        w.writerow({"personne": "P1", "cannotTell": 0, "badSegmentation": 0, "origine": "saisie", **l})
+    return f.getvalue()
+
+
+class Base(unittest.TestCase):
+    """Une base fabriquée : 8 séances de 3 vidéos, 4 sauts par vidéo, une analyse vide par vidéo, un export de notes."""
+
+    SEANCES = 8
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = self.dossier = Path(self.tmp.name)
+        (d / "base" / "base").mkdir(parents=True)
+        (d / "poses").mkdir()
+        self.lignes, manifeste = [], ["id,chemin,date,source,duree_s"]
+        for s in range(self.SEANCES):
+            for k in range(3):
+                v = f"v-{s}{k}"
+                manifeste.append(f"m{s}{k},films/{s}{k}.mp4,2026-0{s + 1}-01T1{k}:00:00Z,,10.0")
+                self.poses(d / "poses", v, f"m{s}{k}")
+                (d / "base" / "films").mkdir(exist_ok=True)
+                (d / "base" / "films" / f"{s}{k}.mp4").write_text("", encoding="utf-8")
+                for n in range(4):
+                    f = (CHANDELLE, BACK, BARANI, ASSIS)[n]
+                    self.lignes.append({"videoId": v, "apexS": 1.5 * n + 1, **f})
+        (d / "base" / "base" / "manifeste.csv").write_text("\n".join(manifeste) + "\n", encoding="utf-8")
+        self.export = d / "export" / "notation-sauts-2026-12-23.csv"
+        self.export.parent.mkdir()
+        self.export.write_text(export(self.lignes), encoding="utf-8")
+        self.scelle = d / "scelle"
+        self.config = {
+            "depot": "o/r", "donnees": d / "donnees", "python": sys.executable,
+            "figures": {"base": str(d / "base"), "poses": [str(d / "poses")], "delai_min": 1},
+        }  # fmt: skip
+        (d / "donnees").mkdir()
+
+    def poses(self, dossier: Path, video: str, i: str) -> None:
+        (dossier / f"{i}.pose.json").write_text(json.dumps({"source": {"videoId": video, "fileName": f"{i}.mp4"}}), encoding="utf-8")
+
+    def importer(self, **k) -> dict:
+        return jeux.importer(self.config, self.export, self.scelle, **k)
+
+
+class Jeux(Base):
+    def test_sans_notes_aucun_score(self):
+        jeu, raison = jeux.charger(self.config)
+        self.assertIsNone(jeu)
+        self.assertIn("notes des coachs absentes", raison)
+
+    def test_decoupe_par_seance_reproductible_et_sans_fuite(self):
+        jeu = self.importer()
+        test = json.loads((self.scelle / "test.json").read_text(encoding="utf-8"))
+        ou = {**{v: x["jeu"] for v, x in jeu["videos"].items()}, **dict.fromkeys(test["videos"], "test")}
+        self.assertEqual(len(ou), 24)
+        for s in range(8):
+            self.assertEqual(len({ou[f"v-{s}{k}"] for k in range(3)}), 1, "une séance à cheval sur deux jeux")
+        self.assertEqual({j: list(ou.values()).count(j) for j in jeux.JEUX}, {"entrainement": 6, "reglage": 9, "test": 9})
+        self.assertEqual(jeu["effectifs"]["test"]["figures_notees"], 36)
+        self.assertEqual(jeu["empreinte"], self.importer(nouveau_tirage=True)["empreinte"])
+
+    def test_rien_du_test_dans_les_donnees_de_la_factory(self):
+        self.importer()
+        test = json.loads((self.scelle / "test.json").read_text(encoding="utf-8"))
+        donnees = "".join(f.read_text(encoding="utf-8") for f in (self.dossier / "donnees").rglob("*") if f.is_file())
+        for v in test["videos"]:
+            self.assertNotIn(v, donnees)
+        self.assertNotIn(self.scelle.name, donnees)
+
+    def test_une_video_garde_son_jeu(self):
+        avant = self.importer()["videos"]
+        test = set(json.loads((self.scelle / "test.json").read_text(encoding="utf-8"))["videos"])
+        # Nouvelle séance, et une vidéo de plus dans une séance de chaque jeu.
+        ajouts = [("v-90", "m90", "2027-01-01")]
+        for j, v in {**{x["jeu"]: v for v, x in avant.items()}, "test": sorted(test)[0]}.items():
+            ajouts.append((f"v-n{j}", f"mn{j}", f"2026-0{int(v[2]) + 1}-01"))
+        with open(self.dossier / "base" / "base" / "manifeste.csv", "a", encoding="utf-8") as f:
+            for v, i, date in ajouts:
+                f.write(f"{i},films/x.mp4,{date},,10.0\n")
+                self.poses(self.dossier / "poses", v, i)
+        self.export.write_text(export(self.lignes + [{"videoId": v, "apexS": 1, **BACK} for v, _, _ in ajouts]), encoding="utf-8")
+        apres = self.importer()["videos"]
+        self.assertEqual({v: x["jeu"] for v, x in apres.items() if v in avant}, {v: x["jeu"] for v, x in avant.items()})
+        self.assertFalse(test & set(apres))
+        self.assertEqual(apres["v-nreglage"]["jeu"], "reglage")
+        self.assertNotIn("v-ntest", apres)
+        self.assertTrue(list((self.dossier / "donnees" / "figures" / "OLD").iterdir()))
+        # Sans le dossier scellé d'avant, la découpe ne peut pas être tenue : refus plutôt que fuite.
+        self.scelle = self.dossier / "autre"
+        with self.assertRaises(jeux.Erreur):
+            self.importer()
+
+    def test_seance_dominante_ne_sert_qu_a_entrainer(self):
+        groupes = {f"v{i}": "gros" if i < 6 else f"g{i}" for i in range(12)}
+        ou = jeux.decouper(groupes, dict.fromkeys(groupes, (10, 5, 0)))
+        self.assertEqual({ou[f"v{i}"] for i in range(6)}, {"entrainement"})
+        self.assertEqual({list(ou.values()).count(j) for j in ("reglage", "test")}, {3})
+
+    def test_groupes_par_athlete(self):
+        seances = {"a": "s1", "b": "s1", "c": "s2", "d": "s2", "e": None}
+        g = jeux.grouper(list(seances), seances)
+        self.assertEqual(len({g[v] for v in "abcde"}), 3)
+        g = jeux.grouper(list(seances), seances, {"a": "x", "b": "y", "c": "x", "d": "z"})
+        self.assertEqual(g["a"], g["c"])
+        self.assertEqual(len({g[v] for v in "abd"}), 3)
+        # Une séance codée en partie seulement reste entière.
+        g = jeux.grouper(list(seances), seances, {"a": "x", "c": "x", "d": "z"})
+        self.assertEqual(g["a"], g["b"])
+        self.assertEqual(g["a"], g["c"])
+
+    def test_plis_par_groupe(self):
+        groupes = {f"v{i}": f"g{i // 3}" for i in range(18)}
+        p = jeux.plis(groupes, dict.fromkeys(groupes, 1))
+        self.assertEqual(sorted(v for x in p for v in x), sorted(groupes))
+        self.assertEqual(len(p), 5)
+        for g in set(groupes.values()):
+            self.assertEqual(sum(any(groupes[v] == g for v in x) for x in p), 1)
+
+    def test_dossier_scelle_hors_de_portee(self):
+        for mauvais in (self.config["donnees"] / "scelle", self.dossier, jeux.RACINE / "eval"):
+            self.scelle = mauvais
+            with self.subTest(mauvais=mauvais.name), self.assertRaises(jeux.Erreur):
+                self.importer()
+        self.scelle = self.dossier / "scelle"
+        self.config["scelle"] = str(self.scelle.resolve())
+        with self.assertRaises(jeux.Erreur):
+            self.importer()
+
+    def test_export_illisible_sans_identifiant_dans_le_message(self):
+        for texte in ("a,b\n1,2\n", export([]), export([{"videoId": "v-00", "apexS": "x", **BACK}]), export([{"videoId": "v-00", "apexS": 1, **fig(0.3)}])):
+            with self.assertRaises(jeux.Erreur) as e:
+                jeux.lire_export(texte)
+            self.assertNotIn("v-00", str(e.exception))
+
+    def test_jeu_modifie_a_la_main_refuse(self):
+        self.importer()
+        f = self.dossier / "donnees" / "figures" / "reglage.json"
+        f.write_text(f.read_text(encoding="utf-8").replace("back", "front"), encoding="utf-8")
+        self.assertIn("empreinte", jeux.charger(self.config)[1])
+
+    def test_export_oublie_dans_les_donnees(self):
+        self.importer()
+        (self.dossier / "donnees" / "notation-sauts-2026-12-23.csv").write_text("", encoding="utf-8")
+        self.assertIn("test scellé", jeux.charger(self.config)[1])
+
+    def test_reserve_au_relecteur(self):
+        with self.assertRaises(accords.Refus) as e:
+            accords.session_relecteur("X", profil=self.dossier, quoi="importer")
+        self.assertIn("importer", str(e.exception))
+
+
+# Un nommeur d'essai : lit la « vérité » que le test a glissée dans les poses, et la rend telle quelle ou abîmée. Il refuse de
+# travailler si une vidéo à nommer figure dans ses notes d'apprentissage.
+NOMMEUR = """
+import argparse, json, pathlib
+p = argparse.ArgumentParser(); p.add_argument("--demande"); p.add_argument("--sortie"); a = p.parse_args()
+d = json.load(open(a.demande, encoding="utf-8"))
+vues = {v["videoId"] for v in d["apprentissage"]}
+assert vues and not vues & {v["videoId"] for v in d["videos"]}
+with open(pathlib.Path(__file__).parent / "appels.txt", "a") as f: f.write(json.dumps([sorted(vues), [v["videoId"] for v in d["videos"]]]) + "\\n")
+sortie = {}
+for v in d["videos"]:
+    s = json.load(open(v["poses"], encoding="utf-8")).get("sauts", [])
+    sortie[v["videoId"]] = {"sauts": s}
+json.dump({"videos": sortie}, open(a.sortie, "w", encoding="utf-8"))
+"""
+AMONT = """
+import argparse, json, pathlib
+p = argparse.ArgumentParser()
+for x in ("--video", "--id", "--sortie", "--max"): p.add_argument(x)
+a = p.parse_args()
+if a.id == "v-manquee": raise SystemExit(3)
+pathlib.Path(a.sortie, a.id + ".pose.json").write_text(json.dumps({"source": {"videoId": a.id, "fileName": a.id}, "sauts": []}))
+"""
+
+
+class Arbre(Base):
+    """Un jeu importé et l'arbre d'une expérience."""
+
+    def setUp(self):
+        super().setUp()
+        self.jeu = self.importer()
+        self.racine = self.dossier / "arbre"
+        self.nommage = self.racine / "tools" / "nommage"
+        self.nommage.mkdir(parents=True)
+        (self.nommage / "nommer.py").write_text(NOMMEUR, encoding="utf-8")
+        for s in range(8):
+            for k in range(3):
+                noms = [CHANDELLE, BACK, CHANDELLE, ASSIS]  # le barani est manqué : 3 justes sur 4
+                f = self.dossier / "poses" / f"m{s}{k}.pose.json"
+                j = json.loads(f.read_text(encoding="utf-8"))
+                j["sauts"] = [rendu(1.5 * n + 1.1, x) for n, x in enumerate(noms)]
+                f.write_text(json.dumps(j), encoding="utf-8")
+
+    def juger(self, etage="nommage", but="justesse", nom="s") -> dict:
+        return juge.juger(self.config, self.racine, self.dossier / nom, etage, but)
+
+
+class Juger(Arbre):
+    def test_nommage(self):
+        r = self.juger()
+        self.assertEqual((r["score"], r["videos"], r["analysees"]), (75.0, 9, 9))
+        self.assertEqual(r["composantes"]["avec_vrille"], 0)
+        self.assertNotIn("rapport_temps", r)  # poses sans temps natif : non annoncé
+        self.assertIn("rapport_nommage", r)
+        appels = [json.loads(l) for l in (self.nommage / "appels.txt").read_text().splitlines()]
+        jugees = sorted(v for _, x in appels for v in x)
+        self.assertEqual(jugees, sorted(v for v, x in self.jeu["videos"].items() if x["jeu"] == "reglage"))
+        groupes = {v: x["groupe"] for v, x in self.jeu["videos"].items()}
+        for vues, nommees in appels:
+            self.assertFalse({groupes[v] for v in vues} & {groupes[v] for v in nommees})  # validation croisée par séance
+        self.assertEqual(self.juger(nom="s2")["f1"], r["f1"])
+        md = (self.dossier / "s" / "score.md").read_text(encoding="utf-8")
+        self.assertNotIn("v-", md)
+
+    def test_video_absente_compte_comme_manquee(self):
+        v = next(v for v, x in self.jeu["videos"].items() if x["jeu"] == "reglage")
+        (self.dossier / "poses" / f"m{v[2:]}.pose.json").unlink()
+        r = self.juger()
+        self.assertEqual(r["analysees"], 8)
+        self.assertEqual(r["par_video"][v]["notees"], 4)
+        self.assertLess(r["score"], 75)
+
+    def test_echecs_publiables(self):
+        cas = {
+            "raise SystemExit(4)": "échoué (code 4)",
+            "import sys; open(sys.argv[4], 'w').write('{')": "mal formées",
+            "import sys; open(sys.argv[4], 'w').write('{\"videos\": {\"autre\": {\"sauts\": []}}}')": "mal formées",
+        }
+        for code, attendu in cas.items():
+            (self.nommage / "nommer.py").write_text(code, encoding="utf-8")
+            with self.subTest(attendu=attendu), self.assertRaises(juge.Echec) as e:
+                self.juger()
+            self.assertIn(attendu, str(e.exception))
+            self.assertFalse(e.exception.poste)
+            self.assertFalse((self.dossier / "s" / "score.json").exists())
+        with self.assertRaises(juge.Echec) as e:
+            self.juger("amont")
+        self.assertIn("amont.py", str(e.exception))
+
+    def test_delai(self):
+        (self.nommage / "nommer.py").write_text("import time; time.sleep(30)", encoding="utf-8")
+        self.config["figures"]["delai_min"] = 0.02
+        with self.assertRaises(juge.Echec) as e:
+            self.juger()
+        self.assertIn("délai", str(e.exception))
+
+    def test_amont(self):
+        (self.nommage / "amont.py").write_text(AMONT, encoding="utf-8")
+        with mock.patch.object(juge, "garde_fou", return_value=CLUB):
+            r = self.juger("amont", "vitesse")
+        self.assertEqual((r["score"], r["analysees"], len(r["medianes_temps"])), (0.0, 9, 2))
+        self.assertEqual(r["rapport_temps"]["videos"], 9)
+        self.assertEqual(r["garde_fou"], CLUB)
+        temps_ = json.loads((Path(r["poses"]) / "temps.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(temps_), set(self.jeu["videos"]))  # l'entraînement aussi : on apprend sur les mêmes poses
+        # Ces poses servent ensuite de cache au nommage, avec leur temps natif.
+        factory.ecrire_json(self.config["donnees"] / "champion-figures.json", {"poses": r["poses"], "jeu": self.jeu["nom"]})
+        self.assertEqual(self.juger(nom="s3")["rapport_temps"]["videos"], 9)
+
+    def test_video_source_introuvable_tient_au_poste(self):
+        (self.nommage / "amont.py").write_text(AMONT, encoding="utf-8")
+        for f in (self.dossier / "base" / "films").iterdir():
+            f.unlink()
+        with self.assertRaises(juge.Echec) as e:
+            self.juger("amont")
+        self.assertTrue(e.exception.poste)
+
+    def test_analyse_en_echec_n_arrete_pas(self):
+        (self.nommage / "amont.py").write_text(AMONT, encoding="utf-8")
+        film = self.dossier / "base" / "films" / "00.mp4"
+        film.write_text("")
+        with mock.patch("builtins.print"):
+            t = juge.calculer_poses(self.config, self.racine, {"v-manquee": film, "v-ok": film}, self.dossier / "p")
+        self.assertEqual(list(t), ["v-ok"])
+
+
+class Scelle(Arbre):
+    def setUp(self):
+        super().setUp()
+        git = lambda *a: subprocess.run(["git", "-C", str(self.racine), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True, text=True).stdout  # noqa: E731
+        git("init", "--quiet")
+        git("add", "-A")
+        git("commit", "--quiet", "-m", "x")
+        self.commit = git("rev-parse", "HEAD").strip()
+        factory.ecrire_json(self.config["donnees"] / "champion-figures.json", {"commit": self.commit, "issue": 7, "jeu": self.jeu["nom"], "poses": None})
+        self.le = datetime(2027, 1, 4, 10)
+
+    def consulter(self, jours=0, session=lambda nom, quoi: 1) -> dict:
+        return juge.tester(self.config, self.racine, self.scelle, self.le + timedelta(days=jours), session)
+
+    def consultations(self) -> list[dict]:
+        return [json.loads(l) for l in (self.scelle / "consultations.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def test_consultation_journalisee_une_fois_par_semaine(self):
+        r = self.consulter()
+        self.assertEqual((r["score"], r["videos"]), (75.0, 9))
+        self.assertNotIn("par_video", r)
+        self.assertEqual([c["etat"] for c in self.consultations()], ["ouverte", "finie"])
+        with self.assertRaises(juge.Echec):
+            self.consulter(6)
+        self.assertEqual(self.consulter(7)["contre_precedente"], {"commit": self.commit, "ecart": 0.0, "gain_ic95": [0.0, 0.0], "recul": False})
+        # Le journal de la factory, que le researcher peut lire, dit la consultation et jamais le résultat.
+        journal = (self.config["donnees"] / factory.JOURNAL).read_text(encoding="utf-8")
+        self.assertIn("test-scelle", journal)
+        self.assertNotIn("75", journal)
+        for f in self.config["donnees"].rglob("*"):
+            self.assertNotIn("predictions-test", f.name)
+
+    def test_un_essai_rate_est_journalise_sans_couter_la_semaine(self):
+        with mock.patch.object(juge, "nommer", side_effect=juge.Echec("x")), self.assertRaises(juge.Echec):
+            self.consulter()
+        self.assertEqual([c["etat"] for c in self.consultations()], ["ouverte"])
+        self.consulter(1)
+
+    def test_refus(self):
+        def refuse(nom, quoi):
+            raise accords.Refus(quoi)
+
+        with self.assertRaises(accords.Refus):
+            self.consulter(session=refuse)
+        (self.nommage / "nommer.py").write_text("autre", encoding="utf-8")
+        with self.assertRaises(juge.Echec) as e:
+            self.consulter()
+        self.assertIn("modifiés", str(e.exception))
+        f = self.config["donnees"] / "champion-figures.json"
+        factory.ecrire_json(f, {**json.loads(f.read_text(encoding="utf-8")), "commit": "f" * 40})
+        with self.assertRaises(juge.Echec):
+            self.consulter()
+        self.assertFalse((self.scelle / "consultations.jsonl").exists())  # rien n'a été lu
+
+
+if __name__ == "__main__":
+    unittest.main()

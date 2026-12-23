@@ -56,6 +56,8 @@ Verifier '… Attendre finit par démarrer' (Attendre ([datetime]'2026-12-13T07:
 Verifier "… pas avant $AttenteMax min" (($script:Horloge - [datetime]'2026-12-12T13:00:00').TotalMinutes -ge $AttenteMax) 'True'
 Verifier '… ni bien après' (($script:Horloge - [datetime]'2026-12-12T13:00:00').TotalMinutes -lt $AttenteMax + 10) 'True'
 Verifier '… et le note' ($script:Notes[-1] -like "autre banc en cours : python.exe depuis $AttenteMax min*") 'True'
+$script:Processus = @((P 'python.exe' 'python -X utf8 C:\f\tools\factory\juge.py juger --config c'))
+Verifier 'juge.py (#53) : occupé' ([bool](Occupe)) 'True'
 $script:Processus = @((P 'python.exe' 'python "C:\Program Files\f\reference.py"'))
 Verifier 'reference.py entre guillemets : occupé' ([bool](Occupe)) 'True'
 $script:Processus = @((P 'python.exe' 'python C:\f\banc.py'))

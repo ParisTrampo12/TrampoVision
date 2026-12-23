@@ -5,9 +5,9 @@ L'outil doit servir sur téléphone : une expérience ne vaut que si son résult
 - **mode « tel »** : tout le calcul se fait sur le téléphone, comme aujourd'hui ;
 - **mode « serveur »** : la vidéo, ou les points de pose, partent sur un serveur, et le résultat revient.
 
-Le score du banc ignore la durée du traitement ; elle est **mesurée à part**. Depuis le 15/12 (#50), la factory s'en sert dans sa
-règle : la médiane du rapport temps d'analyse / durée de la vidéo, mesurée sur le serveur, ne peut pas augmenter de plus de
-20 %, et une expérience `but: vitesse` est jugée sur elle (`tools/factory/README.md`, « La règle de retenue »).
+Le score du banc ignore la durée du traitement ; elle est **mesurée à part**. Depuis le 23/12 (#53), la factory ne mesure plus le
+temps de l'appli dans le navigateur : elle chronomètre la chaîne native sur le serveur, et en fait une contrainte (médiane au plus
+égale à la durée de la vidéo : `tools/factory/README.md`, « La règle de retenue »). Ce qui suit vaut pour `make banc`, à la main.
 
 ## Ce que mesure le banc
 
@@ -26,12 +26,12 @@ poses (`src/analysis/stepTimes.ts`) et `base-eval` récupère ces temps dans la 
 
 `banc.py` en tire les **secondes de calcul par seconde de vidéo**, par étape, pour chaque vidéo, chaque partie et l'ensemble.
 Il les écrit dans `score.json` (`temps`, et `calcul_par_s_video` pour l'analyse entière), dans `score.md` (tableau « Temps de
-calcul ») et dans le classement de la factory (colonnes `mode`, `calcul s/s vidéo`, `attente tel 1 min`). Des analyses
+calcul »). Des analyses
 d'avant #25 n'ont que la conversion et l'analyse entière.
 
 `rapport_temps` de `score.json` donne la médiane et le pire, sur les vidéos, du rapport temps d'analyse / durée de la vidéo (#50).
 
-**Le mode** : `mode: serveur` dans le bloc d'une expérience de la factory, ou `make banc … MODE=serveur` (`banc.py --mode`) ; « tel » par défaut, et toutes les expériences actuelles sont en mode
+**Le mode** : `make banc … MODE=serveur` (`banc.py --mode`) ; « tel » par défaut, et toutes les expériences actuelles sont en mode
 « tel ».
 
 **L'attente sur téléphone** (mode « tel ») = analyse du serveur par seconde de vidéo × **facteur serveur → téléphone** du
