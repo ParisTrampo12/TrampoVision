@@ -10,7 +10,7 @@ _Mis à jour le 2026-12-24_
   - Researcher **en pause** (`recherche.actif` à faux depuis le 23/12) ; ses consignes portent les pistes E0 à E6 et le critère d'arrêt. Jeux importés et mesure de départ faits ; à réactiver par le pilote après l'arrêt du serveur du 24/12.
   - Lot de sauts avec rotation à noter prêt (#56), rien d'envoyé : envoi sur le site et secondes notes à décider par Nicolas.
   - Ancien banc (#10, `make banc`) : dernier retenu 65,6 (#42), prod mediapipe 29,2 ; détail et non retenues dans #13 et les issues `factory`.
-  - Suivi de l'amont (#28, workflow « Amont ») : fusion quotidienne dans `main` si propre et CI verte, sinon issue « amont : conflit ».
+  - Suivi de l'amont (#28, workflow « Amont ») : fusion quotidienne dans `main` si propre et CI verte, sinon issue « amont : conflit ». Mode ultra de l'amont (#58) : éteint par défaut, ordinateur seulement ; son modèle RTMPose-x n'est pas hébergé par le club, l'allumer sur la version d'essai donne une erreur.
 - **Prochaine étape** : E1 et E2, puis E5 (chaîne native sur serveur, absente aujourd'hui, #54).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).

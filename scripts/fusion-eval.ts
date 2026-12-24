@@ -48,7 +48,7 @@ function measure(name: string, track: PoseTrack): void {
     fps: result.meta.fps,
     cycles: result.jumps.cycles,
   });
-  const skills = analyzeSkills(result, { twist });
+  const skills = analyzeSkills(result, { ultra: track.ultra, twist });
   const report = consistencyOf(inputsFromAnalysis(skills, twist));
   const seen = track.frames.filter(Boolean).length;
   const flight = new Set<number>();
