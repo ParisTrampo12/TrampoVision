@@ -2,15 +2,16 @@
 
 ## État courant
 
-_Mis à jour le 2026-12-23_
+_Mis à jour le 2026-12-24_
 
 - **Objectif** : la bonne figure nommée, vite, utilisable depuis un téléphone (connecté si besoin). Mesure : F1 des figures nommées contre les notes des coachs (#53, demande de Nicolas du 23/12).
 - **En cours** :
-  - **Nouvelle factory (#53, PR à relire par le pilote)** : juge des figures nommées, jeux par séance avec test scellé, règle de retenue par rééchantillonnage, étages `nommage` et `amont` ; l'ancien banc ne sert plus que de garde-fou (partie club). Tout est dans `tools/factory/README.md` et `tools/nommage/README.md`.
-  - Researcher **en pause** (`recherche.actif` à faux depuis le 23/12) ; ses consignes portent les pistes E0 à E6 et le critère d'arrêt. Il ne repart pas sans jeux importés ni mesure de départ.
+  - **Nouvelle factory (#53, PR #55 fusionnée et en service le 23/12, mesure de départ faite, #57)** : juge des figures nommées, jeux par séance avec test scellé, règle de retenue par rééchantillonnage, étages `nommage` et `amont` ; l'ancien banc ne sert plus que de garde-fou (partie club). Tout est dans `tools/factory/README.md` et `tools/nommage/README.md`.
+  - Researcher **en pause** (`recherche.actif` à faux depuis le 23/12) ; ses consignes portent les pistes E0 à E6 et le critère d'arrêt. Jeux importés et mesure de départ faits ; à réactiver par le pilote après l'arrêt du serveur du 24/12.
+  - Lot de sauts avec rotation à noter prêt (#56), rien d'envoyé : envoi sur le site et secondes notes à décider par Nicolas.
   - Ancien banc (#10, `make banc`) : dernier retenu 65,6 (#42), prod mediapipe 29,2 ; détail et non retenues dans #13 et les issues `factory`.
   - Suivi de l'amont (#28, workflow « Amont ») : fusion quotidienne dans `main` si propre et CI verte, sinon issue « amont : conflit ».
-- **Prochaine étape** : (1) export CSV des notes sur le serveur (admin du site) ; (2) après fusion : bloc `figures` dans la config de la factory, `jeux.py importer` par le pilote, issue E0 (`branche: main`, `etage: nommage`) ; (3) E1 et E2, puis E5 (chaîne native, absente aujourd'hui).
+- **Prochaine étape** : E1 et E2, puis E5 (chaîne native sur serveur, absente aujourd'hui, #54).
 - **Pièges et contraintes** :
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
   - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai du fork en ligne sur https://paristrampo12.com/trampovision/ (website#192) : défaut MediaPipe, moteur HumanArt dans les outils avancés ; republier un commit (simulation sans `envoyer=true`) : `gh workflow run trampovision-appli.yml -R ParisTrampo12/website -f ref=<commit> -f envoyer=true`, jamais automatiquement. Le lien « vision » du site reste sur l'appli de l'auteur d'origine. Liens entre pages relatifs (`./review.html`) : l'appli vit sous un sous-chemin.
