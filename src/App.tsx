@@ -12,6 +12,8 @@ import { keepAthletes, mergeTracks } from './analysis/athletes';
 import { extractPoseTracks, touchedTrack, type TrackChoice } from './analysis/extractPoseTrack';
 import { refinePoseTracks } from './analysis/refinePose';
 import { analysisStride } from './analysis/stride';
+import { ultraStride } from './ultra/clip';
+import { useUltraSupport, type UltraSwitch } from './ultra/device';
 import { stabilizePose } from './analysis/stabilize';
 import { sampleIndexAt } from './analysis/lookup';
 import { exampleCounts, referencesFromRecords } from './dataset/references';
@@ -305,6 +307,15 @@ function AppView({ playhead }: { playhead: Playhead }) {
   // The reread of the flights (issues #10, #12): on by default with rtmpose-humanart (`auto`), no control in the page;
   // `off` in localStorage turns it off (scripts/base-eval.ts --reread off).
   const [flightReread] = useLocalStorage<FlightRereadSetting>('trampovision.flightReread', 'auto', FLIGHT_REREAD);
+  // The ultra mode (off by default, computers only): the whole clip read every way up and the set decoded at once (ultra/analyze.ts).
+  // It takes the place of the pose model, the motion detector and the second look.
+  const [ultraFlag, setUltraFlag] = useLocalStorage<'on' | 'off'>('trampovision.ultra', 'off', MOTION);
+  const ultraSupported = useUltraSupport();
+  const ultra: UltraSwitch = {
+    on: ultraFlag === 'on' && ultraSupported !== 'phone',
+    onChange: (on) => setUltraFlag(on ? 'on' : 'off'),
+    support: ultraSupported,
+  };
   // The settings are a popup over the app: from the first screen as well as from an open clip.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useAbout();
@@ -425,8 +436,18 @@ function AppView({ playhead }: { playhead: Playhead }) {
 
   // The twist feeds the classifier: 'twists' is one of its four questions.
   const skills = useMemo(
-    () => (result ? analyzeSkills(result, { config: skillConfig, twist, twist2d, references, videoId }) : null),
-    [result, skillConfig, twist, twist2d, references, videoId, locale], // oxlint-disable-line react-hooks/exhaustive-deps
+    () =>
+      result
+        ? analyzeSkills(result, {
+            config: skillConfig,
+            ultra: track?.ultra,
+            twist,
+            twist2d,
+            references,
+            videoId,
+          })
+        : null,
+    [track, result, skillConfig, twist, twist2d, references, videoId, locale], // oxlint-disable-line react-hooks/exhaustive-deps
   );
   // The side by side view needs every athlete analyzed; the chosen one is already done.
   const athleteViews = useMemo<AthleteView[]>(() => {
@@ -443,6 +464,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
         result: r,
         skills: analyzeSkills(r, {
           config: skillConfig,
+          ultra: tr.ultra,
           twist: tw,
           twist2d: analyzeTwist2d({ frames: tr.frames, time: r.time, fps: r.meta.fps, cycles: r.jumps.cycles }),
           references,
@@ -940,6 +962,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
     // The library batch wants the best reading there is, whatever the settings: the heaviest MediaPipe model on every frame, behind the
     // motion detector, then the second look (RTMPose-x) on the doubtful frames. It is a one-off job, so the time it takes does not matter.
     const best = batching.current;
+    if (ultra.on && !best) return analyzeWithUltra(url, ctl);
     const strideNow = best ? 1 : advanced ? stride : analysisStride(fps);
     if (!best && strideNow !== stride) setStride(strideNow);
     const motion = best || motionFlag === 'on';
@@ -1029,13 +1052,46 @@ function AppView({ playhead }: { playhead: Playhead }) {
       pendingLibrary.current = libraryIdOnScreen();
       setStatus({ kind: 'idle' });
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setStatus({ kind: 'idle' });
-        return;
-      }
-      const msg = err instanceof Error ? err.message : String(err);
-      const hint = err instanceof SeekTimeoutError ? '' : t('app.fetchAssets');
-      setStatus({ kind: 'error', message: `${msg}${hint}` });
+      analysisFailed(err);
+    }
+  }
+
+  /** The end of an analysis that did not finish: nothing to say when it was cancelled. */
+  function analysisFailed(err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      setStatus({ kind: 'idle' });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const hint = err instanceof SeekTimeoutError ? '' : t('app.fetchAssets');
+    setStatus({ kind: 'error', message: `${msg}${hint}` });
+  }
+
+  /** The analysis with the ultra mode. It reads the clip itself, never the masked copy: it finds the athlete by its own means. */
+  async function analyzeWithUltra(clip: string, ctl: AbortController) {
+    try {
+      // Loaded on demand, like the experimental engines.
+      const { runUltra } = await import('./ultra/browser');
+      const { track: read, routine } = await runUltra(clip, {
+        fps,
+        preferGpu,
+        signal: ctl.signal,
+        onBackend: setBackend,
+        onLoad: (progress) => setStatus({ kind: 'loading', stage: 'model', progress }),
+        onProgress: (stage, done, total, leftS) =>
+          setStatus({ kind: 'analyzing', done, total, pass: `ultra.${stage}`, leftS }),
+      });
+      // The frame rate was checked on the way: a busy computer measures it too low.
+      setFps(read.sourceFps);
+      setStride(ultraStride(read.sourceFps));
+      setNotice(routine.flights.length ? tp('app.ultra', routine.flights.length) : t('app.ultraNone'));
+      setAthleteIdx(0);
+      setCompare(false);
+      setTracks([read]);
+      pendingLibrary.current = libraryIdOnScreen();
+      setStatus({ kind: 'idle' });
+    } catch (err) {
+      analysisFailed(err);
     }
   }
 
@@ -1702,6 +1758,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
       onMotion={(on) => setMotionFlag(on ? 'on' : 'off')}
       secondLook={secondLook}
       onSecondLook={(on) => setSecondFlag(on ? 'on' : 'off')}
+      ultra={ultra}
       fps={fps}
       onFps={(next) => {
         if (next === fps) return;
@@ -1889,6 +1946,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
               onMotion={(on) => setMotionFlag(on ? 'on' : 'off')}
               secondLook={secondLook}
               onSecondLook={(on) => setSecondFlag(on ? 'on' : 'off')}
+              ultra={ultra}
             />
           </>
         ) : (

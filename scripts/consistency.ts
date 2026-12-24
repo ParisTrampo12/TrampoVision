@@ -60,7 +60,7 @@ function load(text: string): { inputs: ConsistencyInput[]; title: string } {
       fps: result.meta.fps,
       cycles: result.jumps.cycles,
     });
-    const skills = analyzeSkills(result, { twist });
+    const skills = analyzeSkills(result, { ultra: track.ultra, twist });
     return { inputs: inputsFromAnalysis(skills, twist), title: 'Pose series analyzed again with the current code' };
   }
   return { inputs: inputsFromRecords(parseLabelled(text).map((j) => j.record)), title: 'Saved jumps' };
