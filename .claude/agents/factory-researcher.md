@@ -95,7 +95,19 @@ qu'une expérience fournit).
    suggère pas (`explore`), avec sa raison. Si une idée ne peut pas finir en branche testée dans la passe, elle va en piste
    ouverte des findings, pas en issue vide.
 
-   **Les pistes, dans l'ordre** (rapport de recadrage du 23/12, #53). Une piste réglée se note aux findings avec son chiffre :
+   **À essayer en premier (24/12, #54, #60) : lire l'enchaînement entier sur nos poses**, avant E1 à E6. Le décodage du mode ultra
+   de l'amont (`src/ultra/decode.ts`, `decodeRoutine`) compte saltos, vrilles et position de tous les vols à la fois, avec la
+   cohérence d'un saut au suivant. On l'essaie à l'étage `nommage`, sur les poses en cache, sans aucun modèle d'ultra. À savoir avant
+   de coder :
+   - il attend 26 points par lecture et la piste du sauteur (boîtes, caméra, taille du corps) ; nos analyses ont 33 points
+     par image et une seule lecture gardée, sans les lectures concurrentes entre lesquelles il choisit : il faut un adaptateur ;
+   - il est réglé sur des enchaînements de compétition (`habit` et `SAME_WAY` dans le code) et ne nomme pas les arrivées assis, dos ou
+     ventre. Nos séances ont beaucoup de figures simples : garder les règles actuelles là où il ne sait pas dire, et vérifier sur
+     l'entraînement que les figures simples ne reculent pas ;
+   - la mesure de départ montre où il y a à gagner : 1 figure avec salto juste sur 19, 0 avec vrille sur 12, sens juste 8 fois sur 17.
+     Ce sont de petits effectifs : un gain sur une ou deux vidéos ne passera pas la règle.
+
+   **Les pistes suivantes, dans l'ordre** (rapport de recadrage du 23/12, #53). Une piste réglée se note aux findings avec son chiffre :
    - **E0** : les règles actuelles jugées par la nouvelle mesure, le point de départ (`branche: main`) ; ouvert par le pilote.
    - **E1** : un étage remplacé par la vérité (vols des coachs, puis saltos donnés, puis vrilles données), sur l'entraînement : où
      se perdent les figures, quel étage financer. C'est une analyse, pas une expérience à juger : son résultat va aux findings.
