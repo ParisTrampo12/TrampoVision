@@ -2,18 +2,36 @@
 
     python nommer.py --demande <demande.json> --sortie <predictions.json>
 
-Version de départ (E0, #53) : les règles actuelles de l'appli (src/skills/), relancées sur les poses par
-scripts/nommage-regles.ts. Elles n'apprennent rien : « apprentissage » n'est pas lu. Une expérience de l'étage « nommage »
-remplace ou complète ce fichier.
+scripts/nommage-traits.ts relance l'appli sur les poses et rend ce qu'elle mesure de chaque saut, puis classifieur.py apprend des
+notes de la demande et nomme (E2, #53). Sans assez de notes, les règles de l'appli restent.
 """
 
 import argparse
+import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même calcul à chaque fois, et sans prendre tout le poste
+from classifieur import repondre  # noqa: E402
+
 RACINE = Path(__file__).resolve().parents[2]
+
+
+def mesurer(demande: Path) -> dict[str, list[dict]]:
+    npx = shutil.which("npx.cmd") or shutil.which("npx")
+    if not npx:
+        sys.exit("npx introuvable (Node.js)")
+    with tempfile.TemporaryDirectory() as d:
+        sortie = Path(d) / "traits.json"
+        cmd = [npx, "vite-node", "scripts/nommage-traits.ts", "--demande", str(demande.resolve()), "--sortie", str(sortie)]
+        code = subprocess.run(cmd, cwd=RACINE, check=False).returncode
+        if code:
+            sys.exit(code)
+        return json.loads(sortie.read_text(encoding="utf-8"))
 
 
 def main() -> None:
@@ -21,11 +39,8 @@ def main() -> None:
     p.add_argument("--demande", type=Path, required=True)
     p.add_argument("--sortie", type=Path, required=True)
     a = p.parse_args()
-    npx = shutil.which("npx.cmd") or shutil.which("npx")
-    if not npx:
-        sys.exit("npx introuvable (Node.js)")
-    cmd = [npx, "vite-node", "scripts/nommage-regles.ts", "--demande", str(a.demande.resolve()), "--sortie", str(a.sortie.resolve())]
-    sys.exit(subprocess.run(cmd, cwd=RACINE, check=False).returncode)
+    demande = json.loads(a.demande.read_text(encoding="utf-8"))
+    a.sortie.write_text(json.dumps(repondre(demande, mesurer(a.demande)), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

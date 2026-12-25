@@ -1,0 +1,227 @@
+"""Le classifieur par facteurs (E2, #53) : apprend des notes des coachs à nommer un saut, à partir de ce que l'appli en mesure.
+
+Une régression logistique par question (figure simple ou non, quarts de salto, sens, demi-vrilles, position), sur les mêmes traits,
+la réponse des règles comprise. Une figure vaut la somme des log-probabilités de ses facteurs, plus un peu de sa fréquence. Les figures possibles sont celles du
+catalogue appris et celle que disent les règles. Calcul exact et sans hasard : même demande, même réponse.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+import numpy as np
+
+TOLERANCE_S = 0.3  # une note et un saut mesuré à 0,3 s au plus sont le même saut (comme le juge)
+MINIMUM = 20  # figures notées sous lesquelles on n'apprend rien : les règles restent
+RIDGE = 10.0
+FREQUENCE = 0.15  # poids de la fréquence des figures dans les notes
+TOURS = 300
+PLANCHER = 1e-4  # une réponse jamais vue reste possible (la figure des règles)
+
+STATS = {  # mesure de la forme : (diviseur, statistiques lues)
+    "hipAngle": (60, ("atPeak", "min", "mean")),
+    "kneeAngle": (60, ("atPeak", "min", "mean")),
+    "shoulderHipAxis": (30, ("atPeak", "max", "mean")),
+    "legSeparation": (0.3, ("atPeak", "max", "mean")),
+    "kneeTorsoDistance": (0.3, ("atPeak", "max", "mean")),
+    "compactness": (0.15, ("atPeak", "max", "mean")),
+}
+SUITE = {  # colonne de la suite normalisée : diviseur
+    "orient_turns": 0.5,
+    "orient_sin": 0.5,
+    "orient_cos": 0.5,
+    "hip_angle_deg": 60,
+    "knee_angle_deg": 60,
+    "leg_separation": 0.3,
+    "compactness": 0.15,
+    "com_h_body": 0.5,
+    "shoulder_hip_axis_deg": 30,
+    "knee_torso": 0.3,
+}
+INSTANTS = (1, 6, 11, 16, 21, 26, 30)  # des 32 du vol
+COTES = ("orient_turns", "orient_sin")  # changent de signe selon le côté où l'athlète regarde
+
+
+def nombre(v) -> float:
+    return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else 0.0
+
+
+def regles_en_traits(p: dict) -> list[float]:
+    saltos, demi = p.get("somersaults"), p.get("halfTwists") or 0
+    quarts = None if saltos is None else round(4 * saltos)
+    oui = [quarts is not None, quarts == 0, quarts == 3, quarts == 4, (quarts or 0) > 4]
+    oui += [p.get("direction") == s for s in ("front", "back")] + [demi == 1, demi >= 2]
+    return [2.0 * o for o in oui + [p.get("position") == q for q in ("tuck", "pike", "straight")]]
+
+
+def cote(saut: dict) -> float:
+    return nombre(saut["traits"]["facing"]["sign"])
+
+
+def appuis(saut: dict | None) -> list[float]:
+    """Comment le corps est tourné au départ, au sommet et à la réception : une arrivée assis, dos ou ventre s'y lit."""
+    if saut is None:
+        return [0.0] * 9
+    x = []
+    for k in ("takeoffDeg", "apexDeg", "landingDeg"):
+        a = math.radians(nombre(saut["traits"]["orientation"][k]))
+        x += [math.cos(a), abs(math.sin(a)), cote(saut) * math.sin(a)]
+    return x
+
+
+def traits(saut: dict, avant: dict | None, apres: dict | None) -> list[float]:
+    """Les nombres qui décrivent un saut, dans son enchaînement, tous de l'ordre de l'unité."""
+    t, s = saut["traits"], cote(saut)
+    vol, chemin, corps, tours = t["timing"], t["trajectory"], t["orientation"], t["rotation"]
+    x = [nombre(vol["flightTimeS"]), nombre(chemin["riseBodyLengths"]), abs(nombre(chemin["horizontalDisplacementBodyLengths"]))]
+    x += [float(bool(t["complete"])), *appuis(saut), *appuis(avant), *appuis(apres)]
+    x += [nombre(corps["maxDeviationDeg"]) / 90, nombre(corps["peakAngularVelocityDps"]) / 400, nombre(corps["meanAbsAngularVelocityDps"]) / 200]
+    x += [nombre(t["shape"][k][m]) / div for k, (div, stats) in STATS.items() for m in stats]
+    n = nombre(tours["turns"])
+    x += [2 * abs(n), 2 * s * n, nombre(tours["confidence"]), 2 * min(1.0, abs(n))]
+    x += [nombre(t["quality"]["pose"]), nombre(t["quality"]["trunkLengthVariation"])]
+    x += [2 * nombre(t["position"]["timeShare"][k]) for k in ("straight", "tuck", "pike", "unknown")]
+    suite = saut["suite"]
+    for c, div in SUITE.items():
+        signe = s if c in COTES and s else 1.0
+        j = suite["columns"].index(c) if suite else 0
+        x += [signe * nombre(suite["data"][i][j]) / div if suite else 0.0 for i in INSTANTS]
+    return x + regles_en_traits(saut["regles"])
+
+
+def traits_video(sauts: list[dict]) -> list[list[float]]:
+    return [traits(r, sauts[i - 1] if i else None, sauts[i + 1] if i + 1 < len(sauts) else None) for i, r in enumerate(sauts)]
+
+
+# --- la figure : {quarts, sens, demi, position, simple}, comme dans la demande ----------------------------------------------
+
+
+def cle(f: dict) -> tuple:
+    return ("simple", f["simple"]) if f["simple"] else (f["quarts"], f["sens"], f["demi"], f["position"])
+
+
+def figure_des_regles(p: dict) -> dict | None:
+    if p.get("somersaults") is None or p.get("position") is None or p.get("halfTwists") is None:
+        return None
+    quarts = round(4 * p["somersaults"])
+    if quarts and not p.get("direction"):
+        return None
+    return {"quarts": quarts, "sens": p["direction"] if quarts else None, "demi": round(p["halfTwists"]), "position": p["position"], "simple": None}
+
+
+def proposition(f: dict) -> dict:
+    saltos = None if f["quarts"] is None else f["quarts"] / 4
+    return {"somersaults": saltos, "direction": f["sens"], "halfTwists": f["demi"], "position": f["position"], "figure_simple": f["simple"]}
+
+
+FACTEURS = {
+    "nature": lambda f: f["simple"] or "",
+    "quarts": lambda f: f["quarts"],
+    "sens": lambda f: f["sens"],
+    "demi": lambda f: f["demi"],
+    "position": lambda f: f["position"],
+}
+
+
+def concerne(facteur: str, f: dict) -> bool:
+    """Une figure simple n'a que son nom ; un saut sans salto n'a pas de sens."""
+    return facteur == "nature" or (not f["simple"] and (facteur != "sens" or bool(f["quarts"])))
+
+
+# --- la régression logistique ------------------------------------------------------------------------------------------------
+
+
+def _softmax(s: np.ndarray) -> np.ndarray:
+    p = np.exp(s - s.max(axis=1, keepdims=True))
+    return p / p.sum(axis=1, keepdims=True)
+
+
+def _avec_constante(x: np.ndarray) -> np.ndarray:
+    return np.c_[x, np.ones(len(x))]
+
+
+def regresser(x: np.ndarray, y: np.ndarray, classes: int) -> np.ndarray:
+    """Les poids (traits + constante, classes) : descente accélérée à pas fixe, pénalité quadratique (faible sur la constante)."""
+    x = _avec_constante(x)
+    penalite = np.full((x.shape[1], 1), RIDGE)
+    penalite[-1] = RIDGE / 100
+    pas = 1 / (np.linalg.norm(x, 2) ** 2 / 2 + RIDGE)
+    poids = elan = np.zeros((x.shape[1], classes))
+    cible, t = np.eye(classes)[y], 1.0
+    for _ in range(TOURS):
+        suivant = elan - pas * (x.T @ (_softmax(x @ elan) - cible) + penalite * elan)
+        t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
+        elan, poids, t = suivant + (t - 1) / t2 * (suivant - poids), suivant, t2
+    return poids
+
+
+class Classifieur:
+    def __init__(self, x: list[list[float]], figures: list[dict]):
+        x = np.array(x)
+        self.vues = Counter(cle(f) for f in figures)
+        self.catalogue = {cle(f): f for f in figures}
+        self.modeles = {}
+        for nom, lire in FACTEURS.items():
+            lignes = [i for i, f in enumerate(figures) if concerne(nom, f)]
+            reponses = [lire(figures[i]) for i in lignes]
+            classes = sorted(set(reponses), key=str)
+            if len(classes) > 1:
+                y = np.array([classes.index(r) for r in reponses])
+                self.modeles[nom] = (classes, regresser(x[lignes], y, len(classes)))
+
+    def nommer(self, x: list[float], regles: dict) -> list[dict]:
+        """Les trois figures les plus probables, la meilleure d'abord."""
+        ligne = _avec_constante(np.array([x]))
+        chances = {nom: dict(zip(classes, _softmax(ligne @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
+        possibles = dict(self.catalogue)
+        dite = figure_des_regles(regles)
+        if dite:
+            possibles.setdefault(cle(dite), dite)
+
+        def valeur(k: tuple) -> float:
+            f = possibles[k]
+            v = FREQUENCE * math.log(self.vues[k] + 0.5)
+            return v + sum(math.log(max(PLANCHER, c.get(FACTEURS[nom](f), 0.0))) for nom, c in chances.items() if concerne(nom, f))
+
+        return [proposition(possibles[k]) for k in sorted(possibles, key=lambda k: (-valeur(k), str(k)))[:3]]
+
+
+# --- la demande ----------------------------------------------------------------------------------------------------------------
+
+
+def paires(notes: list[float], sauts: list[float]) -> list[tuple[int, int]]:
+    """Chaque note avec le saut mesuré le plus proche, un pour un, les plus proches d'abord."""
+    ecarts = sorted((abs(a - b), i, j) for i, a in enumerate(notes) for j, b in enumerate(sauts) if abs(a - b) <= TOLERANCE_S)
+    pris_i, pris_j, sortie = set(), set(), []
+    for _, i, j in ecarts:
+        if i not in pris_i and j not in pris_j:
+            pris_i.add(i)
+            pris_j.add(j)
+            sortie.append((i, j))
+    return sortie
+
+
+def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
+    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo."""
+    x, figures = [], []
+    for v in demande.get("apprentissage") or []:
+        sauts = mesures.get(v["videoId"]) or []
+        lus = traits_video(sauts)
+        for i, j in paires([n["apexS"] for n in v["sauts"]], [s["apexS"] for s in sauts]):
+            if v["sauts"][i]["etat"] == "figure":
+                x.append(lus[j])
+                figures.append(v["sauts"][i]["figure"])
+    modele = Classifieur(x, figures) if len(figures) >= MINIMUM else None
+    videos = {}
+    for v in demande["videos"]:
+        sauts = mesures.get(v["videoId"])
+        if sauts is None:
+            continue
+        videos[v["videoId"]] = {
+            "sauts": [
+                {"apexS": s["apexS"], "propositions": modele.nommer(t, s["regles"]) if modele else [s["regles"]] if s["regles"] else []}
+                for s, t in zip(sauts, traits_video(sauts))
+            ]
+        }
+    return {"videos": videos}
