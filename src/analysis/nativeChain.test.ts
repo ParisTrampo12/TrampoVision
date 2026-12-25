@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HALPE26 } from '../pose/onnx/keypointMaps';
 import { computeAnalysis } from './computeAnalysis';
 import type { PersonBox } from './jumperTracks';
-import { cameraPath, planOf, stridesOf, trackOf, type Clip } from './nativeChain';
+import { betweenPictures, cameraPath, planOf, stridesOf, trackOf, type Clip } from './nativeChain';
 import { standingPose } from './testPose';
 
 const clip: Clip = { width: 1280, height: 720, fps: 25, count: 250 };
@@ -40,6 +40,32 @@ describe('the native chain', () => {
     expect(frames).toEqual([...new Set(frames)].sort((a, b) => a - b));
     // The top of the first flight, frame by frame.
     for (let f = 10; f <= 20; f++) expect(frames).toContain(f);
+  });
+
+  it('puts the people halfway in the pictures left out, and asks for none of them while the jumper is followed', () => {
+    const { look, filled } = betweenPictures(
+      clip,
+      boxes.map((list, i) => (i % 2 ? null : list)),
+      still,
+    );
+    // The last picture has nothing after it to be halfway to.
+    expect(look).toEqual([]);
+    expect(filled[4]).toEqual(boxes[4]);
+    expect(filled[5]).toHaveLength(2);
+    const jumper = filled[5].find((b) => b.x1 > 400)!;
+    expect(jumper.y2).toBeCloseTo((boxes[4][1].y2 + boxes[6][1].y2) / 2);
+    // Every flight is still read frame by frame, from just after takeoff to just before landing (two flights may share a window).
+    const frames = new Set(planOf(clip, filled, still).jobs.map((j) => j.frame));
+    for (let flight = 0; flight < 6; flight++)
+      for (let f = Math.ceil((1.5 * flight + 0.2) * 25); f < (1.5 * flight + 1) * 25; f++)
+        expect(frames.has(f)).toBe(true);
+  });
+
+  it('asks for the pictures left out around the place where the jumper is lost, and all of them when nobody jumps', () => {
+    const lost = boxes.map((list, i) => (i % 2 ? null : i === 20 ? [list[0]] : list));
+    expect(betweenPictures(clip, lost, still).look).toEqual([19, 21]);
+    const nobody = boxes.map((_, i) => (i % 2 ? null : []));
+    expect(betweenPictures(clip, nobody, still).look).toEqual(boxes.flatMap((_, i) => (i % 2 ? [i] : [])));
   });
 
   it('reads nobody where there is nobody', () => {
