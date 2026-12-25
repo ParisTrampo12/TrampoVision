@@ -70,4 +70,6 @@ Analyse une vidéo en natif, sans navigateur, et écrit `<dossier>/<id>.pose.jso
 (`trampovision.pose-series`, avec `source.videoId` égal à `<id>`), que `nommer.py` et l'ancien banc savent lire. Le juge
 chronomètre l'appel entier. `--max` : seulement les premières secondes (garde-fou du club).
 
-`main` n'en a pas encore : la chaîne native est la piste E5. Une expérience « amont » sans ce fichier échoue en le disant.
+La chaîne native (piste E5) lit deux images par passage du détecteur, dans le couloir où ça bouge, choisit le sauteur sur
+les boîtes (`src/analysis/nativeChain.ts`, `jumperChain.ts`) et ne lit la pose que pour lui. Un seul athlète par vidéo, pas de
+synchronisé. Une expérience « amont » sans ce fichier échoue en le disant.
