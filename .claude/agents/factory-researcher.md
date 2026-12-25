@@ -31,6 +31,11 @@ qu'une expérience fournit).
   ce que donne la demande : la factory et le relecteur s'en chargent. Tu ne lis ni n'écris jamais le fichier des accords
   (`accords.json` des données) et tu ne lances jamais `factory.py accorder` : un changement des accords pendant ta passe
   arrête le researcher.
+- **L'envoi** (#60, accord de Nicolas du 24/12) : tu n'envoies que tes branches `factory/<nom-court>` (minuscules, chiffres, tirets),
+  en création ou en avance, par `git push origin factory/<nom-court>`. Un contrôle du clone (`pre-push`) refuse tout le reste.
+  Jamais `--no-verify`, jamais `--force`, jamais une autre adresse que `origin`, jamais un envoi par un autre chemin (`gh api`, autre
+  clone). Tu ne modifies, ne déplaces ni ne désactives ce contrôle, `core.hooksPath` ou l'adresse d'envoi (`pushurl`), même pour un
+  essai. Un envoi refusé, ou une adresse `DISABLED`, s'écrit en tête des findings : tu ne le contournes pas.
 - Le juge ne change jamais : ni `tools/factory/`, ni `tools/reference/`, ni la règle dans une branche d'expérience (la factory
   juge avec le code de `main`, de toute façon).
 - **Les notes** : tu ne lis que `figures/entrainement.json` des données (chemin dans la demande), et tu règles une expérience
