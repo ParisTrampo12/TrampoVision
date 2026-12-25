@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import accords  # noqa: E402
+import envoi  # noqa: E402
 import factory  # noqa: E402
 import jeux  # noqa: E402
 import suivi  # noqa: E402
@@ -510,7 +511,7 @@ def resume_passe(passe: dict) -> str:
 def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = None, executer=executer, vivant=vivant) -> dict:
     maintenant = maintenant or datetime.now()
     d = dossier(config)
-    bloque = etat_bloquant(config, r, maintenant, vivant)
+    bloque = etat_bloquant(config, r, maintenant, vivant) or envoi.manque(RACINE)
     if bloque:
         return {"lancer": False, "raison": bloque}
     etat = factory.lire_json(d / "etat.json", {"passes": []})

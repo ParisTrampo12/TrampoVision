@@ -1,0 +1,2 @@
+# Un script sh avec des fins de ligne Windows ne tourne pas.
+tools/factory/pre-push text eol=lf

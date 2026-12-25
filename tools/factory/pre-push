@@ -1,0 +1,47 @@
+#!/bin/sh
+# Contrôle d'envoi du clone de la factory (#60) : le researcher n'envoie que ses branches d'essai, factory/<nom-court>, sur le
+# fork du club. Seules passent la création et l'avance d'une de ces branches ; main, toute autre branche, les étiquettes, les
+# suppressions, les réécritures et tout autre dépôt sont refusés. Posé par installer.ps1 dans .git/hooks/pre-push du clone
+# (partagé par ses arbres de travail). Il évite l'erreur, pas un contournement volontaire (--no-verify) : les consignes du
+# researcher l'interdisent, et le pilote relit chaque essai. Tests : test_pre_push.py.
+LC_ALL=C # [a-z] : les minuscules seulement, quelle que soit la langue du poste
+export LC_ALL
+
+refus() {
+  echo "contrôle d'envoi (factory) : refusé, $1" >&2
+  exit 1
+}
+
+adresse=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')
+case "$adresse" in
+  https://github.com/paristrampo12/trampovision | https://github.com/paristrampo12/trampovision.git) ;;
+  *) refus "ce n'est pas le dépôt du club" ;;
+esac
+
+# Une ligne par référence : <réf locale> <commit local> <réf distante> <commit distant> ; des zéros pour « n'existe pas ».
+# La dernière ligne compte même sans fin de ligne ; aucune ligne du tout est refusé aussi (rien à envoyer, ou références perdues
+# par un crochet appelant).
+vues=0
+while read -r _ local_sha distante distant_sha || [ -n "$distante" ]; do
+  vues=1
+  case "$distante" in
+    refs/heads/factory/*) nom=${distante#refs/heads/factory/} ;;
+    *) refus "$distante n'est pas une branche d'essai (factory/<nom-court>)" ;;
+  esac
+  case "$nom" in
+    '' | *[!a-z0-9._-]*) refus "$distante : nom court attendu après factory/ (minuscules, chiffres, tirets)" ;;
+  esac
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) refus "suppression de $distante" ;;
+  esac
+  case "$distant_sha" in
+    *[!0]*)
+      # Un commit distant inconnu ici échoue aussi : on ne sait pas si c'est une avance.
+      git merge-base --is-ancestor "$distant_sha" "$local_sha" 2>/dev/null ||
+        refus "$distante serait réécrite (git fetch, puis repartir de la branche distante)"
+      ;;
+  esac
+done
+[ "$vues" = 1 ] || refus "aucune référence reçue (branche déjà à jour ?)"
+exit 0

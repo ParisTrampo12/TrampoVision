@@ -9,6 +9,7 @@
 #
 # Le researcher (#39, tools/factory/recherche.py) a sa propre tâche, `<TaskName>-recherche`, inscrite seulement si la config a
 # « recherche.actif » à vrai (retirée sinon) : chaque heure, tous les jours, elle regarde si une passe de recherche est due.
+# Avant de l'inscrire, le contrôle d'envoi (pre-push, #60) est posé dans les crochets du clone : branches factory/* seulement.
 param(
   [string]$Config,
   [string]$TaskName = 'TrampoVision-factory',
@@ -66,6 +67,10 @@ Write-Output "tâche $TaskName inscrite : créneaux du lundi au vendredi à $deb
 # --- le researcher (#39) : chaque heure, tous les jours ; recherche.py décide s'il faut une passe (file, plafonds, créneau).
 if ($c.recherche.actif -eq $true) {
   $python = $c.python ?? (Get-Command python).Source
+  # Le contrôle d'envoi d'abord (#60), posé et prouvé : sans lui, pas de researcher, même inscrit avant.
+  Retirer $TaskRecherche
+  & $python -X utf8 (Join-Path $PSScriptRoot 'envoi.py') poser
+  if ($LASTEXITCODE) { throw 'contrôle d''envoi pas en place : tâche du researcher non inscrite' }
   $duree = [int]($c.recherche.duree_max_min ?? 240)
   $actionR = New-ScheduledTaskAction -Execute $python `
     -Argument "`"$(Join-Path $PSScriptRoot 'recherche.py')`" passe --config `"$Config`"" -WorkingDirectory (Split-Path (Split-Path $PSScriptRoot))

@@ -254,8 +254,21 @@ Windows : tout ce qu'elle a lancé est arrêté à sa fin. Le fichier est alors 
 garde reste en place même si le researcher est désactivé (une passe d'alors a pu ouvrir une issue sans le label
 `recherche`) : la lever demande de retirer ce fichier à la main. **Reste ouvert** : sur le même compte Windows, une passe
 tuée après avoir effacé aussi le verrou et la copie, ou qui forge un fichier de session, passerait ces gardes ; et le compte
-GitHub de la passe peut pousser sur `main` (une protection de `main` le fermerait). La relecture du diff par le pilote reste
-la vraie barrière.
+GitHub de la passe est celui des humains : GitHub ne peut pas lui interdire `main` à lui seul. La relecture du diff par le pilote
+reste la vraie barrière.
+
+**Contrôle d'envoi** (`tools/factory/pre-push`, #60). `installer.ps1` le pose dans `.git/hooks/pre-push` du clone, partagé par ses
+arbres de travail, avant d'inscrire la tâche du researcher. Il n'accepte que la création et l'avance d'une branche
+`factory/<nom-court>` du fork ; `main`, toute autre branche, les étiquettes, les suppressions, les réécritures et tout autre dépôt
+sont refusés. Il évite l'erreur, pas un contournement volontaire (`--no-verify`), que les consignes interdisent. La nuit n'est pas
+gênée : elle ne pousse que depuis `publication/`, un autre clone. Si `core.hooksPath` est réglé sur le poste, son `pre-push` doit
+passer la main à celui du clone, avec ses arguments et son entrée intacts. L'installateur le prouve (git exécute le crochet
+réellement actif sur des envois interdits, sans rien envoyer) avant d'inscrire la tâche, et chaque passe refait la preuve avant
+de partir :
+
+```powershell
+python tools/factory/envoi.py prouver      # « contrôle d'envoi en place », sinon la raison et le code 1
+```
 
 **En pause tant que la mesure n'est pas en place** (#53) : aucune passe ne part sans jeux importés ni mesure de départ, même avec
 `actif` à vrai. Après cinq expériences de nommage de suite non retenues, la demande impose la courbe d'apprentissage d'abord.
