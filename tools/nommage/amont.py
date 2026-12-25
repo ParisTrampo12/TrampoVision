@@ -6,6 +6,8 @@
 HumanArt, RTMPose-m Halpe26), les règles aussi (scripts/natif.ts, src/analysis/nativeChain.ts). Ce qui la rend économe :
 - le détecteur lit deux images par passage : seulement le couloir où ça bouge, trouvé sans modèle en comparant de petites images grises.
   Le sauteur y est plus grand que dans l'image entière. Sans couloir net (caméra qui bouge), l'image entière ;
+- il lit d'abord une image sur deux ; les personnes des images sautées sont placées à mi-chemin. Il ne relit ces images que là où le
+  sauteur est perdu, sans redécoder la vidéo : elles attendent en mémoire, réduites à sa taille ;
 - il ne relit pas une image où rien n'a changé depuis la dernière lue : les personnes y sont aux mêmes places ;
 - le sauteur est choisi sur les boîtes ; la pose n'est lue que pour lui, à pleine cadence pendant ses vols seulement ;
 - décodage et modèles travaillent en même temps.
@@ -44,6 +46,7 @@ COULOIR = 0.5625  # largeur du couloir, en hauteurs d'image
 COULOIR_PART = 0.4  # part du mouvement de l'image qu'il doit contenir (une caméra qui bouge le répartit partout : 0,32 en 16:9)
 BRUIT, FORT = 0.05, 0.25  # écart de gris entre deux images qui commence à compter, et au-delà duquel il ne compte pas plus
 CARREAU, CHANGE = 4, 0.08  # côté des carreaux des images grises, et écart moyen d'un carreau au-delà duquel l'image a changé
+GARDEES_MAX = 1200  # images sautées gardées en mémoire (0,5 à 0,7 Mo chacune) : 4 à 5 min de film ; au-delà, elles sont lues d'office
 EN_VOL = 2  # passages du détecteur en même temps
 EN_VOL_POSE = 4
 
@@ -232,35 +235,79 @@ def regarder(video: Path, fps: float, pas: int, taille: tuple[int, int], max_s: 
     return np.stack(grises) if grises else np.zeros((0, dim[1], dim[0]), np.float32), nombre
 
 
-def detecter(video: Path, fps: float, pas: int, taille: tuple[int, int], bande: tuple[float, float] | None, lues: list[bool], max_s: float | None) -> list[list[list[float]]]:
-    """Les personnes d'une image sur `pas`, dans le couloir s'il y en a un ; `lues` : les images à lire, les autres reprennent la dernière lue."""
-    import cv2
+def ordre_de_lecture(grises: np.ndarray, bande: tuple[float, float] | None) -> list[int | None]:
+    """Pour chaque image du détecteur, celle dont elle prend les personnes : elle-même s'il doit la lire, une plus ancienne si rien n'a
+    changé depuis, None si elle est sautée au premier passage (une sur deux)."""
+    source: list[int | None] = []
+    for k, lue in enumerate(a_lire(grises[::2], bande)):
+        source.append(2 * k if lue else source[2 * k - 2])
+        if 2 * k + 1 < len(grises):
+            change = a_lire(grises[2 * k : 2 * k + 2], bande)[1]
+            source.append((2 * k + 1 if 2 * k + 1 >= 2 * GARDEES_MAX else None) if change else source[2 * k])
+    return source
 
-    largeur, hauteur = taille
-    x0, x1 = (round(bande[0] * largeur), round(bande[1] * largeur)) if bande else (0, largeur)
-    echelle, coins = rangement(x1 - x0, hauteur)
-    dim = (max(1, int((x1 - x0) * echelle)), max(1, int(hauteur * echelle)))
-    modele = session(DETECTEUR, EN_VOL)
-    entree = modele.get_inputs()[0].name
 
-    def passages():
-        lot = []
-        for _, image in images(video, fps, lambda k: k % pas == 0 and k // pas < len(lues) and lues[k // pas], max_s):
-            if image is not None:
-                lot.append(cv2.resize(image[:, x0:x1], dim, interpolation=cv2.INTER_AREA))
-            if lot and (image is None or len(lot) == len(coins)):
-                yield lot
-                lot = []
+class Detecteur:
+    """Le détecteur sur les images d'une vidéo (une sur `pas`), dans le couloir s'il y en a un."""
 
-    def lire(lot):
+    def __init__(self, video: Path, fps: float, pas: int, taille: tuple[int, int], bande: tuple[float, float] | None, max_s: float | None):
+        self.video, self.fps, self.pas, self.max_s = video, fps, pas, max_s
+        largeur, self.hauteur = taille
+        self.x0, self.x1 = (round(bande[0] * largeur), round(bande[1] * largeur)) if bande else (0, largeur)
+        self.echelle, self.coins = rangement(self.x1 - self.x0, self.hauteur)
+        self.dim = (max(1, int((self.x1 - self.x0) * self.echelle)), max(1, int(self.hauteur * self.echelle)))
+        self.modele = session(DETECTEUR, EN_VOL)
+        self.gardees: dict[int, np.ndarray] = {}
+
+    def _lire(self, lot: list[tuple[int, np.ndarray]]) -> list[tuple[int, list[list[float]]]]:
         toile = np.full((ENTREE, ENTREE, 3), GRIS, np.uint8)
-        for petite, (x, y) in zip(lot, coins):
-            toile[y : y + dim[1], x : x + dim[0]] = petite
-        dets = modele.run(["dets"], {entree: toile.transpose(2, 0, 1)[None].astype(np.float32)})[0].reshape(-1, 5)
-        return trier_boites(dets, echelle, coins, x1 - x0, hauteur, x0)[: len(lot)]
+        for (_, petite), (x, y) in zip(lot, self.coins):
+            toile[y : y + self.dim[1], x : x + self.dim[0]] = petite
+        entree = {self.modele.get_inputs()[0].name: toile.transpose(2, 0, 1)[None].astype(np.float32)}
+        dets = self.modele.run(["dets"], entree)[0].reshape(-1, 5)
+        vues = trier_boites(dets, self.echelle, self.coins, self.x1 - self.x0, self.hauteur, self.x0)
+        return [(k, boites) for (k, _), boites in zip(lot, vues)]
 
-    vues = [b for passage in en_parallele(passages(), lire, EN_VOL) for b in passage]
-    return [vues[min(k, len(vues)) - 1] if vues else [] for k in np.cumsum(lues).tolist()]
+    def _passages(self, petites) -> dict[int, list[list[float]]]:
+        def lots():
+            lot = []
+            for petite in petites:
+                lot.append(petite)
+                if len(lot) == len(self.coins):
+                    yield lot
+                    lot = []
+            if lot:
+                yield lot
+
+        return {k: b for passage in en_parallele(lots(), self._lire, EN_VOL) for k, b in passage}
+
+    def premier_passage(self, source: list[int | None]) -> dict[int, list[list[float]]]:
+        """Les personnes des images à lire ; les images sautées sont gardées, réduites, pour `relire`."""
+        import cv2
+
+        def petites():
+            voulue = lambda n: n % self.pas == 0 and n // self.pas < len(source) and source[n // self.pas] in (None, n // self.pas)  # noqa: E731
+            for n, image in images(self.video, self.fps, voulue, self.max_s):
+                if image is None:
+                    continue
+                k = n // self.pas
+                petite = cv2.resize(image[:, self.x0 : self.x1], self.dim, interpolation=cv2.INTER_AREA)
+                if source[k] is None:
+                    self.gardees[k] = petite
+                else:
+                    yield k, petite
+
+        return self._passages(petites())
+
+    def relire(self, places: list[int]) -> dict[int, list[list[float]]]:
+        vues = self._passages((k, self.gardees[k]) for k in places if k in self.gardees)
+        self.gardees.clear()
+        return vues
+
+
+def en_boites(liste: list[list[float]]) -> list[dict]:
+    """Les personnes d'une image pour scripts/natif.ts."""
+    return [dict(zip(("x1", "y1", "x2", "y2"), b)) for b in liste]
 
 
 def lire_poses(video: Path, fps: float, travaux: list[dict], max_s: float | None) -> list[list[list[float]]]:
@@ -302,14 +349,18 @@ def analyser(video: Path, identifiant: str, sortie: Path, max_s: float | None) -
     pas, taille = pas_detecteur(fps), (largeur, hauteur)
     grises, nombre = regarder(video, fps, pas, taille, max_s)
     bande = couloir(grises)
-    boites = detecter(video, fps, pas, taille, bande, a_lire(grises, bande), max_s)
+    source = ordre_de_lecture(grises, bande)
+    detecteur = Detecteur(video, fps, pas, taille, bande, max_s)
+    vues = detecteur.premier_passage(source)
     with tempfile.TemporaryDirectory() as d:
         fichier = Path(d) / "gris.f32"
         fichier.write_bytes(grises.astype("<f4").tobytes())
         clip = {"width": largeur, "height": hauteur, "fps": fps, "count": nombre}
-        personnes = [[dict(zip(("x1", "y1", "x2", "y2"), b)) for b in liste] for liste in boites]
         gris = {"width": grises.shape[2], "height": grises.shape[1]}
-        plan = regles.demander({"plan": {"clip": clip, "boxes": personnes, "grays": str(fichier), "gray": gris}})
+        boites = [None if k is None else en_boites(vues.get(k, [])) for k in source]
+        perdues = regles.demander({"look": {"clip": clip, "boxes": boites, "grays": str(fichier), "gray": gris}})["look"]
+    relues = detecteur.relire(perdues)
+    plan = regles.demander({"plan": {"read": [[k, en_boites(b)] for k, b in relues.items()]}})
     poses = lire_poses(video, fps, plan["jobs"], max_s)
     sortie.mkdir(parents=True, exist_ok=True)
     regles.demander({"serie": {"id": identifiant, "poses": poses, "sortie": str((sortie / f"{identifiant}.pose.json").resolve())}})

@@ -38,6 +38,22 @@ class TestAmont(unittest.TestCase):
         self.assertEqual(amont.a_lire(grises, None), [True, False, True, False, True])
         self.assertEqual(amont.a_lire(grises[:0], None), [])
 
+    def test_une_image_sur_deux_d_abord(self):
+        bouge = np.random.default_rng(0).random((6, 90, 160)).astype(np.float32).round()
+        for n in range(6):
+            bouge[n, 40:48, 80:88] = n % 2  # chaque image change
+        self.assertEqual(amont.ordre_de_lecture(bouge, None), [0, None, 2, None, 4, None])
+        # Rien ne bouge : les images suivantes prennent les personnes de la première.
+        self.assertEqual(amont.ordre_de_lecture(np.zeros((5, 90, 160), np.float32), None), [0, 0, 0, 0, 0])
+        self.assertEqual(amont.ordre_de_lecture(bouge[:0], None), [])
+
+    def test_trop_d_images_a_garder_elles_sont_lues(self):
+        bouge = np.zeros((6, 90, 160), np.float32)
+        bouge[1::2] = 1
+        avant, amont.GARDEES_MAX = amont.GARDEES_MAX, 1
+        self.addCleanup(setattr, amont, "GARDEES_MAX", avant)
+        self.assertEqual(amont.ordre_de_lecture(bouge, None), [0, None, 0, 3, 0, 5])
+
     def test_boites_rendues_a_leur_image(self):
         echelle, coins = amont.rangement(1920, 1080)
         dets = np.array([[10, 330, 40, 400, 0.5], [100, 20, 130, 90, 0.9], [5, 5, 9, 9, 0.2], [200, 20, 230, 90, 0.95]])

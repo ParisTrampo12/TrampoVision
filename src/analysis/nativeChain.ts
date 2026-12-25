@@ -91,6 +91,62 @@ export interface Plan {
   spans: [number, number][];
 }
 
+/** Around a picture where the jumper is lost, the pictures left out are read this far on both sides, in pictures. */
+const LOST_REACH = 2;
+
+/** The people of the pictures that were read, linked, and the jumper among them. */
+function follow(
+  clip: Clip,
+  boxes: readonly (readonly PersonBox[])[],
+  camera: readonly { x: number; y: number }[],
+  fps: number,
+) {
+  const people: Seen[][] = boxes.map((list) => list.map((box) => ({ box, points: middle(box) })));
+  const gym = inGym(people, camera);
+  const original = new Map<Seen, Seen>();
+  gym.forEach((list, i) => list.forEach((p, k) => original.set(p, people[i][k])));
+  const links = linkTracks(gym, fps);
+  return { original, links, jumper: chooseJumper(gym, links, clip.height, fps) };
+}
+
+const halfway = (a: PersonBox, b: PersonBox): PersonBox => ({
+  x1: (a.x1 + b.x1) / 2,
+  y1: (a.y1 + b.y1) / 2,
+  x2: (a.x2 + b.x2) / 2,
+  y2: (a.y2 + b.y2) / 2,
+});
+
+/**
+ * The detector reads every other picture first. `boxes[i]` is null for a picture it left out: its people are put halfway between the two
+ * pictures around it, each on their own track (a jumper leaves the straight line by 7 cm at most over a quarter of a second). `look`: the
+ * pictures left out that it must read after all, where the jumper is lost, or all of them when nobody jumps.
+ */
+export function betweenPictures(
+  clip: Clip,
+  boxes: readonly (readonly PersonBox[] | null)[],
+  camera: readonly { x: number; y: number }[],
+): { look: number[]; filled: PersonBox[][] } {
+  const fps = clip.fps / stridesOf(clip.fps).first;
+  const even = boxes.filter((_, i) => i % 2 === 0).map((list) => list ?? []);
+  const { original, links, jumper } = follow(
+    clip,
+    even,
+    camera.filter((_, i) => i % 2 === 0),
+    fps / 2,
+  );
+  const filled = boxes.map((list) => [...(list ?? [])]);
+  for (const { seen } of links)
+    for (const [i, a] of seen) {
+      const b = seen.get(i + 1);
+      if (b && 2 * i + 1 < boxes.length && !boxes[2 * i + 1])
+        filled[2 * i + 1].push(halfway(original.get(a)!.box, original.get(b)!.box));
+    }
+  const left = boxes.flatMap((list, i) => (list ? [] : [i]));
+  if (!jumper) return { look: left, filled };
+  const lost = even.flatMap((_, i) => (jumper.seen.has(i) ? [] : [2 * i]));
+  return { look: left.filter((i) => lost.some((k) => Math.abs(k - i) <= LOST_REACH)), filled };
+}
+
 /** Who jumps, from the boxes of every picture the detector saw, and the frames where the pose model has to read them. */
 export function planOf(
   clip: Clip,
@@ -100,12 +156,7 @@ export function planOf(
   const { first, fine } = stridesOf(clip.fps);
   const fps = clip.fps / first;
   const times = boxes.map((_, i) => (i * first) / clip.fps);
-  const people: Seen[][] = boxes.map((list) => list.map((box) => ({ box, points: middle(box) })));
-  const gym = inGym(people, camera);
-  const original = new Map<Seen, Seen>();
-  gym.forEach((list, i) => list.forEach((p, k) => original.set(p, people[i][k])));
-  const links = linkTracks(gym, fps);
-  const jumper = chooseJumper(gym, links, clip.height, fps);
+  const { original, jumper } = follow(clip, boxes, camera, fps);
   if (!jumper) return { jobs: [], spans: [] };
   const { sightings, hips, boxHeights } = jumperSeries(jumper.seen, original, times);
   const spans = flightWindows(times, hips, boxHeights);
