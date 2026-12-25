@@ -92,12 +92,12 @@ export function twistProfile(
           }
         }
         for (let x = 0; x < 2; x++) {
-          const same = v0 + (x === 0 ? stay : turn);
-          const other = v1 + (x === 1 ? stay : turn);
-          const first = same < other || (same === other && q0 <= q1);
-          const best = first ? same : other;
+          const fromRead = v0 + (x === 0 ? stay : turn);
+          const fromSwapped = v1 + (x === 1 ? stay : turn);
+          const read = fromRead < fromSwapped || (fromRead === fromSwapped && q0 <= q1);
+          const best = read ? fromRead : fromSwapped;
           next[k + x] = best + c[x][b] + move * r;
-          came[k + x] = best === Infinity ? 2 * r + x : first ? 2 * q0 : 2 * q1 + 1;
+          came[k + x] = best === Infinity ? 2 * r + x : read ? 2 * q0 : 2 * q1 + 1;
         }
       }
     }
