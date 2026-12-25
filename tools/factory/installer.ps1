@@ -66,17 +66,11 @@ Write-Output "tâche $TaskName inscrite : créneaux du lundi au vendredi à $deb
 
 # --- le researcher (#39) : chaque heure, tous les jours ; recherche.py décide s'il faut une passe (file, plafonds, créneau).
 if ($c.recherche.actif -eq $true) {
-  # Le contrôle d'envoi d'abord (#60) : sans lui, pas de researcher. Un autre crochet pre-push déjà là n'est pas écrasé en silence.
-  $commun = git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir
-  if ($LASTEXITCODE -or -not $commun) { throw 'contrôle d''envoi : dossier git du clone introuvable' }
-  $crochet = Join-Path $commun 'hooks/pre-push'
-  if ((Test-Path $crochet) -and -not (Select-String -Path $crochet -Pattern 'Contrôle d''envoi du clone de la factory' -SimpleMatch -Quiet -Encoding utf8)) {
-    throw 'contrôle d''envoi : un autre crochet pre-push est déjà posé dans ce clone'
-  }
-  New-Item -ItemType Directory -Force (Split-Path $crochet) | Out-Null
-  Copy-Item (Join-Path $PSScriptRoot 'pre-push') $crochet -Force
-  Write-Output 'contrôle d''envoi posé (pre-push du clone) : branches factory/* du fork seulement'
   $python = $c.python ?? (Get-Command python).Source
+  # Le contrôle d'envoi d'abord (#60), posé et prouvé : sans lui, pas de researcher, même inscrit avant.
+  Retirer $TaskRecherche
+  & $python -X utf8 (Join-Path $PSScriptRoot 'envoi.py') poser
+  if ($LASTEXITCODE) { throw 'contrôle d''envoi pas en place : tâche du researcher non inscrite' }
   $duree = [int]($c.recherche.duree_max_min ?? 240)
   $actionR = New-ScheduledTaskAction -Execute $python `
     -Argument "`"$(Join-Path $PSScriptRoot 'recherche.py')`" passe --config `"$Config`"" -WorkingDirectory (Split-Path (Split-Path $PSScriptRoot))

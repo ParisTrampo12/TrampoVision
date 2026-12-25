@@ -47,6 +47,13 @@ def cren(maintenant: datetime) -> dict:
     return factory.creneau(maintenant)
 
 
+def setUpModule():
+    # Le contrôle d'envoi a ses propres tests (test_pre_push.py) : ici, il est en place.
+    p = mock.patch.object(recherche.envoi, "manque", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 class Decider(unittest.TestCase):
     def test_file_fournie(self):
         lancer, raison = recherche.decider(LUNDI_20H, [], 2, cren(LUNDI_20H), R)
@@ -430,6 +437,11 @@ class Passe(unittest.TestCase):
         with mock.patch.object(factory, "mesures_suivi", return_value=([], None)):
             fichiers = factory.fichiers_suivi(self.config)
         self.assertIn("Questions pour Nicolas", fichiers["research-agent/findings.md"])
+
+    def test_sans_controle_d_envoi_aucune_passe(self):
+        with mock.patch.object(recherche.envoi, "manque", return_value="contrôle d'envoi absent"):
+            res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(2))
+        self.assertEqual(res, {"lancer": False, "raison": "contrôle d'envoi absent"})
 
 
 class RefusRelecture(unittest.TestCase):

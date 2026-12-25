@@ -19,7 +19,11 @@ case "$adresse" in
 esac
 
 # Une ligne par référence : <réf locale> <commit local> <réf distante> <commit distant> ; des zéros pour « n'existe pas ».
-while read -r _ local_sha distante distant_sha; do
+# La dernière ligne compte même sans fin de ligne ; aucune ligne du tout est refusé aussi (rien à envoyer, ou références perdues
+# par un crochet appelant).
+vues=0
+while read -r _ local_sha distante distant_sha || [ -n "$distante" ]; do
+  vues=1
   case "$distante" in
     refs/heads/factory/*) nom=${distante#refs/heads/factory/} ;;
     *) refus "$distante n'est pas une branche d'essai (factory/<nom-court>)" ;;
@@ -39,4 +43,5 @@ while read -r _ local_sha distante distant_sha; do
       ;;
   esac
 done
+[ "$vues" = 1 ] || refus "aucune référence reçue (branche déjà à jour ?)"
 exit 0

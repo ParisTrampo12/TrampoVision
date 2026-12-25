@@ -4,9 +4,13 @@ branche factory/<nom-court> du fork. Le crochet est lancé comme git le lance (a
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import envoi  # noqa: E402
 
 CROCHET = Path(__file__).with_name("pre-push")
 FORK = "https://github.com/ParisTrampo12/TrampoVision.git"
@@ -25,7 +29,7 @@ def trouver_sh() -> str | None:
     return None
 
 
-class PrePush(unittest.TestCase):
+class AvecDepot(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -47,6 +51,8 @@ class PrePush(unittest.TestCase):
         self.git("commit", "--quiet", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
+
+class PrePush(AvecDepot):
     def envoi(self, *refs: tuple[str, str, str], url: str = FORK) -> subprocess.CompletedProcess:
         lignes = "".join(f"HEAD {local} {distante} {distant}\n" for local, distante, distant in refs)
         return subprocess.run(
@@ -100,6 +106,52 @@ class PrePush(unittest.TestCase):
 
     def test_fins_de_ligne_unix(self):
         self.assertNotIn(b"\r", CROCHET.read_bytes())
+
+    def test_entree_vide_ou_sans_fin_de_ligne(self):
+        def lancer(entree: str) -> int:
+            cmd = [self.sh, str(CROCHET), "origin", FORK]
+            return subprocess.run(cmd, cwd=self.depot, input=entree.encode(), capture_output=True, check=False).returncode
+
+        self.assertEqual(lancer(""), 1)
+        self.assertEqual(lancer(f"HEAD {self.second} refs/heads/main {ZERO}"), 1)
+        self.assertEqual(lancer(f"HEAD {self.second} refs/heads/factory/x {ZERO}"), 0)
+
+
+class Pose(AvecDepot):
+    """envoi.py : la pose, et la preuve que git exécute bien ce crochet."""
+
+    def setUp(self):
+        super().setUp()
+        self.crochets = self.depot / "communs"
+        self.crochets.mkdir()
+        self.git("config", "core.hooksPath", str(self.depot / ".git" / "hooks"))
+
+    def test_absent_puis_pose_puis_altere(self):
+        self.assertIn("absent", envoi.manque(self.depot))
+        envoi.poser(self.depot)
+        self.assertIsNone(envoi.manque(self.depot))
+        cible = envoi.emplacement(self.depot)
+        cible.write_text(cible.read_text(encoding="utf-8") + "# altéré\n", encoding="utf-8")
+        self.assertIn("différent", envoi.manque(self.depot))
+        envoi.poser(self.depot)
+        self.assertIsNone(envoi.manque(self.depot))
+
+    def test_autre_crochet_pas_ecrase(self):
+        cible = envoi.emplacement(self.depot)
+        cible.parent.mkdir(exist_ok=True)
+        cible.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            envoi.poser(self.depot)
+        self.assertEqual(cible.read_text(encoding="utf-8"), "#!/bin/sh\nexit 0\n")
+
+    def test_dossier_de_crochets_commun(self):
+        envoi.poser(self.depot)
+        self.git("config", "core.hooksPath", str(self.crochets))
+        self.assertIn("sans effet", envoi.manque(self.depot))  # aucun relais : git n'exécute pas le nôtre
+        relais = self.crochets / "pre-push"
+        relais.write_bytes(b'#!/bin/sh\nexec "$(git rev-parse --git-common-dir)/hooks/pre-push" "$@"\n')
+        relais.chmod(0o755)
+        self.assertIsNone(envoi.manque(self.depot))
 
 
 if __name__ == "__main__":

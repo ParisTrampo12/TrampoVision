@@ -262,11 +262,12 @@ arbres de travail, avant d'inscrire la tâche du researcher. Il n'accepte que la
 `factory/<nom-court>` du fork ; `main`, toute autre branche, les étiquettes, les suppressions, les réécritures et tout autre dépôt
 sont refusés. Il évite l'erreur, pas un contournement volontaire (`--no-verify`), que les consignes interdisent. La nuit n'est pas
 gênée : elle ne pousse que depuis `publication/`, un autre clone. Si `core.hooksPath` est réglé sur le poste, son `pre-push` doit
-passer la main à celui du clone. Preuve, sans rien envoyer, depuis le clone :
+passer la main à celui du clone, avec ses arguments et son entrée intacts. L'installateur le prouve (git exécute le crochet
+réellement actif sur des envois interdits, sans rien envoyer) avant d'inscrire la tâche, et chaque passe refait la preuve avant
+de partir :
 
 ```powershell
-git push --dry-run origin HEAD:refs/heads/main                       # « contrôle d'envoi (factory) : refusé »
-git push --dry-run origin HEAD:refs/heads/factory/essai-controle     # « [new branch] »
+python tools/factory/envoi.py prouver      # « contrôle d'envoi en place », sinon la raison et le code 1
 ```
 
 **En pause tant que la mesure n'est pas en place** (#53) : aucune passe ne part sans jeux importés ni mesure de départ, même avec
