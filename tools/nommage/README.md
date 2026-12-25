@@ -74,3 +74,10 @@ La chaîne native (piste E5) lit deux images par passage du détecteur, dans le 
 puis celles qu'elle a sautées là où le sauteur est perdu. Elle choisit le sauteur sur
 les boîtes (`src/analysis/nativeChain.ts`, `jumperChain.ts`) et ne lit la pose que pour lui. Un seul athlète par vidéo, pas de
 synchronisé. Une expérience « amont » sans ce fichier échoue en le disant.
+
+Un film en hauteur n'a pas de couloir : il n'est décodé qu'une fois, le détecteur travaille pendant le décodage et la pose est lue sur les
+images gardées en mémoire. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que `nommer.py` lit de chaque saut, avec
+l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues d'ailleurs ou d'un autre code.
+
+Les scripts Node des deux programmes sont assemblés une fois par `paquet.py` (sous `node_modules/.cache`, au nom de l'empreinte des
+sources) : ils démarrent en 0,2 s au lieu de 2 à 3.

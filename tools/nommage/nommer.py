@@ -10,7 +10,6 @@ l'enchaînement (#63) restent.
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,9 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même calcul à chaque fois, et sans prendre tout le poste
+import paquet  # noqa: E402
 from classifieur import repondre  # noqa: E402
 
-RACINE = Path(__file__).resolve().parents[2]
 PROCESSUS = 6  # lectures en même temps, au plus
 
 
@@ -36,20 +35,39 @@ def parts(videos: list[dict], n: int) -> list[list[dict]]:
     return lots
 
 
+def deja_lus(poses: Path, marque: str) -> list[dict] | None:
+    """Ce que la chaîne native a déjà mesuré des sauts et rangé à la fin de ses poses, si c'est avec le même code ; None sinon."""
+    try:
+        texte = poses.read_text(encoding="utf-8")
+        debut = texte.rfind(',"nommage":{"empreinte":')
+        if debut < 0:
+            return None
+        lus = json.loads("{" + texte[debut + 1 :])["nommage"]
+        return lus["sauts"] if lus["empreinte"] == marque else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def mesurer(demande: dict) -> dict[str, list[dict]]:
     """Ce que scripts/nommage-traits.ts rend de chaque vidéo, à nommer ou pour apprendre. Une vidéo ne dépend pas des autres : plusieurs
     processus les lisent en même temps, avec le même résultat."""
-    npx = shutil.which("npx.cmd") or shutil.which("npx")
-    if not npx:
-        sys.exit("npx introuvable (Node.js)")
-    videos = [{"videoId": v["videoId"], "poses": v["poses"]} for v in [*demande["videos"], *(demande.get("apprentissage") or [])]]
+    marque, connus, videos = paquet.empreinte(), {}, []
+    for v in [*demande["videos"], *(demande.get("apprentissage") or [])]:
+        lus = deja_lus(Path(v["poses"]), marque)
+        if lus is None:
+            videos.append({"videoId": v["videoId"], "poses": v["poses"]})
+        else:
+            connus[v["videoId"]] = lus
+    if not videos:
+        return connus
+    commande = paquet.script("traits", marque)
     with tempfile.TemporaryDirectory() as d:
 
         def lire(k: int, lot: list[dict]) -> dict:
             entree, sortie = Path(d) / f"part{k}.json", Path(d) / f"traits{k}.json"
             entree.write_text(json.dumps({"videos": lot}, ensure_ascii=False), encoding="utf-8")
-            cmd = [npx, "vite-node", "scripts/nommage-traits.ts", "--demande", str(entree), "--sortie", str(sortie)]
-            code = subprocess.run(cmd, cwd=RACINE, check=False).returncode
+            cmd = [*commande, "--demande", str(entree), "--sortie", str(sortie)]
+            code = subprocess.run(cmd, cwd=paquet.RACINE, check=False).returncode
             if code:
                 raise SystemExit(code)
             return json.loads(sortie.read_text(encoding="utf-8"))
@@ -57,7 +75,7 @@ def mesurer(demande: dict) -> dict[str, list[dict]]:
         lots = parts(videos, min(PROCESSUS, max(1, (os.cpu_count() or 2) // 2)))
         with ThreadPoolExecutor(len(lots)) as pool:
             lus = [r for part in pool.map(lire, range(len(lots)), lots) for r in part.items()]
-        return dict(lus)
+        return {**connus, **dict(lus)}
 
 
 def main() -> None:
