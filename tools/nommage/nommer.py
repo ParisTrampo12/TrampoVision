@@ -2,9 +2,8 @@
 
     python nommer.py --demande <demande.json> --sortie <predictions.json>
 
-Version de départ (E0, #53) : les règles actuelles de l'appli (src/skills/), relancées sur les poses par
-scripts/nommage-regles.ts. Elles n'apprennent rien : « apprentissage » n'est pas lu. Une expérience de l'étage « nommage »
-remplace ou complète ce fichier.
+Les règles de l'appli (src/skills/), complétées par le décodage de l'enchaînement entier du mode ultra sur les mêmes poses (#54),
+relancées par scripts/nommage-regles.ts. Elles n'apprennent rien : « apprentissage » n'est pas lu.
 """
 
 import argparse
