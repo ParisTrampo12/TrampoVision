@@ -148,6 +148,9 @@ reference-test: ## Unit tests of the reference analysis (needs numpy)
 factory-test: ## Unit tests of the nightly experiment factory (tools/factory, stdlib only)
 	$(PYTHON) -m unittest discover -s tools/factory
 
+nommage-test: ## Unit tests of what names the skills for the factory (tools/nommage, needs numpy)
+	$(PYTHON) -m unittest discover -s tools/nommage
+
 amont-test: ## Unit tests of the daily upstream follow-up (tools/amont, stdlib only)
 	$(PYTHON) -m unittest discover -s tools/amont
 
