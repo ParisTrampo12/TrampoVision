@@ -14,25 +14,50 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même calcul à chaque fois, et sans prendre tout le poste
 from classifieur import repondre  # noqa: E402
 
 RACINE = Path(__file__).resolve().parents[2]
+PROCESSUS = 6  # lectures en même temps, au plus
 
 
-def mesurer(demande: Path) -> dict[str, list[dict]]:
+def parts(videos: list[dict], n: int) -> list[list[dict]]:
+    """Les vidéos en `n` parts au plus, les plus gros fichiers de poses répartis d'abord : chaque part dure à peu près autant."""
+    taille = lambda v: Path(v["poses"]).stat().st_size if Path(v["poses"]).exists() else 0  # noqa: E731
+    lots: list[list[dict]] = [[] for _ in range(max(1, min(n, len(videos))))]
+    poids = [0] * len(lots)
+    for v in sorted(videos, key=lambda v: (-taille(v), v["videoId"])):
+        k = poids.index(min(poids))
+        lots[k].append(v)
+        poids[k] += taille(v) + 1
+    return lots
+
+
+def mesurer(demande: dict) -> dict[str, list[dict]]:
+    """Ce que scripts/nommage-traits.ts rend de chaque vidéo, à nommer ou pour apprendre. Une vidéo ne dépend pas des autres : plusieurs
+    processus les lisent en même temps, avec le même résultat."""
     npx = shutil.which("npx.cmd") or shutil.which("npx")
     if not npx:
         sys.exit("npx introuvable (Node.js)")
+    videos = [{"videoId": v["videoId"], "poses": v["poses"]} for v in [*demande["videos"], *(demande.get("apprentissage") or [])]]
     with tempfile.TemporaryDirectory() as d:
-        sortie = Path(d) / "traits.json"
-        cmd = [npx, "vite-node", "scripts/nommage-traits.ts", "--demande", str(demande.resolve()), "--sortie", str(sortie)]
-        code = subprocess.run(cmd, cwd=RACINE, check=False).returncode
-        if code:
-            sys.exit(code)
-        return json.loads(sortie.read_text(encoding="utf-8"))
+
+        def lire(k: int, lot: list[dict]) -> dict:
+            entree, sortie = Path(d) / f"part{k}.json", Path(d) / f"traits{k}.json"
+            entree.write_text(json.dumps({"videos": lot}, ensure_ascii=False), encoding="utf-8")
+            cmd = [npx, "vite-node", "scripts/nommage-traits.ts", "--demande", str(entree), "--sortie", str(sortie)]
+            code = subprocess.run(cmd, cwd=RACINE, check=False).returncode
+            if code:
+                raise SystemExit(code)
+            return json.loads(sortie.read_text(encoding="utf-8"))
+
+        lots = parts(videos, min(PROCESSUS, max(1, (os.cpu_count() or 2) // 2)))
+        with ThreadPoolExecutor(len(lots)) as pool:
+            lus = [r for part in pool.map(lire, range(len(lots)), lots) for r in part.items()]
+        return dict(lus)
 
 
 def main() -> None:
@@ -41,7 +66,7 @@ def main() -> None:
     p.add_argument("--sortie", type=Path, required=True)
     a = p.parse_args()
     demande = json.loads(a.demande.read_text(encoding="utf-8"))
-    a.sortie.write_text(json.dumps(repondre(demande, mesurer(a.demande)), ensure_ascii=False) + "\n", encoding="utf-8")
+    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande)), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

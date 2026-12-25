@@ -63,30 +63,41 @@ export function twistProfile(
     const c = costs(i);
     const stay = Math.max(0, links[from + i]);
     const turn = Math.max(0, -links[from + i]);
-    for (let u = 0; u < size; u++) {
+    // How far round the path can be by now: a state beyond costs infinity, whatever came before.
+    const far = Math.min(size, 2 * SLACK + i * R + 1);
+    next.fill(Infinity, at(far, 0, 0));
+    for (let u = 0; u < far; u++) {
       const b = bin(u);
       for (let r = 0; r < speeds; r++) {
+        const k = at(u, r, 0);
         const p = u - r;
+        if (p < 0) {
+          next[k] = next[k + 1] = Infinity;
+          continue;
+        }
+        // The best speed before, for each side the frame before was read on; the sides of this frame only add to it.
+        let [v0, q0, v1, q1] = [Infinity, r, Infinity, r];
+        const before = at(p, 0, 0);
+        for (let q = Math.max(0, r - reach); q <= Math.min(R, r + reach); q++) {
+          const pace = change * Math.abs(q - r);
+          const a = now[before + 2 * q] + pace;
+          const z = now[before + 2 * q + 1] + pace;
+          if (a < v0) {
+            v0 = a;
+            q0 = q;
+          }
+          if (z < v1) {
+            v1 = z;
+            q1 = q;
+          }
+        }
         for (let x = 0; x < 2; x++) {
-          const k = at(u, r, x);
-          if (p < 0) {
-            next[k] = Infinity;
-            continue;
-          }
-          let best = Infinity;
-          let arg = 2 * r + x;
-          for (let q = Math.max(0, r - reach); q <= Math.min(R, r + reach); q++) {
-            const pace = change * Math.abs(q - r);
-            for (let y = 0; y < 2; y++) {
-              const v = now[at(p, q, y)] + pace + (x === y ? stay : turn);
-              if (v < best) {
-                best = v;
-                arg = 2 * q + y;
-              }
-            }
-          }
-          next[k] = best + c[x][b] + move * r;
-          came[k] = arg;
+          const same = v0 + (x === 0 ? stay : turn);
+          const other = v1 + (x === 1 ? stay : turn);
+          const first = same < other || (same === other && q0 <= q1);
+          const best = first ? same : other;
+          next[k + x] = best + c[x][b] + move * r;
+          came[k + x] = best === Infinity ? 2 * r + x : first ? 2 * q0 : 2 * q1 + 1;
         }
       }
     }

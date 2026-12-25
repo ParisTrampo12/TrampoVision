@@ -3,6 +3,7 @@ import json
 import unittest
 
 import classifieur as c
+import nommer
 
 TENDU = {"quarts": 0, "sens": None, "demi": 0, "position": "straight", "simple": None}
 ARRIERE = {"quarts": 4, "sens": "back", "demi": 0, "position": "tuck", "simple": None}
@@ -121,6 +122,13 @@ class TestClassifieur(unittest.TestCase):
 
     def test_paires_un_pour_un(self):
         self.assertEqual(sorted(c.paires([1.0, 1.2, 9.0], [1.15, 5.0])), [(1, 0)])
+
+    def test_chaque_video_dans_une_seule_part(self):
+        videos = [{"videoId": f"v{i}", "poses": "absent"} for i in range(7)]
+        lots = nommer.parts(videos, 3)
+        self.assertEqual(sorted(v["videoId"] for lot in lots for v in lot), [v["videoId"] for v in videos])
+        self.assertEqual(sorted(map(len, lots)), [2, 2, 3])
+        self.assertEqual(len(nommer.parts(videos[:2], 6)), 2)
 
 
 if __name__ == "__main__":
