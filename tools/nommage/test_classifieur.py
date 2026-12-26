@@ -104,6 +104,50 @@ class TestClassifieur(unittest.TestCase):
         self.assertEqual(modele.nommer([0.0], [], vol(demi=2))[0], c.proposition(vrille))
         self.assertEqual(modele.nommer([0.0], [], vol())[0], c.proposition(TENDU))
 
+    def test_la_position_d_un_salto_a_son_modele(self):
+        carpe, tendu = {**ARRIERE, "position": "pike"}, {**ARRIERE, "position": "straight"}
+        figures = [TENDU] * 20 + [ARRIERE] * 4 + [carpe] * 4 + [tendu] * 4
+        x = [[0.0]] * 20 + [[1.0]] * 12
+        propres = lambda quarts, forme: {"quarts": [quarts], "sens": [1.0], c.SALTO: forme}  # noqa: E731
+        formes = [[0.0, 0.0]] * 20 + [[0.5, 0.8]] * 4 + [[0.8, 2.9]] * 4 + [[2.9, 2.9]] * 4
+        modele = c.Classifieur(x, figures, None, [propres(4.0 * t[0], f) for t, f in zip(x, formes)])
+        for f, forme in ((ARRIERE, [0.5, 0.8]), (carpe, [0.8, 2.9]), (tendu, [2.9, 2.9])):
+            self.assertEqual(modele.nommer([1.0], [], None, propres(4.0, forme))[0], c.proposition(f))
+        self.assertEqual(modele.nommer([0.0], [], None, propres(0.0, [0.5, 0.8]))[0], c.proposition(TENDU))
+
+    def test_un_tour_mesure_l_emporte_sur_les_autres_traits(self):
+        # Peu de saltos notés, et cent traits qui ressemblent à un saut simple : seul le tour, lu à part, dit le salto.
+        demande, mesures = situation()
+        mesures["v10"][1] = saut(2.5, -0.9, 175)
+        nom = c.repondre(demande, mesures)["videos"]["v10"]["sauts"][1]["propositions"][0]
+        self.assertEqual((nom["somersaults"], nom["direction"]), (1, "back"))
+
+    def test_mesures_propres_toujours_completes(self):
+        coupe = saut(1, suite=False)
+        coupe["traits"]["timing"]["flightTimeS"] = None
+        entier = {**saut(1, 1), "vol": {**vol(1, "back", 1), "hip": 90, "knee": 120}}
+        tailles = [{nom: len(x) for nom, x in c.mesures_propres(s).items()} for s in (coupe, {**coupe, "regles": {}}, entier)]
+        self.assertEqual(tailles[0], tailles[1])
+        self.assertEqual(tailles[0], tailles[2])
+
+    def test_tour_d_un_bout_a_l_autre(self):
+        s = saut(1)
+        j = s["suite"]["columns"].index("orient_turns")
+        s["suite"]["data"] = [[None if i in (0, 31) else 0.0] * len(c.SUITE) for i in range(32)]
+        for i in range(1, 31):
+            s["suite"]["data"][i][j] = i / 30
+        self.assertAlmostEqual(c.tour_mesure(s), 29 / 30)
+        self.assertEqual(c.tour_mesure(saut(1, suite=False)), 0)
+
+    def test_trop_peu_de_saltos_pas_de_modele_a_part(self):
+        modele = c.Classifieur([[0.0]] * 24, [TENDU] * 20 + [ARRIERE] * 4, None, [{nom: [0.0] for nom in c.PROPRES}] * 24)
+        self.assertNotIn(c.SALTO, modele.modeles)
+
+    def test_forme_d_un_salto_sans_pose_en_l_air(self):
+        sans = {**vol(1, "back"), "hip": None, "knee": None}
+        self.assertEqual(c.forme_salto({**saut(1, hanche=60), "vol": sans})[0], 1.0)
+        self.assertEqual(len(c.forme_salto(saut(1))), len(c.forme_salto({**saut(1), "vol": {**sans, "hip": 90, "knee": 120}})))
+
     def test_un_avis_souvent_faux_ne_pese_pas(self):
         vrille = {**TENDU, "demi": 2}
         avis = c.Avis([vol(demi=2)] * 6 + [vol()] * 6, [TENDU, TENDU, TENDU, vrille, vrille, vrille] * 2)

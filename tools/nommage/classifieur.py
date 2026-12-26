@@ -5,7 +5,11 @@ la réponse des règles comprise. Une figure vaut la somme des log-probabilités
 possibles sont celles du catalogue appris, celle que disent les règles et celle qu'elles donnent avec l'enchaînement entier.
 
 L'enchaînement entier (décodage du mode ultra, src/ultra/fromTrack.ts) donne un second avis sur le sens et les demi-vrilles. Il ne remplace
-pas la réponse : il pèse autant que les notes d'apprentissage le montrent fiable. Calcul exact et sans hasard : même demande, même réponse.
+pas la réponse : il pèse autant que les notes d'apprentissage le montrent fiable.
+
+Les questions qui font un salto (combien de quarts, dans quel sens, quelle position) ne lisent que les mesures qui les concernent : avec plus
+de cent traits pour quelques dizaines de saltos notés, le modèle répondait « pas de salto » à un tour presque complet. La position d'un
+salto s'apprend en plus sur les seuls saltos notés : celle des autres sauts se lit autrement. Calcul exact et sans hasard : même demande, même réponse.
 """
 
 from __future__ import annotations
@@ -19,10 +23,14 @@ TOLERANCE_S = 0.3  # une note et un saut mesuré à 0,3 s au plus sont le même 
 MINIMUM = 20  # figures notées sous lesquelles on n'apprend rien : les règles restent
 RIDGE = 10.0
 FREQUENCE = 0.15  # poids de la fréquence des figures dans les notes
+RIDGE_PROPRE = 3.0  # quarts et sens, lus sur leurs seules mesures : peu de traits, moins de pénalité
+RIDGE_SALTO = 1.0  # position des saltos
+MINIMUM_SALTOS = 9  # saltos notés sous lesquels leur position reste lue avec celle des autres sauts
 TOURS = 300
 LISSAGE = 3.0  # notes fictives, réparties comme les réponses, ajoutées à chaque lecture de l'enchaînement
 SUR = 0.5  # confiance de l'enchaînement dans ses vrilles, comme dans src/eval/routineNames.ts
 PLANCHER = 1e-4  # une réponse jamais vue reste possible (la figure des règles)
+SALTO = "position des saltos"
 
 STATS = {  # mesure de la forme : (diviseur, statistiques lues)
     "hipAngle": (60, ("atPeak", "min", "mean")),
@@ -95,6 +103,52 @@ def traits(saut: dict, avant: dict | None, apres: dict | None) -> list[float]:
     return x + regles_en_traits(saut["regles"])
 
 
+def forme_salto(saut: dict) -> list[float]:
+    """Ce qui dit la position d'un salto : hanches et genoux au plus fermé et au sommet, corps ramassé, lecture de l'enchaînement."""
+    forme, vol = saut["traits"]["shape"], saut["vol"]
+    hanche, genou = forme["hipAngle"], forme["kneeAngle"]
+    # Au plus fermé, l'enchaînement écarte les images mal lues ; sans pose en l'air (null), la mesure de l'appli.
+    lus = [mesure["min"] if vol is None or vol[k] is None else vol[k] for k, mesure in (("hip", hanche), ("knee", genou))]
+    x = [nombre(v) / 60 for v in (*lus, hanche["min"], genou["min"], hanche["atPeak"], genou["atPeak"])]
+    x.append(nombre(forme["compactness"]["max"]) / 0.15)
+    return x + [float(vol is not None and vol["movement"]["position"] == p) for p in ("tuck", "pike", "straight")]
+
+
+def tour_mesure(saut: dict) -> float:
+    """Les tours du corps d'un bout à l'autre de la suite normalisée, à côté de ceux que compte l'appli."""
+    if not saut["suite"]:
+        return 0.0
+    j = saut["suite"]["columns"].index("orient_turns")
+    lus = [ligne[j] for ligne in saut["suite"]["data"] if isinstance(ligne[j], (int, float)) and math.isfinite(ligne[j])]
+    return lus[-1] - lus[0] if len(lus) > 1 else 0.0
+
+
+def mesures_quarts(saut: dict) -> list[float]:
+    """Ce qui dit combien le corps a tourné."""
+    t, vol, regles = saut["traits"], saut["vol"], saut["regles"]
+    n, corps, quarts = abs(nombre(t["rotation"]["turns"])), t["orientation"], round(4 * (regles.get("somersaults") or 0))
+    x = [2 * n, 2 * min(1.0, n), 2 * abs(tour_mesure(saut)), 2.0 * (n > 0.5), 2.0 * (0.5 < n < 0.8), nombre(t["rotation"]["confidence"])]
+    x += [nombre(corps["maxDeviationDeg"]) / 90, nombre(corps["peakAngularVelocityDps"]) / 400, nombre(corps["meanAbsAngularVelocityDps"]) / 200]
+    saltos = vol["movement"]["somersaults"] if vol else 0
+    x += [2.0 * (saltos >= 0.7), 2.0 * (saltos > 1), 2.0 * (quarts == 0), 2.0 * (quarts == 3), 2.0 * (quarts == 4), 2.0 * (quarts > 4)]
+    return [*x, nombre(t["timing"]["flightTimeS"]), nombre(t["trajectory"]["riseBodyLengths"]), *appuis(saut), nombre(t["quality"]["pose"])]
+
+
+def mesures_sens(saut: dict) -> list[float]:
+    """Ce qui dit de quel côté : le tour, rapporté au côté où l'athlète regarde, et les deux lectures. Une demi-vrille retourne ce côté."""
+    n, m = cote(saut) * nombre(saut["traits"]["rotation"]["turns"]), saut["vol"]["movement"] if saut["vol"] else {}
+    x = [2 * n, 2 * cote(saut) * tour_mesure(saut), 2.0 * (n > 0.4), 2.0 * (n < -0.4)]
+    x += [2.0 * (lu.get("direction") == s) for lu in (saut["regles"], m) for s in ("front", "back")]
+    return x + [2.0 * (m.get("twists") == v) for v in (0, 0.5, 1)] + [2.0 * ((m.get("twists") or 0) > 1)]
+
+
+PROPRES = {"quarts": mesures_quarts, "sens": mesures_sens, SALTO: forme_salto}
+
+
+def mesures_propres(saut: dict) -> dict[str, list[float]]:
+    return {nom: lire(saut) for nom, lire in PROPRES.items()}
+
+
 def traits_video(sauts: list[dict]) -> list[list[float]]:
     return [traits(r, sauts[i - 1] if i else None, sauts[i + 1] if i + 1 < len(sauts) else None) for i, r in enumerate(sauts)]
 
@@ -132,6 +186,11 @@ FACTEURS = {
 def concerne(facteur: str, f: dict) -> bool:
     """Une figure simple n'a que son nom ; un saut sans salto n'a pas de sens."""
     return facteur == "nature" or (not f["simple"] and (facteur != "sens" or bool(f["quarts"])))
+
+
+def est_salto(f: dict) -> bool:
+    """Trois quarts de tour au moins, comme le juge."""
+    return (f["quarts"] or 0) >= 3
 
 
 # --- le second avis : l'enchaînement entier -----------------------------------------------------------------------------------
@@ -181,12 +240,12 @@ def _avec_constante(x: np.ndarray) -> np.ndarray:
     return np.c_[x, np.ones(len(x))]
 
 
-def regresser(x: np.ndarray, y: np.ndarray, classes: int) -> np.ndarray:
+def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE) -> np.ndarray:
     """Les poids (traits + constante, classes) : descente accélérée à pas fixe, pénalité quadratique (faible sur la constante)."""
     x = _avec_constante(x)
-    penalite = np.full((x.shape[1], 1), RIDGE)
-    penalite[-1] = RIDGE / 100
-    pas = 1 / (np.linalg.norm(x, 2) ** 2 / 2 + RIDGE)
+    penalite = np.full((x.shape[1], 1), ridge)
+    penalite[-1] = ridge / 100
+    pas = 1 / (np.linalg.norm(x, 2) ** 2 / 2 + ridge)
     poids = elan = np.zeros((x.shape[1], classes))
     cible, t = np.eye(classes)[y], 1.0
     for _ in range(TOURS):
@@ -197,24 +256,40 @@ def regresser(x: np.ndarray, y: np.ndarray, classes: int) -> np.ndarray:
 
 
 class Classifieur:
-    def __init__(self, x: list[list[float]], figures: list[dict], vols: list[dict | None] | None = None):
+    def __init__(
+        self, x: list[list[float]], figures: list[dict], vols: list[dict | None] | None = None, propres: list[dict[str, list[float]]] | None = None
+    ):
         x = np.array(x)
         self.avis = Avis(vols or [], figures)
         self.vues = Counter(cle(f) for f in figures)
         self.catalogue = {cle(f): f for f in figures}
         self.modeles = {}
-        for nom, lire in FACTEURS.items():
+        lire = lambda nom: np.array([p[nom] for p in propres])  # noqa: E731
+        self.propres = set()  # les questions lues sur leurs propres mesures
+        for nom in FACTEURS:
             lignes = [i for i, f in enumerate(figures) if concerne(nom, f)]
-            reponses = [lire(figures[i]) for i in lignes]
-            classes = sorted(set(reponses), key=str)
-            if len(classes) > 1:
-                y = np.array([classes.index(r) for r in reponses])
-                self.modeles[nom] = (classes, regresser(x[lignes], y, len(classes)))
+            if propres and nom in PROPRES:
+                self._apprendre(nom, lire(nom), figures, lignes, RIDGE_PROPRE, nom)
+                self.propres.add(nom)
+            else:
+                self._apprendre(nom, x, figures, lignes, RIDGE, nom)
+        saltos = [i for i, f in enumerate(figures) if est_salto(f)]
+        if propres and len(saltos) >= MINIMUM_SALTOS:
+            self._apprendre(SALTO, lire(SALTO), figures, saltos, RIDGE_SALTO, "position")
+            self.propres.add(SALTO)
 
-    def nommer(self, x: list[float], dites: list[dict], vol: dict | None = None) -> list[dict]:
+    def _apprendre(self, nom: str, x: np.ndarray, figures: list[dict], lignes: list[int], ridge: float, facteur: str) -> None:
+        reponses = [FACTEURS[facteur](figures[i]) for i in lignes]
+        classes = sorted(set(reponses), key=str)
+        if len(classes) > 1:
+            y = np.array([classes.index(r) for r in reponses])
+            self.modeles[nom] = (classes, regresser(x[lignes], y, len(classes), ridge))
+
+    def nommer(self, x: list[float], dites: list[dict], vol: dict | None = None, propres: dict[str, list[float]] | None = None) -> list[dict]:
         """Les trois figures les plus probables, la meilleure d'abord. `dites` : les réponses des règles et de l'enchaînement."""
-        ligne = _avec_constante(np.array([x]))
-        chances = {nom: dict(zip(classes, _softmax(ligne @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
+        lignes = {nom: _avec_constante(np.array([propres[nom] if nom in self.propres else x])) for nom in self.modeles}
+        chances = {nom: dict(zip(self.modeles[nom][0], _softmax(ligne @ self.modeles[nom][1])[0])) for nom, ligne in lignes.items()}
+        des_saltos = chances.pop(SALTO, None)
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)
@@ -222,7 +297,8 @@ class Classifieur:
         def valeur(k: tuple) -> float:
             f = possibles[k]
             v = FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f)
-            return v + sum(math.log(max(PLANCHER, c.get(FACTEURS[nom](f), 0.0))) for nom, c in chances.items() if concerne(nom, f))
+            lues = {**chances, "position": des_saltos} if des_saltos and est_salto(f) else chances
+            return v + sum(math.log(max(PLANCHER, c.get(FACTEURS[nom](f), 0.0))) for nom, c in lues.items() if concerne(nom, f))
 
         return [proposition(possibles[k]) for k in sorted(possibles, key=lambda k: (-valeur(k), str(k)))[:3]]
 
@@ -244,7 +320,7 @@ def paires(notes: list[float], sauts: list[float]) -> list[tuple[int, int]]:
 
 def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
     """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo."""
-    x, figures, vols = [], [], []
+    x, figures, vols, propres = [], [], [], []
     for v in demande.get("apprentissage") or []:
         sauts = mesures.get(v["videoId"]) or []
         lus = traits_video(sauts)
@@ -253,7 +329,8 @@ def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
                 x.append(lus[j])
                 figures.append(v["sauts"][i]["figure"])
                 vols.append(sauts[j]["vol"])
-    modele = Classifieur(x, figures, vols) if len(figures) >= MINIMUM else None
+                propres.append(mesures_propres(sauts[j]))
+    modele = Classifieur(x, figures, vols, propres) if len(figures) >= MINIMUM else None
     videos = {}
     for v in demande["videos"]:
         sauts = mesures.get(v["videoId"])
@@ -261,7 +338,10 @@ def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
             continue
         videos[v["videoId"]] = {
             "sauts": [
-                {"apexS": s["apexS"], "propositions": modele.nommer(t, [s["regles"], *s["ensemble"]], s["vol"]) if modele else s["ensemble"]}
+                {
+                    "apexS": s["apexS"],
+                    "propositions": modele.nommer(t, [s["regles"], *s["ensemble"]], s["vol"], mesures_propres(s)) if modele else s["ensemble"],
+                }
                 for s, t in zip(sauts, traits_video(sauts))
             ]
         }
