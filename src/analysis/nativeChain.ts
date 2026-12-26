@@ -147,24 +147,104 @@ export function betweenPictures(
   return { look: left.filter((i) => lost.some((k) => Math.abs(k - i) <= LOST_REACH)), filled };
 }
 
-/** Who jumps, from the boxes of every picture the detector saw, and the frames where the pose model has to read them. */
+/** The jumper is looked for between two sightings at most this far apart, in seconds: a whole flight, not a break in the routine. */
+const LONGEST_GAP_S = 1.8;
+/** ...and gaps that follow each other are taken together up to this long: a flight and the contacts around it. */
+const LONGEST_RUN_S = 2.6;
+/** The sightings given after a gap, seconds: the first ones may be somebody else, whom the track took while the jumper was in the air. */
+const AFTER_GAP_S = 1.5;
+
+/** Two sightings of the jumper with pictures in between where the detector did not see them: frames on the clip's grid, and the boxes there. */
+export interface Gap {
+  from: number;
+  to: number;
+  before: PersonBox;
+  after: PersonBox;
+  /** The jumper's sightings that follow, as the track has them. */
+  next: { frame: number; box: PersonBox }[];
+}
+
+/** The jumper read in a frame of a gap, from one frame to the next (tools/nommage/amont.py): the box around the pose. */
+export interface Carried {
+  frame: number;
+  box: PersonBox;
+}
+
+/** Who jumps, from the boxes of every picture the detector saw. */
+function jumperOf(
+  clip: Clip,
+  boxes: readonly (readonly PersonBox[])[],
+  camera: readonly { x: number; y: number }[],
+): { original: Map<Seen, Seen>; seen: Map<number, Seen> } | null {
+  const { original, jumper } = follow(clip, boxes, camera, clip.fps / stridesOf(clip.fps).first);
+  return jumper && { original, seen: jumper.seen };
+}
+
+/**
+ * Where the detector lost the jumper for a while. It mostly happens in the middle of a somersault, upside down and folded, where the
+ * pose model still reads them well when told where to look. A lone sighting between two gaps is often a part of the body, or somebody
+ * else: such gaps are taken together.
+ */
+export function gapsOf(
+  clip: Clip,
+  boxes: readonly (readonly PersonBox[])[],
+  camera: readonly { x: number; y: number }[],
+): Gap[] {
+  const found = jumperOf(clip, boxes, camera);
+  if (!found) return [];
+  const { first } = stridesOf(clip.fps);
+  const at = [...found.seen.keys()].sort((a, b) => a - b);
+  const box = (i: number) => found.original.get(found.seen.get(i)!)!.box;
+  const seconds = (from: number, to: number) => ((to - from) * first) / clip.fps;
+  const gaps: { from: number; to: number }[] = [];
+  at.slice(1).forEach((end, k) => {
+    const start = at[k];
+    if (end - start < 2 || seconds(start, end) > LONGEST_GAP_S) return;
+    // From one sighting earlier to one later: the last picture before a loss is often a poor one, and two of them give a speed.
+    const from = at[k - 1] === start - 1 ? start - 1 : start;
+    const to = at[k + 2] === end + 1 ? end + 1 : end;
+    const last = gaps[gaps.length - 1];
+    if (last && last.to >= from && seconds(last.from, to) <= LONGEST_RUN_S) last.to = to;
+    else gaps.push({ from, to });
+  });
+  return gaps.map(({ from, to }) => ({
+    from: from * first,
+    to: to * first,
+    before: box(from),
+    after: box(to),
+    next: at.filter((i) => i > to && seconds(to, i) <= AFTER_GAP_S).map((i) => ({ frame: i * first, box: box(i) })),
+  }));
+}
+
+/** Who jumps, and the frames where the pose model has to read them. `carried`: where the jumper was followed between two sightings. */
 export function planOf(
   clip: Clip,
   boxes: readonly (readonly PersonBox[])[],
   camera: readonly { x: number; y: number }[],
+  carried: readonly Carried[] = [],
 ): Plan {
   const { first, fine } = stridesOf(clip.fps);
-  const fps = clip.fps / first;
   const times = boxes.map((_, i) => (i * first) / clip.fps);
-  const { original, jumper } = follow(clip, boxes, camera, fps);
-  if (!jumper) return { jobs: [], spans: [] };
-  const { sightings, hips, boxHeights } = jumperSeries(jumper.seen, original, times);
+  const found = jumperOf(clip, boxes, camera);
+  if (!found) return { jobs: [], spans: [] };
+  const { original, seen } = found;
+  const followed = new Map(carried.map((c) => [c.frame, c.box]));
+  for (const [frame, box] of followed) {
+    const i = frame / first;
+    if (!Number.isInteger(i) || i >= boxes.length) continue;
+    const here: Seen = { box, points: middle(box) };
+    const [[gym]] = inGym([[here]], [camera[i] ?? { x: 0, y: 0 }]);
+    original.set(gym, here);
+    seen.set(i, gym);
+  }
+  const { sightings, hips, boxHeights } = jumperSeries(seen, original, times);
   const spans = flightWindows(times, hips, boxHeights);
   const jobs: PoseJob[] = [];
   for (let frame = 0; frame < clip.count; frame += fine) {
-    const seen = frame % first === 0 ? jumper.seen.get(frame / first) : undefined;
-    if (seen) {
-      jobs.push({ frame, box: original.get(seen)!.box, guessed: false });
+    const there = frame % first === 0 ? seen.get(frame / first) : undefined;
+    const sure = followed.get(frame) ?? (there && original.get(there)!.box);
+    if (sure) {
+      jobs.push({ frame, box: sure, guessed: false });
       continue;
     }
     const t = frame / clip.fps;

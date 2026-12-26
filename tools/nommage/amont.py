@@ -12,6 +12,9 @@ HumanArt, RTMPose-m Halpe26), les règles aussi (scripts/natif.ts, src/analysis/
 - un film en hauteur, sans couloir possible, n'est décodé qu'une fois : ses images attendent la pose en mémoire, réduites si le sauteur y
   reste plus grand que ce que lit le modèle ;
 - le sauteur est choisi sur les boîtes ; la pose n'est lue que pour lui, à pleine cadence pendant ses vols seulement ;
+- là où le détecteur perd le sauteur entre deux vues (surtout en plein salto, la tête en bas), la pose le suit d'une image à la suivante,
+  depuis les deux bords du trou ; le trou n'est comblé que si les deux suivis se rejoignent sur le même corps, ou si celui qui vient
+  d'avant retrouve plus loin le sauteur vu par le détecteur ;
 - décodage et modèles travaillent en même temps.
 """
 
@@ -49,6 +52,12 @@ COULOIR_PART = 0.4  # part du mouvement de l'image qu'il doit contenir (une cam�
 BRUIT, FORT = 0.05, 0.25  # écart de gris entre deux images qui commence à compter, et au-delà duquel il ne compte pas plus
 CARREAU, CHANGE = 4, 0.08  # côté des carreaux des images grises, et écart moyen d'un carreau au-delà duquel l'image a changé
 GARDEES_MAX = 1200  # images sautées gardées en mémoire (0,5 à 0,7 Mo chacune) : 4 à 5 min de film ; au-delà, elles sont lues d'office
+BASSIN, EPAULES = [11, 12], [5, 6]
+TRONC = [0, 5, 6, 11, 12, 13, 14, 15, 16]  # nez, épaules, hanches, genoux, chevilles : ce qui dit si une lecture tient
+SUIVI_SUR = 0.4  # score moyen de ces points sous lequel une image d'un trou est mal lue
+MANQUANTES = 5  # images que ni l'un ni l'autre n'a su lire entre les deux suivis d'un trou, au plus
+COMMUNES = 3  # images lues par les deux suivis d'un trou, au plus, une fois croisés
+TROUS_EN_VOL = 4  # leurs images attendent en mémoire
 COTE_GARDE = 960  # hauteur au plus d'une image gardée pour la pose (réduite d'un facteur entier)
 GARDEES_POSE_MAX = 800e6  # octets d'images gardées pour la pose ; au-delà, la vidéo est décodée une seconde fois
 
@@ -345,29 +354,180 @@ def cadre_de(travail: dict) -> tuple[float, float, float, float]:
     return cadre([b["x1"], b["y1"], b["x2"], b["y2"]])
 
 
-def lire_poses(modele, vues, travaux: list[dict], facteur: int) -> list[list[list[float]]]:
-    """La pose du sauteur à chaque travail (place, boîte) du plan, dans l'ordre. `vues` : (place, image réduite de `facteur`)."""
+def lire_pose(modele, image: np.ndarray, c: tuple[float, float, float, float], facteur: int, x0: int = 0) -> list[list[float]]:
+    """Les 26 points lus dans le cadre `c` (en pixels de la vidéo). `image` : réduite de `facteur`, à partir de sa colonne `x0`."""
     import cv2
 
-    par_place = {t["frame"]: cadre_de(t) for t in travaux}
+    cx, cy, l, h = c
+    # Un pixel de l'image réduite est le milieu de `facteur` pixels.
+    ex, ey, d = POSE_L / l, POSE_H / h, (facteur - 1) / 2
+    m = np.array([[ex * facteur, 0, POSE_L / 2 + ex * (d + x0 * facteur - cx)], [0, ey * facteur, POSE_H / 2 + ey * (d - cy)]])
+    vue = cv2.warpAffine(image, m, (POSE_L, POSE_H), flags=cv2.INTER_LINEAR)[:, :, ::-1]
+    x = ((vue - MOYENNE) / ECART).transpose(2, 0, 1)[None].astype(np.float32)
+    sx, sy = modele.run(["simcc_x", "simcc_y"], {modele.get_inputs()[0].name: x})
+    return decoder(sx[0], sy[0], c)
+
+
+def lire_poses(modele, vues, facteur: int, travaux: list[dict], connues: dict[int, list[list[float]]] | None = None) -> list[list[list[float]]]:
+    """La pose du sauteur à chaque travail (place, boîte) du plan, dans l'ordre. `vues` : (place, image réduite de `facteur`).
+    `connues` : celles déjà lues en suivant le sauteur dans un trou."""
+    connues = connues or {}
+    par_place = {t["frame"]: cadre_de(t) for t in travaux if t["frame"] not in connues}
     modele = modele.result()
-    entree = modele.get_inputs()[0].name
 
     def lire(tache):
         k, image = tache
-        c = par_place[k]
-        cx, cy, l, h = c
-        # Un pixel de l'image réduite est le milieu de `facteur` pixels.
-        ex, ey, d = POSE_L / l, POSE_H / h, (facteur - 1) / 2
-        m = np.array([[ex * facteur, 0, POSE_L / 2 + ex * (d - cx)], [0, ey * facteur, POSE_H / 2 + ey * (d - cy)]])
-        vue = cv2.warpAffine(image, m, (POSE_L, POSE_H), flags=cv2.INTER_LINEAR)[:, :, ::-1]
-        x = ((vue - MOYENNE) / ECART).transpose(2, 0, 1)[None].astype(np.float32)
-        sx, sy = modele.run(["simcc_x", "simcc_y"], {entree: x})
-        return k, decoder(sx[0], sy[0], c)
+        return k, lire_pose(modele, image, par_place[k], facteur)
 
-    lues = dict(en_parallele(((k, i) for k, i in vues if i is not None and k in par_place), lire, ouvriers()))
+    lues = {**connues, **dict(en_parallele(((k, i) for k, i in vues if i is not None and k in par_place), lire, ouvriers()))}
     vide = [[0.0, 0.0, 0.0]] * 26  # une image que le second décodage n'a pas rendue
     return [lues.get(t["frame"], vide) for t in travaux]
+
+
+# --- les trous du détecteur ---------------------------------------------------------------------------------------------------
+
+
+class Suivi:
+    """Le sauteur suivi d'une image à la suivante par sa pose : chaque lecture dit où regarder ensuite."""
+
+    def __init__(self, lire, boite: list[float], taille: float, pas: int):
+        self.lire, self.taille, self.pas = lire, taille, pas  # `pas` : places d'une image à la suivante
+        self.poses: dict[int, list[list[float]]] = {}
+        self.boites: dict[int, list[float]] = {}
+        self.boite, self.bassin, self.vitesse, self.perdu = boite, None, np.zeros(2), 0
+
+    def avancer(self, k: int) -> None:
+        """Lit l'image `k`, voisine de la précédente. Deux images de suite mal lues : le sauteur est perdu."""
+        if self.perdu >= 2:
+            return
+        b = [v + d for v, d in zip(self.boite, (*self.vitesse, *self.vitesse))]
+        points = np.array(self.lire(k, cadre(b)))
+        if points[TRONC, 2].mean() < SUIVI_SUR:
+            self.perdu, self.boite = self.perdu + 1, b
+            return
+        bassin = points[BASSIN, :2].mean(0)
+        if self.bassin is not None:
+            self.vitesse = (bassin - self.bassin) / (1 + self.perdu)
+        self.perdu, self.bassin = 0, bassin
+        vus = points[points[:, 2] >= SCORE_MIN, :2]
+        bas, haut = vus.min(0), vus.max(0)
+        demi = max(*(haut - bas) * 0.55, self.taille * 0.3)  # un carré : le corps tourne
+        cx, cy = (bas + haut) / 2
+        self.boite = [cx - demi, cy - demi, cx + demi, cy + demi]
+        self.poses[k], self.boites[k] = points.tolist(), self.boite
+
+
+def ensemble(a: list[list[float]], b: list[list[float]], taille: float) -> bool:
+    """Les deux lectures d'une image sont celles du même corps, dans le même sens : bassin et cou au même endroit."""
+    a, b = np.array(a), np.array(b)
+    return all(np.hypot(*(a[p, :2].mean(0) - b[p, :2].mean(0))) < 0.2 * taille for p in (BASSIN, EPAULES))
+
+
+def se_rejoignent(avant: Suivi, apres: Suivi) -> int | None:
+    """La dernière place à prendre au suivi qui vient d'avant, si les deux suivent le même corps ; None sinon. Ou bien ils ont lu une même
+    image pareil, ou bien il manque peu d'images entre eux et chacun, à sa vitesse, arrive où l'autre s'est arrêté."""
+    communes = sorted(k for k in avant.poses if k in apres.poses and ensemble(avant.poses[k], apres.poses[k], avant.taille))
+    if communes:
+        return communes[len(communes) // 2]
+    if not avant.poses or not apres.poses:
+        return None
+    k, l = max(avant.poses), min(apres.poses)
+    if not 0 < l - k <= MANQUANTES * avant.pas:
+        return None
+    ecart = apres.bassin - avant.bassin
+    # La vitesse change peu en si peu d'images : la moyenne des deux, quand les deux sont connues.
+    vitesses = [v for v in (avant.vitesse, -apres.vitesse) if v.any()]
+    prevu = np.mean(vitesses, axis=0) * (l - k) / avant.pas if vitesses else np.zeros(2)
+    return k if np.hypot(*(ecart - prevu)) < 0.25 * avant.taille else None
+
+
+def continuer(avant: Suivi, places: list[int], vues: list[dict]) -> dict[int, tuple[list[float], list[list[float]]]]:
+    """Le détecteur a pu reprendre quelqu'un d'autre au bout du trou, un juge assis derrière la toile : le suivi qui vient d'avant continue
+    jusqu'à être deux fois de suite là où le détecteur voit le sauteur. Rien s'il n'y arrive pas."""
+    vu = {v["frame"]: [v["box"][k] for k in ("x1", "y1", "x2", "y2")] for v in vues}
+    de_suite, debut = 0, min(avant.poses, default=None)
+    for k in places:
+        avant.avancer(k)
+        if avant.perdu >= 2:
+            return {}
+        if k in vu and k in avant.poses:
+            (x1, y1, x2, y2), (a1, b1, a2, b2) = vu[k], avant.boites[k]
+            pres = np.hypot((x1 + x2 - a1 - a2) / 2, (y1 + y2 - b1 - b2) / 2) < 0.25 * avant.taille
+            de_suite = de_suite + 1 if pres and max(x2 - x1, y2 - y1) > 0.4 * avant.taille else 0
+            if de_suite == 2:
+                return {k: (avant.boites[k], avant.poses[k]) for k in avant.poses if k != debut}
+    return {}
+
+
+def combler(places: list[int], lire, trou: dict) -> dict[int, tuple[list[float], list[list[float]]]]:
+    """{place: (boîte, pose)} des images d'un trou, lues depuis ses deux bords ; rien si les deux suivis ne se rejoignent pas."""
+    bords = [[trou[c][k] for k in ("x1", "y1", "x2", "y2")] for c in ("before", "after")]
+    taille = max(max(b[2] - b[0], b[3] - b[1]) for b in bords)
+    suite = [k for k in places if k > trou["to"]]
+    places = [k for k in places if k <= trou["to"]]
+    if len(places) < 2:  # la vidéo s'arrête là
+        return {}
+    avant, apres = (Suivi(lire, b, taille, places[1] - places[0]) for b in bords)
+    i, j = 0, len(places) - 1
+    # Chacun son tour, jusqu'à se croiser ; puis quelques images lues par les deux pour s'assurer que c'est le même corps.
+    while i <= j + COMMUNES and i < len(places) and j >= 0 and min(avant.perdu, apres.perdu) < 2:
+        if avant.perdu < 2:
+            avant.avancer(places[i])
+            i += 1
+        if apres.perdu < 2 and i <= j + COMMUNES:
+            apres.avancer(places[j])
+            j -= 1
+    milieu = se_rejoignent(avant, apres)
+    if milieu is None:
+        return continuer(avant, places[i:] + suite, trou["next"])
+    choisi = lambda k: avant if k <= milieu else apres  # noqa: E731
+    return {k: (choisi(k).boites[k], choisi(k).poses[k]) for k in places[1:-1] if k in choisi(k).poses}
+
+
+def fin_du_trou(trou: dict) -> int:
+    """La dernière image qui sert à le combler : la dernière vue du détecteur qui suit."""
+    return max([trou["to"], *(v["frame"] for v in trou["next"])])
+
+
+def images_des_trous(vues, trous: list[dict], fin: int, facteur: int):
+    """(trou, images, première colonne) de chaque trou dès qu'elles sont toutes là : les images de sa durée et celles de ses vues suivantes,
+    réduites aux colonnes où le sauteur peut être."""
+    attente = deque(sorted(trous, key=lambda t: t["from"]))
+    ouverts: list[tuple[int, dict, dict[int, np.ndarray], int, int]] = []
+    for k, image in vues:
+        if image is None or not (attente or ouverts):
+            break
+        while attente and attente[0]["from"] <= k:
+            t = attente.popleft()
+            bords = (t["before"], t["after"])
+            marge = 1.5 * max(max(b["x2"] - b["x1"], b["y2"] - b["y1"]) for b in bords)
+            x0 = max(0, int((min(b["x1"] for b in bords) - marge) / facteur))
+            x1 = math.ceil((max(b["x2"] for b in bords) + marge) / facteur)
+            ouverts.append((fin_du_trou(t), t, {}, x0, x1))
+        if k % fin == 0:
+            for _, _, images, x0, x1 in ouverts:
+                images[k] = image[:, x0:x1].copy()
+        for ouvert in [o for o in ouverts if o[0] <= k]:
+            ouverts.remove(ouvert)
+            yield ouvert[1], ouvert[2], ouvert[3]
+    for _, t, images, x0, _ in ouverts:  # la vidéo s'est arrêtée avant
+        yield t, images, x0
+
+
+def suivre_dans_les_trous(modele, vues, facteur: int, trous: list[dict], fin: int) -> dict[int, tuple[list[float], list[list[float]]]]:
+    """{place: (boîte, pose)} du sauteur là où le détecteur l'a perdu. Une image que deux trous partagent : le premier l'emporte, il vient
+    d'un moment où le détecteur voyait bien le sauteur."""
+    modele = modele.result()
+
+    def travail(lot):
+        trou, images, x0 = lot
+        return combler(sorted(images), lambda k, c: lire_pose(modele, images[k], c, facteur, x0), trou)
+
+    suivies: dict[int, tuple[list[float], list[list[float]]]] = {}
+    for comble in en_parallele(images_des_trous(vues, trous, fin, facteur), travail, TROUS_EN_VOL):
+        for k, v in comble.items():
+            suivies.setdefault(k, v)
+    return suivies
 
 
 class Vues:
@@ -445,12 +605,29 @@ def analyser(video: Path, identifiant: str, sortie: Path, max_s: float | None) -
         boites = [None if k is None else en_boites(lues.get(k, [])) for k in vues.source]
         perdues = regles.demander({"look": {"clip": clip, "boxes": boites, "grays": str(fichier), "gray": {"width": large, "height": haut}}})["look"]
         relues = detecteur.relire(perdues)
-        travaux = regles.demander({"plan": {"read": [[k, en_boites(b)] for k, b in relues.items()]}})["jobs"]
-        if gardees and gardees.suffisent(travaux):
-            poses = lire_poses(modele_pose, gardees.images.items(), travaux, gardees.facteur)
-        else:
-            voulues = {t["frame"] for t in travaux}
-            poses = lire_poses(modele_pose, images(video, fps, voulues.__contains__, max_s), travaux, 1)
+        trous = regles.demander({"gaps": {"read": [[k, en_boites(b)] for k, b in relues.items()]}})["gaps"]
+        travaux = regles.demander({"plan": {"carried": []}})["jobs"]
+        # Les images gardées en mémoire suffisent, ou la vidéo est décodée de nouveau.
+        en_memoire = gardees is not None and gardees.suffisent([*travaux, *({"box": t[b]} for t in trous for b in ("before", "after"))])
+
+        def vues_de(voulues) -> tuple:
+            return (gardees.images.items(), gardees.facteur) if en_memoire else (images(video, fps, voulues, max_s), 1)
+
+        connues: dict[int, list[list[float]]] = {}
+        if trous:
+            pendant = lambda k: any(t["from"] <= k <= fin_du_trou(t) for t in trous)  # noqa: E731
+            suivi = pool.submit(suivre_dans_les_trous, modele_pose, *vues_de(pendant), trous, pas_pose(fps))
+            if en_memoire:  # pendant ce temps, les poses que les trous ne changeront pas
+                surs = [t for t in travaux if not pendant(t["frame"])]
+                deja = {t["frame"]: (t["box"], p) for t, p in zip(surs, lire_poses(modele_pose, *vues_de(None), surs))}
+            else:
+                deja = {}
+            suivies = suivi.result()
+            travaux = regles.demander({"plan": {"carried": [{"frame": k, "box": en_boites([b])[0]} for k, (b, _) in sorted(suivies.items())]}})["jobs"]
+            connues = {t["frame"]: deja[t["frame"]][1] for t in travaux if deja.get(t["frame"], (None,))[0] == t["box"]}
+            connues.update({k: p for k, (_, p) in suivies.items()})
+        voulues = {t["frame"] for t in travaux} - set(connues)
+        poses = lire_poses(modele_pose, *vues_de(voulues.__contains__), travaux, connues)
         sortie.mkdir(parents=True, exist_ok=True)
         regles.demander({"serie": {"id": identifiant, "poses": poses, "sortie": str((sortie / f"{identifiant}.pose.json").resolve()), "empreinte": marque}})
         regles.finir()

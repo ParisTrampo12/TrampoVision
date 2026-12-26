@@ -75,6 +75,11 @@ puis celles qu'elle a sautées là où le sauteur est perdu. Elle choisit le sau
 les boîtes (`src/analysis/nativeChain.ts`, `jumperChain.ts`) et ne lit la pose que pour lui. Un seul athlète par vidéo, pas de
 synchronisé. Une expérience « amont » sans ce fichier échoue en le disant.
 
+Le détecteur perd souvent le sauteur en plein salto, la tête en bas et le corps fermé, là où le modèle de pose le lit encore bien si on lui
+dit où regarder. Entre deux vues du sauteur séparées de 1,8 s au plus, la pose le suit donc d'une image à la suivante, depuis les deux bords.
+Le trou n'est comblé que si les deux suivis se rejoignent sur le même corps, ou si celui qui vient d'avant retrouve plus loin le sauteur vu
+par le détecteur ; sinon rien n'est ajouté.
+
 Un film en hauteur n'a pas de couloir : il n'est décodé qu'une fois, le détecteur travaille pendant le décodage et la pose est lue sur les
 images gardées en mémoire. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que `nommer.py` lit de chaque saut, avec
 l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues d'ailleurs ou d'un autre code.

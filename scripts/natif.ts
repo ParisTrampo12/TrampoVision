@@ -2,7 +2,8 @@
  * The part of the native chain that is not a model (src/analysis/nativeChain.ts), for tools/nommage/amont.py, which starts it and talks
  * to it: one question a line on the standard input, one answer a line on the standard output. Not run by hand.
  *   look:  { clip, boxes, grays: <file of float32>, gray: { width, height } } → { look }: the pictures left out (boxes null) to read after all
- *   plan:  { read: [picture, boxes][] } → { jobs, spans }
+ *   gaps:  { read: [picture, boxes][] } → { gaps }: where the detector lost the jumper between two sightings
+ *   plan:  { carried: { frame, box }[] } → { jobs, spans }
  *   serie: { id, poses, sortie: <file>, empreinte } → { ok: true }, and the pose series is written, with what naming reads of its jumps
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -11,9 +12,11 @@ import { computeAnalysis } from '../src/analysis/computeAnalysis';
 import {
   betweenPictures,
   cameraPath,
+  gapsOf,
   planOf,
   stridesOf,
   trackOf,
+  type Carried,
   type Clip,
   type Plan,
 } from '../src/analysis/nativeChain';
@@ -50,9 +53,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     const between = betweenPictures(clip, boxes, camera);
     people = between.filled;
     answer({ look: between.look });
+  } else if (question.gaps && clip) {
+    for (const [i, boxes] of question.gaps.read as [number, PersonBox[]][]) people[i] = boxes;
+    answer({ gaps: gapsOf(clip, people, camera) });
   } else if (question.plan && clip) {
-    for (const [i, boxes] of question.plan.read as [number, PersonBox[]][]) people[i] = boxes;
-    plan = planOf(clip, people, camera);
+    plan = planOf(clip, people, camera, question.plan.carried as Carried[]);
     answer(plan);
   } else if (question.serie && clip && plan) {
     const { id, poses, sortie, empreinte } = question.serie;

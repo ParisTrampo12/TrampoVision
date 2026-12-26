@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HALPE26 } from '../pose/onnx/keypointMaps';
 import { computeAnalysis } from './computeAnalysis';
 import type { PersonBox } from './jumperTracks';
-import { betweenPictures, cameraPath, planOf, stridesOf, trackOf, type Clip } from './nativeChain';
+import { betweenPictures, cameraPath, gapsOf, planOf, stridesOf, trackOf, type Clip } from './nativeChain';
 import { standingPose } from './testPose';
 
 const clip: Clip = { width: 1280, height: 720, fps: 25, count: 250 };
@@ -66,6 +66,45 @@ describe('the native chain', () => {
     expect(betweenPictures(clip, lost, still).look).toEqual([19, 21]);
     const nobody = boxes.map((_, i) => (i % 2 ? null : []));
     expect(betweenPictures(clip, nobody, still).look).toEqual(boxes.flatMap((_, i) => (i % 2 ? [i] : [])));
+  });
+
+  it('takes for one gap the pictures where the detector lost the jumper, a lone sighting in them included', () => {
+    // Lost in the pictures 4 to 8, but for a piece of the body in picture 6.
+    const lost = boxes.map(([judge, jumper], i) => (i >= 4 && i <= 8 && i !== 6 ? [judge] : [judge, jumper]));
+    const [gap, ...others] = gapsOf(clip, lost, still);
+    expect(others).toEqual([]);
+    // From one sighting before the last one to one after the first one, and what follows.
+    expect(gap).toMatchObject({ from: 2 * first, to: 10 * first, before: boxes[2][1], after: boxes[10][1] });
+    expect(gap.next[0]).toEqual({ frame: 11 * first, box: boxes[11][1] });
+    expect(gap.next[gap.next.length - 1].frame - gap.to).toBeLessThanOrEqual(1.5 * clip.fps);
+    expect(gapsOf(clip, boxes, still)).toEqual([]);
+    expect(
+      gapsOf(
+        clip,
+        boxes.map(() => []),
+        still,
+      ),
+    ).toEqual([]);
+  });
+
+  it('leaves a gap longer than a flight: the jumper may have stopped', () => {
+    const long = Math.ceil((2 * clip.fps) / first);
+    const lost = boxes.map(([judge, jumper], i) => (i > 30 && i < 30 + long ? [judge] : [judge, jumper]));
+    expect(gapsOf(clip, lost, still)).toEqual([]);
+  });
+
+  it('reads the frames where the jumper was followed in a gap in their own box, and finds the flight whole', () => {
+    // The whole first flight but its two ends: seen from the pose alone.
+    const lost = boxes.map(([judge, jumper], i) => (i >= 2 && i <= 8 ? [judge] : [judge, jumper]));
+    const carried = Array.from({ length: 8 * first - 2 * first + 1 }, (_, k) => {
+      const frame = 2 * first + k;
+      return { frame, box: around(640, feet(frame / clip.fps)) };
+    });
+    const { jobs, spans } = planOf(clip, lost, still, carried);
+    for (const c of carried) expect(jobs).toContainEqual({ ...c, guessed: false });
+    const whole = planOf(clip, boxes, still).spans;
+    expect(spans[0][0]).toBeCloseTo(whole[0][0]);
+    expect(spans[0][1]).toBeCloseTo(whole[0][1]);
   });
 
   it('reads nobody where there is nobody', () => {

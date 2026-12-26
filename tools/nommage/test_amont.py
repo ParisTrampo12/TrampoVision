@@ -141,9 +141,11 @@ class TestAmont(unittest.TestCase):
         travaux = [{"frame": 3, "box": {"x1": 200, "y1": 200, "x2": 400, "y2": 610}}]
         petite = image.reshape(400, 2, 300, 2, 3).mean((1, 3)).astype(np.uint8)
         for vue, facteur in ((image, 1), (petite, 2)):
-            (points,) = amont.lire_poses(Modele(), [(3, vue), (4, None)], travaux, facteur)
+            (points,) = amont.lire_poses(Modele(), [(3, vue), (4, None)], facteur, travaux)
             self.assertLess(abs(points[0][0] - 300), 6)
             self.assertLess(abs(points[0][1] - 400), 6)
+        # Une pose déjà connue n'est pas relue.
+        self.assertEqual(amont.lire_poses(Modele(), [(3, image)], 1, travaux, {3: [[1, 2, 3]]}), [[[1, 2, 3]]])
 
     def test_en_parallele_garde_l_ordre(self):
         self.assertEqual(list(amont.en_parallele(range(20), lambda n: n * n, 3)), [n * n for n in range(20)])
@@ -152,6 +154,94 @@ class TestAmont(unittest.TestCase):
         cadences = (8, 25, 29.97, 50, 60, 240)
         self.assertEqual([amont.pas_detecteur(f) for f in cadences], [1, 3, 3, 5, 6, 8])
         self.assertEqual([amont.pas_pose(f) for f in cadences], [1, 1, 1, 1, 2, 8])
+
+class TestTrous(unittest.TestCase):
+    """Un corps qui fait un salto, et des lectures qui le trouvent si on regarde au bon endroit."""
+
+    PLACES = list(range(0, 21))
+    TAILLE = 200
+
+    def corps(self, k: int) -> np.ndarray:
+        """Les 26 points à la place `k` : une parabole, et un tour complet."""
+        x, y, a = 500 + 5 * k, 600 - 12 * k * (20 - k) / 4, 2 * np.pi * k / 20
+        debout = np.zeros((26, 2))
+        debout[[0, 5, 6, 11, 12, 13, 14, 15, 16]] = [(0, -80), (-20, -50), (20, -50), (-15, 0), (15, 0), (-15, 40), (15, 40), (-15, 80), (15, 80)]
+        return debout @ np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]]) + (x, y)
+
+    def lecteur(self, illisibles=(), corps=None):
+        self.lues = []
+
+        def lire(k, c):
+            self.lues.append(k)
+            points = (corps or self.corps)(k)
+            centre = points[[11, 12]].mean(0)
+            la = abs(centre[0] - c[0]) < c[2] / 2 and abs(centre[1] - c[1]) < c[3] / 2
+            return np.c_[points, np.full(26, 0.7 if la and k not in illisibles else 0.1)].tolist()
+
+        return lire
+
+    def boite(self, k: int) -> dict:
+        x, y = self.corps(k)[[11, 12]].mean(0)
+        return {"x1": x - 50, "y1": y - 100, "x2": x + 50, "y2": y + 100}
+
+    def trou(self) -> dict:
+        return {"from": 0, "to": 20, "before": self.boite(0), "after": self.boite(20), "next": []}
+
+    def test_le_salto_est_suivi_des_deux_bords(self):
+        rendu = amont.combler(self.PLACES, self.lecteur(), self.trou())
+        self.assertEqual(sorted(rendu), self.PLACES[1:-1])
+        for k, (_, pose) in rendu.items():
+            self.assertTrue(np.allclose(np.array(pose)[:, :2], self.corps(k)))
+        self.assertLessEqual(len(self.lues), len(self.PLACES) + 2 * amont.COMMUNES)
+
+    def test_quelques_images_illisibles_au_milieu(self):
+        rendu = amont.combler(self.PLACES, self.lecteur({9, 10, 11}), self.trou())
+        self.assertEqual(sorted(rendu), [k for k in self.PLACES[1:-1] if k not in (9, 10, 11)])
+
+    def test_trop_d_images_illisibles_rien(self):
+        self.assertEqual(amont.combler(self.PLACES, self.lecteur(set(range(6, 15))), self.trou()), {})
+        self.assertEqual(amont.combler(self.PLACES, self.lecteur(set(self.PLACES)), self.trou()), {})
+
+    def test_video_arretee_au_bord_d_un_trou(self):
+        for places in ([], [0]):
+            self.assertEqual(amont.combler(places, self.lecteur(), self.trou()), {})
+
+    def test_quelqu_un_d_autre_au_bout_rien(self):
+        # Après le trou, le détecteur a pris quelqu'un d'assis plus loin : les deux suivis ne se rejoignent pas.
+        trou = {**self.trou(), "after": {"x1": 1150, "y1": 500, "x2": 1250, "y2": 700}}
+        assis = self.corps(0) - self.corps(0)[[11, 12]].mean(0) + (1200, 600)
+        ici = self.lecteur()
+        la_bas = self.lecteur(corps=lambda k: assis)
+        self.assertEqual(amont.combler(self.PLACES, lambda k, c: (la_bas if c[0] > 900 else ici)(k, c), trou), {})
+
+    def test_le_suivi_continue_jusqu_a_retrouver_le_sauteur(self):
+        # Au bout du trou, le détecteur a pris un juge assis ; le sauteur n'est revu qu'aux places 26, 28 et 30.
+        juge = {"x1": 1150, "y1": 500, "x2": 1250, "y2": 700}
+        vues = [{"frame": k, "box": juge if k < 26 else self.boite(k)} for k in (22, 24, 26, 28, 30)]
+        trou = {**self.trou(), "after": juge, "next": vues}
+        rendu = amont.combler(list(range(31)), self.lecteur(), trou)
+        self.assertEqual(sorted(rendu), list(range(1, 29)))
+        # Il ne le retrouve jamais : rien.
+        self.assertEqual(amont.combler(list(range(31)), self.lecteur(), {**trou, "next": [{**v, "box": juge} for v in vues]}), {})
+
+    def test_les_images_d_un_trou_sont_coupees_autour_du_sauteur(self):
+        vues_par_trou = []
+
+        def combler(places, lire, trou):
+            vues_par_trou.append(places)
+            return {}
+
+        avant, amont.combler = amont.combler, combler
+        self.addCleanup(setattr, amont, "combler", avant)
+        modele = type("Modele", (), {"result": lambda self: self})()
+        image = np.zeros((10, 2000, 3), np.uint8)
+        boite = {"x1": 900, "y1": 0, "x2": 1000, "y2": 10}
+        # Le second trou commence où le premier finit.
+        suite = [{"frame": 8, "box": boite}]
+        trous = [{"from": a, "to": b, "before": boite, "after": boite, "next": n} for a, b, n in ((2, 6, suite), (6, 10, []))]
+        vues = [*((k, image) for k in range(12)), (12, None)]
+        self.assertEqual(amont.suivre_dans_les_trous(modele, vues, 1, trous, 2), {})
+        self.assertEqual(sorted(vues_par_trou), [[2, 4, 6, 8], [6, 8, 10]])
 
 
 if __name__ == "__main__":
