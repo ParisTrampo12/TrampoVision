@@ -267,6 +267,10 @@ class Base(unittest.TestCase):
     SEANCES = 8
 
     def setUp(self):
+        # 3 figures simples par séance : un minimum de 9 tient dans la part du réglage (3 séances sur 8).
+        minimum = mock.patch.object(jeux, "SIMPLES_MIN", 9)
+        minimum.start()
+        self.addCleanup(minimum.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         d = self.dossier = Path(self.tmp.name)
@@ -362,14 +366,104 @@ class Jeux(Base):
 
     def test_groupe_vu_a_l_entrainement_ne_juge_pas(self):
         groupes = {"a": "g", "b": "g", "c": "h", "d": "i"}
-        ou = jeux.decouper(groupes, dict.fromkeys(groupes, (1, 0, 0)), {"a": "entrainement", "b": "reglage"})
+        ou = jeux.decouper(groupes, dict.fromkeys(groupes, (1, 0, 0, 0)), {"a": "entrainement", "b": "reglage"})
         self.assertEqual((ou["a"], ou["b"]), ("entrainement", "entrainement"))
 
     def test_seance_dominante_ne_sert_qu_a_entrainer(self):
         groupes = {f"v{i}": "gros" if i < 6 else f"g{i}" for i in range(12)}
-        ou = jeux.decouper(groupes, dict.fromkeys(groupes, (10, 5, 0)))
+        ou = jeux.decouper(groupes, dict.fromkeys(groupes, (10, 5, 0, 0)))
         self.assertEqual({ou[f"v{i}"] for i in range(6)}, {"entrainement"})
         self.assertEqual({list(ou.values()).count(j) for j in ("reglage", "test")}, {3})
+
+    def test_figures_simples_au_reglage(self):
+        # 12 séances de même poids, 4 avec des simples : au moins 3 d'entre elles, et 12 figures, vont au réglage.
+        groupes = {f"v{i}": f"g{i}" for i in range(12)}
+        poids = {v: (10, 3, 1, 5 if i < 4 else 0) for i, v in enumerate(groupes)}
+        with mock.patch.object(jeux, "SIMPLES_MIN", 12):
+            ou = jeux.decouper(groupes, poids)
+            self.assertGreaterEqual(sum(ou[f"v{i}"] == "reglage" for i in range(4)), 3)
+            # Hors d'atteinte (2 séances en ont) : la découpe se fait quand même, sans vider le test.
+            rares = {v: (*p[:3], 1 if i < 2 else 0) for i, (v, p) in enumerate(poids.items())}
+            ou = jeux.decouper(groupes, rares)
+            self.assertGreaterEqual(list(ou.values()).count("test"), 3)
+        e = [{"apexS": i, "etat": "figure", "figure": figures.figure(f)} for i, f in enumerate((ASSIS, BACK, fig(position="", simple="ecart"), fig(position="", simple="dos-debout")))]
+        self.assertEqual(jeux.poids_video([*e, {"apexS": 9, "etat": "rate"}]), (4, 1, 0, 2))
+
+    def test_simples_sans_vider_le_test(self):
+        # 3 grosses séances ont toutes les simples : les prendre toutes laisserait au test 30 figures sur 132.
+        groupes = {f"v{i}": f"g{i}" for i in range(10)}
+        poids = {v: (30, 0, 0, 5) if i < 3 else (6, 0, 0, 0) for i, v in enumerate(groupes)}
+        with mock.patch.object(jeux, "SIMPLES_MIN", 12):
+            ou = jeux.decouper(groupes, poids)
+            self.assertGreaterEqual(sum(poids[v][0] for v, j in ou.items() if j == "test"), 0.75 * 0.4 * 132)
+            # Minimum hors d'atteinte (2 séances en ont) : le test garde aussi sa part.
+            poids = {v: (30, 0, 0, 5) if i < 2 else (6, 0, 0, 0) for i, v in enumerate(groupes)}
+            ou = jeux.decouper(groupes, poids)
+            self.assertGreaterEqual(sum(poids[v][0] for v, j in ou.items() if j == "test"), 0.75 * 0.4 * 108)
+
+    def test_simples_comptees_par_seance(self):
+        # Une séance codée par athlète fait un groupe par athlète, mais ne compte que pour une séance.
+        groupes = {f"v{i}": f"g{i}" for i in range(16)}
+        seances = {v: "s0" if i < 4 else f"s{i}" for i, v in enumerate(groupes)}
+        poids = {v: (10, 0, 0, 4 if i < 6 else 0) for i, v in enumerate(groupes)}
+        with mock.patch.object(jeux, "SIMPLES_MIN", 12):
+            ou = jeux.decouper(groupes, poids, seances=seances)
+        self.assertEqual(len({seances[v] for v, j in ou.items() if j == "reglage" and poids[v][3]}), 3)
+
+    def test_repartition_prevue(self):
+        prevue = {f"v-{s}0": j for s, j in enumerate(("entrainement", "entrainement", "reglage", "test", "test", "test", "test"))}
+        jeu = self.importer(prevue=prevue)
+        ou = {v: x["jeu"] for v, x in jeu["videos"].items()}
+        for k in range(3):  # toute la séance suit la vidéo prévue
+            self.assertEqual([ou[f"v-{s}{k}"] for s in range(3)], ["entrainement", "entrainement", "reglage"])
+            for s in range(3, 7):
+                self.assertIn(ou.get(f"v-{s}{k}", "test"), ("reglage", "test"))
+        # Une séance déjà placée ne change pas de jeu, quoi que dise la répartition.
+        autre = {v: "entrainement" for v in (f"v-{s}{k}" for s in range(8) for k in range(3))}
+        apres = self.importer(prevue=autre)
+        self.assertEqual({v: x["jeu"] for v, x in apres["videos"].items()}, ou)
+        ailleurs = 24 - list(ou.values()).count("entrainement")
+        self.assertIn(f"pas suivie pour {ailleurs} vidéo(s) sur 24", " ".join(apres["avertissements"]))
+
+    def test_repartition_prevue_groupes_melanges(self):
+        poids = lambda g: dict.fromkeys(g, (1, 0, 0, 0))  # noqa: E731
+        groupes = {"a": "g", "b": "g", "c": "h", "d": "h", "e": "i", "f": "j", "x": "k", "y": "l", "z": "m"}
+        prevue = {"a": "entrainement", "b": "test", "c": "reglage", "d": "test", "e": "test", "f": "test"}
+        ou = jeux.decouper(groupes, poids(groupes), inconnues={"f"}, prevue=prevue)
+        self.assertEqual([ou[v] for v in "abcdf"], ["entrainement", "entrainement", "reglage", "reglage", "entrainement"])
+        self.assertIn(ou["e"], ("reglage", "test"))
+
+    def test_lire_repartition(self):
+        f = self.dossier / "prevue.json"
+        f.write_text(json.dumps([{"videoId": "v-00", "apexS": 1, "jeu": "test", "type": "salto"}, {"videoId": "v-00", "jeu": "test"}]), encoding="utf-8")
+        self.assertEqual(jeux.lire_repartition(f), {"v-00": "test"})
+        for faux in ("{", "[]", "{}", "[1]", '[{"videoId": "v-00"}]', '[{"videoId": "v-00", "jeu": "tests"}]', '[{"videoId": "v-00", "jeu": "test"}, {"videoId": "v-00", "jeu": "reglage"}]'):
+            f.write_text(faux, encoding="utf-8")
+            with self.subTest(faux=faux), self.assertRaises(jeux.Erreur) as e:
+                jeux.lire_repartition(f)
+            self.assertNotIn("v-00", str(e.exception))
+
+    def test_a_blanc_n_ecrit_rien(self):
+        fichiers = lambda: {f: f.read_bytes() for f in self.dossier.rglob("*") if f.is_file()}  # noqa: E731
+        avant = fichiers()
+        blanc = self.importer(a_blanc=True)
+        self.assertEqual(fichiers(), avant)
+        self.assertFalse(self.scelle.exists())
+        vrai = self.importer()
+        self.assertEqual((blanc["empreinte"], blanc["test_empreinte"]), (vrai["empreinte"], vrai["test_empreinte"]))
+        avant = fichiers()
+        self.importer(a_blanc=True)
+        self.assertEqual(fichiers(), avant)
+
+    def test_avertissements_en_nombres_seulement(self):
+        self.assertEqual(self.importer(a_blanc=True)["avertissements"], [])
+        (self.dossier / "poses" / "m00.pose.json").unlink()
+        self.export.write_text(export([l for l in self.lignes if not l["figure_simple"]]), encoding="utf-8")
+        dits = self.importer(prevue={"v-00": "test", "v-inconnue": "test"})["avertissements"]
+        self.assertEqual(len(dits), 4)
+        for attendu, dit in zip(("minimum pas atteint", "1 vidéo(s) notée(s) sur 24 sans analyse", "1 vidéo(s) sur 2 sans note", "pas suivie pour 1 vidéo(s) sur 2"), dits, strict=True):
+            self.assertIn(attendu, dit)
+        self.assertNotIn("v-", "".join(dits))
 
     def test_groupes_par_athlete(self):
         seances = {"a": "s1", "b": "s1", "c": "s2", "d": "s2", "e": None}
