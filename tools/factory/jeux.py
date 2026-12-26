@@ -216,7 +216,7 @@ def decouper(
         parts = sum(PARTS[j] for j in JEUX if j not in pleins) or 1
         cibles.append({j: pris[j] if j in pleins else reste * PARTS[j] / parts for j in JEUX})
 
-    def cout(tirage: dict[str, str]) -> tuple[int, bool, float]:
+    def cout(tirage: dict[str, str]) -> tuple[int, bool, bool, float]:
         total = 0.0
         for k in criteres:
             if totaux[k]:
@@ -228,8 +228,8 @@ def decouper(
         portent = set().union(*(porteuses[g] for g in regles))
         manque = max(0, 1 - sum(masse[g][3] for g in regles) / SIMPLES_MIN) + max(0, 1 - len(portent) / SIMPLES_SEANCES_MIN)
         reduit = any(sum(masse[g][k] for g, x in tirage.items() if x == "test") < TEST_GARDE * cibles[k]["test"] for k in range(3))
-        # Hors d'atteinte ou aux dépens du test, le minimum ne fait que peser : il ne vide pas les autres jeux de leurs séances.
-        return seuls, manque > 0 or reduit, total + (manque if totaux[3] else 0)
+        # Le test d'abord, puis le minimum. Hors d'atteinte, il ne pèse que comme un écart de parts : il ne vide pas les autres jeux.
+        return seuls, reduit, manque > 0, total + (manque / 10 if totaux[3] else 0)
 
     alea = random.Random(graine + "|" + "|".join(libres))
     meilleur = None

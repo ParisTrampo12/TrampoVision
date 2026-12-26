@@ -395,7 +395,11 @@ class Jeux(Base):
         poids = {v: (30, 0, 0, 5) if i < 3 else (6, 0, 0, 0) for i, v in enumerate(groupes)}
         with mock.patch.object(jeux, "SIMPLES_MIN", 12):
             ou = jeux.decouper(groupes, poids)
-        self.assertGreaterEqual(sum(poids[v][0] for v, j in ou.items() if j == "test"), 0.75 * 0.4 * 132)
+            self.assertGreaterEqual(sum(poids[v][0] for v, j in ou.items() if j == "test"), 0.75 * 0.4 * 132)
+            # Minimum hors d'atteinte (2 séances en ont) : le test garde aussi sa part.
+            poids = {v: (30, 0, 0, 5) if i < 2 else (6, 0, 0, 0) for i, v in enumerate(groupes)}
+            ou = jeux.decouper(groupes, poids)
+            self.assertGreaterEqual(sum(poids[v][0] for v, j in ou.items() if j == "test"), 0.75 * 0.4 * 108)
 
     def test_simples_comptees_par_seance(self):
         # Une séance codée par athlète fait un groupe par athlète, mais ne compte que pour une séance.
