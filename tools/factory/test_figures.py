@@ -177,6 +177,22 @@ class Decider(unittest.TestCase):
         self.assertIn("top 3", figures.decider(mesure(videos(12, 60, 100, top3=78)), contre)["raison"])
         self.assertIn("sauts retrouvés", figures.decider(mesure(videos(12, 60, 100, top3=80, retrouves=98)), contre)["raison"])
 
+    def test_saltos_et_vrilles_jamais_perdus(self):
+        # Une figure par vidéo : 12 avec salto, 12 avec vrille en tout.
+        m = lambda justes, saltos, vrilles, **p: mesure({v: {**c, "salto_ok": int(i < saltos), "vrille_ok": int(i < vrilles)} for i, (v, c) in enumerate(videos(12, justes, salto_n=1, vrille_n=1).items())}, **p)  # noqa: E731
+        contre, hauts = m(5, 1, 1), {"salto_ok": 4, "vrille_ok": 4}
+        self.assertTrue(figures.decider(m(6, 4, 4), contre, plus_hauts=hauts)["retenue"])  # l'égalité suffit
+        d = figures.decider(m(6, 3, 4), contre, plus_hauts=hauts)
+        self.assertEqual((d["retenue"], d["raison"]), (False, "saltos : 3 sur 12, 4 au moins"))
+        self.assertEqual(figures.decider(m(6, 5, 2), contre, plus_hauts=hauts)["raison"], "vrilles : 2 sur 12, 4 au moins")
+        # Le dernier retenu compte toujours, même sans plus haut connu.
+        self.assertTrue(figures.decider(m(6, 1, 1), contre)["retenue"])
+        self.assertIn("saltos : 0 sur 12, 1 au moins", figures.decider(m(6, 0, 1), contre)["raison"])
+        # La vitesse aussi.
+        rapide = {"etage": "amont", "garde_fou": CLUB, "garde_fou_reference": CLUB, "rapports_temps": [{f"v{i}": 0.5 for i in range(12)}] * 2}
+        self.assertTrue(figures.decider(m(5, 4, 4, **rapide), contre, but="vitesse", plus_hauts=hauts)["retenue"])
+        self.assertIn("vrilles : 3 sur 12", figures.decider(m(5, 4, 3, **rapide), contre, but="vitesse", plus_hauts=hauts)["raison"])
+
     def test_temps_contrainte(self):
         contre = mesure(videos(12, 5), **temps(0.8))
         self.assertTrue(figures.decider(mesure(videos(12, 6), **temps(1.0)), contre)["retenue"])

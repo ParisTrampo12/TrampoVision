@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import accords  # noqa: E402
 import envoi  # noqa: E402
 import factory  # noqa: E402
+import figures  # noqa: E402
 import jeux  # noqa: E402
 import suivi  # noqa: E402
 
@@ -157,6 +158,23 @@ def consigne_vitesse(mediane: float | None) -> str:
     )
 
 
+def consigne_rotations(config: dict) -> str:
+    """Le garde-fou sur les saltos et les vrilles (#73), avec les nombres à tenir contre le dernier retenu."""
+    champ = factory.champion_figures(config)
+    try:
+        contre = json.loads(Path(champ["score_json"]).read_text(encoding="utf-8")) if champ else None
+        planchers = figures.planchers_rotations(contre, factory.plus_hauts_rotations(config, champ["jeu"])) if contre else {}
+        nombres = " et ".join(
+            f"{planchers[k]} figures avec {quoi} bien nommées sur {contre['effectifs'][figures.ROTATIONS[k][1]]}"
+            for k, quoi in (("salto_ok", "salto"), ("vrille_ok", "vrille"))
+            if k in planchers
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        nombres = ""  # la factory, elle, refuse de rien lancer sans ces fichiers : la passe n'a pas à en mourir
+    regle = "Un essai qui perd des saltos ou des vrilles est refusé, même si son F1 monte (justesse comme vitesse)"
+    return f"{regle} : au réglage, au moins {nombres}. " if nombres else f"{regle}. "
+
+
 ARRET_NOMMAGE = 5  # expériences de nommage de suite non retenues : le critère d'arrêt se vérifie avant d'en proposer d'autres
 
 
@@ -194,7 +212,7 @@ def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
         f"Configuration de la factory : {config['chemin']}. Données : {config['donnees']}. Findings : {findings}. "
         f"Expériences prêtes en file : {file}. Prépare {r['a_preparer']} expérience(s) nouvelle(s), "
         f"labels de leurs issues : {labels} ({entree}). Notes d'entraînement, les seules que tu lis : "
-        f"{jeux.dossier(config) / 'entrainement.json'}. {consigne_vitesse(mediane_retenue(config))}{consigne_arret(nommages_non_retenus(config))}"
+        f"{jeux.dossier(config) / 'entrainement.json'}. {consigne_vitesse(mediane_retenue(config))}{consigne_rotations(config)}{consigne_arret(nommages_non_retenus(config))}"
         "Puis mets les findings à jour."
     )
 

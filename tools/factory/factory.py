@@ -226,6 +226,23 @@ def champion_figures(config: dict) -> dict | None:
     return lire_json(config["donnees"] / "champion-figures.json", None)
 
 
+def plus_hauts_rotations(config: dict, jeu: str) -> dict[str, int]:
+    """Le plus haut nombre de figures avec salto et avec vrille bien nommées par un essai retenu sur ce jeu, mesure de départ
+    comprise (#73). Relu des résultats rangés : rien à tenir à jour à côté. Un résultat illisible lève ValueError : l'ignorer
+    abaisserait le plancher sans le dire."""
+    hauts = dict.fromkeys(figures.ROTATIONS, 0)
+    for cle, sortie in lire_json(config["donnees"] / "faits-figures.json", {}).items():
+        if not cle.endswith(f"@{jeu}"):
+            continue
+        try:
+            resultat = json.loads((Path(sortie) / "resultat.json").read_text(encoding="utf-8"))
+            if (resultat.get("decision") or {}).get("retenue"):
+                hauts = {k: max(v, resultat["score"]["effectifs"][k]) for k, v in hauts.items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise ValueError(f"résultat d'un essai déjà jugé illisible ({Path(sortie).name})") from None
+    return hauts
+
+
 def cle_fait(issue: int, commit: str, jeu: str | None) -> str:
     return f"{issue}@{commit}@{jeu}"
 
@@ -344,6 +361,11 @@ def cmd_file(config: dict, trop_longs: tuple[str, ...] = ()) -> None:
     if jeu and champ and champ.get("jeu") == jeu["nom"] and not Path(champ["score_json"]).exists():
         # Rien ne se lance sans le dernier retenu : la mesure serait jugée contre rien.
         sys.exit(f"dernier retenu introuvable : {champ['score_json']}")
+    if jeu and champ and champ.get("jeu") == jeu["nom"]:
+        try:
+            plus_hauts_rotations(config, jeu["nom"])  # sans eux, `fin` ne rendrait pas de verdict : autant ne rien lancer
+        except ValueError as e:
+            sys.exit(str(e))
     sortie = json.loads(
         gh("issue", "list", "-R", config["depot"], "--state", "open", "--label", LABEL_FILE, "--limit", "100", "--json", "number,title,body,labels")
     )
@@ -457,6 +479,12 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     if contre and not contre.get("garde_fou"):
         # Un nommage est jugé sans garde-fou : la référence reste celle de la chaîne amont en place.
         contre["garde_fou"] = champ.get("garde_fou")
+    plus_hauts, illisible = None, None
+    if score and contre:
+        try:
+            plus_hauts = plus_hauts_rotations(config, score["jeu"])
+        except ValueError as e:
+            illisible = str(e)
     # Sans score, le jeu est celui du poste : essais et échec valent pour lui.
     nom_jeu = score["jeu"] if score else (jeux.charger(config)[0] or {}).get("nom")
     cle = cle_fait(a.issue, a.commit, nom_jeu)
@@ -466,6 +494,8 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
     elif champ and not depart and contre is None and not hors:
         # Sans le dernier retenu, la mesure serait retenue d'office (« première mesure ») : jamais.
         hors = f"dernier retenu illisible ({Path(champ['score_json']).name})"
+    elif illisible and not hors:
+        hors = illisible
     elif getattr(a, "poste", False) and hors and compter_poste(donnees, cle) <= POSTE_MAX:
         pass  # le poste, pas l'expérience : ni essai compté, ni verdict (POSTE_MAX nuits au plus, puis le cas ordinaire)
     elif score is None:
@@ -508,7 +538,9 @@ def cmd_fin(config: dict, a: argparse.Namespace) -> None:
         gardes = ("score", "f1", "composantes", "effectifs", "videos", "analysees", "etage", "ic95", "rapport_temps", "rapport_nommage", "garde_fou")
         resultat["score"] = {k: score[k] for k in gardes if score.get(k) is not None}
         resultat["contre"] = {k: contre.get(k) for k in ("score", "composantes", "rapport_temps")} | {"issue": champ.get("issue")} if contre else None
-        resultat["decision"] = figures.decider(score, contre, but=resultat["but"], meilleur=champ.get("meilleur") if contre else None)
+        resultat["decision"] = figures.decider(
+            score, contre, but=resultat["but"], meilleur=champ.get("meilleur") if contre else None, plus_hauts=plus_hauts
+        )
         resultat["hors_lignee"] = bool(contre and champ.get("commit") and not a.contient_champion)
         if resultat["decision"]["retenue"]:
             ecrire_json(
