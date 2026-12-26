@@ -109,12 +109,19 @@ Les autres expériences attendent. Le dernier retenu d'un jeu précédent, s'il 
 - un gain positif dans au moins **95 %** de 2 000 rééchantillonnages appariés, vidéo par vidéo : un gain porté par une seule vidéo ne
   passe pas ;
 - top 3 et sauts retrouvés : **1 point** perdu au plus ;
+- **saltos et vrilles** (#73, décision de Nicolas du 26/12) : le nombre de figures avec salto bien nommées, et celui des figures avec
+  vrille, ne descendent pas sous **le plus haut atteint par un essai retenu sur le même jeu**, mesure de départ comprise. Égaler
+  suffit. Un essai qui en perd est refusé même si son F1 monte, et les pertes ne se cumulent pas d'un retenu à l'autre ;
 - le **temps**, contrainte et non composante du score : médiane du temps de calcul natif / durée de la vidéo de **1 au plus**.
 
 **Vitesse** (`but: vitesse`) : la médiane gagne au moins 20 % à **chacune de deux mesures** (le poste varie de 15 %) ; 0,5 point de
 F1 perdu au plus contre le **meilleur atteint** (`meilleur` de `champion-figures.json`), pour que les pertes ne se cumulent pas ; borne
-basse du gain rééchantillonné au-dessus de −2 points ; top 3 et sauts retrouvés comme ci-dessus. Elle n'a pas à tenir la cible d'un
+basse du gain rééchantillonné au-dessus de −2 points ; top 3, sauts retrouvés, saltos et vrilles comme ci-dessus. Elle n'a pas à tenir la cible d'un
 coup, sauf quand le dernier retenu n'a pas de temps natif (poses venues du navigateur) : ses deux mesures doivent alors la tenir.
+
+Les plus hauts en saltos et en vrilles sont relus des résultats rangés (`faits-figures.json`), pas d'un fichier de plus : si l'un
+de ces résultats est illisible, la factory ne lance rien et le dit. Un jeu neuf repart de sa mesure de départ. La mesure n'a pas
+changé (`REGLE` reste `figures-1`) : les scores d'avant #73 restent comparables, et rien n'est rejugé.
 
 **Étage amont** : en plus, le **garde-fou du club**. La partie club de l'ancien banc (`tools/reference/banc.py --parties club`) est
 rejugée ; ni « suivi » ni « vols » ne reculent de plus de 0,05. Ils n'ont aucun poids dans le score. La référence est le garde-fou du

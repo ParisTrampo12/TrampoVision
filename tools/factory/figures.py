@@ -29,6 +29,8 @@ PERTE_VITESSE_MAX = 0.5  # points de F1, contre le meilleur atteint
 BORNE_VITESSE = -2.0  # points : borne basse (2,5 %) du gain rééchantillonné d'une expérience de vitesse
 GARDE_FOU_RECUL_MAX = 0.05
 GARDE_FOU = ("suivi", "vols")  # les composantes de l'ancien banc, partie club, qui ne doivent pas reculer
+# Les figures avec salto et avec vrille bien nommées : un essai n'en perd pas, même si son F1 monte (#73).
+ROTATIONS = {"salto_ok": ("saltos", "salto_n"), "vrille_ok": ("vrilles", "vrille_n")}
 EPS = 1e-9
 
 POSITIONS = ("tuck", "pike", "straight")
@@ -274,10 +276,19 @@ def _garde_fou(nouveau: dict, contre: dict) -> str | None:
     return f"garde-fou du club : recul de {', '.join(reculs)}" if reculs else None
 
 
-def decider(nouveau: dict, contre: dict | None, but: str = "justesse", meilleur: float | None = None) -> dict:
+def planchers_rotations(contre: dict, plus_hauts: dict | None = None) -> dict[str, int]:
+    """Ce qu'un essai doit au moins atteindre en figures avec salto et avec vrille bien nommées : le plus haut des retenus du même
+    jeu (`plus_hauts`), dernier retenu compris."""
+    return {k: max(contre["effectifs"][k], (plus_hauts or {}).get(k, 0)) for k in ROTATIONS}
+
+
+def decider(
+    nouveau: dict, contre: dict | None, but: str = "justesse", meilleur: float | None = None, plus_hauts: dict | None = None
+) -> dict:
     """Retenue ou non, contre le score.json du dernier retenu. `contre` à None : la mesure de départ, retenue d'office (factory.py
     n'y fait passer que le départ). `meilleur` : le plus haut F1 (0 à 1) atteint par un retenu, pour que les pertes des
-    expériences de vitesse ne se cumulent pas."""
+    expériences de vitesse ne se cumulent pas ; `plus_hauts` : de même, le plus haut nombre de figures avec salto et avec vrille
+    bien nommées par un retenu sur ce jeu ({"salto_ok", "vrille_ok"}, #73)."""
     if contre is None:
         return {"retenue": True, "ecart": None, "raison": "mesure de départ"}
     if (contre.get("jeu"), contre.get("regle")) != (nouveau.get("jeu"), nouveau.get("regle")):
@@ -294,6 +305,10 @@ def decider(nouveau: dict, contre: dict | None, but: str = "justesse", meilleur:
         n, a = (part(x["effectifs"][{"top3": "top3", "sauts": "retrouves"}[k]], x["effectifs"]["notees"]) or 0 for x in (nouveau, contre))
         if 100 * (a - n) > RECUL_POINTS_MAX + EPS:
             refus.append(f"{nom} : {100 * (n - a):+.1f} points, {RECUL_POINTS_MAX:g} de perte au plus")
+    for k, plancher in planchers_rotations(contre, plus_hauts).items():
+        nom, n = ROTATIONS[k]
+        if nouveau["effectifs"][k] < plancher:
+            refus.append(f"{nom} : {nouveau['effectifs'][k]} sur {nouveau['effectifs'][n]}, {plancher} au moins")
     if but == "vitesse":
         perte = 100 * (max(contre["f1"], meilleur or 0) - nouveau["f1"])
         if perte > PERTE_VITESSE_MAX + EPS:

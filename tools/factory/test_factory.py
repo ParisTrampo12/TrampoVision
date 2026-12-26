@@ -28,9 +28,10 @@ def score(points: float, **composantes: float) -> dict:
     return {"score": points, "composantes": {**BASE, **composantes}, "videos": 17, "analysees": 17, "calcul_par_s_video": 20.6}
 
 
-def score_figures(pourcent: int, jeu: str = JEU_F, **plus) -> dict:
-    """Un score.json de juge.py : 12 vidéos de 100 sauts notés et rendus, `pourcent` bien nommés."""
+def score_figures(pourcent: int, jeu: str = JEU_F, saltos: int = 0, vrilles: int = 0, **plus) -> dict:
+    """Un score.json de juge.py : 12 vidéos de 100 sauts notés et rendus, `pourcent` bien nommés, dont `saltos` et `vrilles` par vidéo."""
     c = {**dict.fromkeys(figures.COMPTES, 0), "notees": 100, "rendus": 100, "retrouves": 100, "justes": pourcent, "top3": pourcent}
+    c.update(salto_n=10, salto_ok=saltos, vrille_n=5, vrille_ok=vrilles)
     par_video = {f"v{i}": dict(c) for i in range(12)}
     return {
         "jeu": jeu, "regle": figures.REGLE, "poids": {"f1": 1}, "etage": "nommage", "videos": 12, "analysees": 12, "par_video": par_video,
@@ -151,8 +152,15 @@ class CmdFile(unittest.TestCase):
 
     def test_deja_jugee_sur_ce_jeu(self):
         self.retenir()
-        factory.ecrire_json(self.config["donnees"] / "faits-figures.json", {factory.cle_fait(60, "c-factory/classifieur-facteurs", JEU_F): "x"})
+        sortie = self.config["donnees"] / "x"
+        sortie.mkdir()
+        factory.ecrire_json(sortie / "resultat.json", {"decision": {"retenue": False}})
+        factory.ecrire_json(self.config["donnees"] / "faits-figures.json", {factory.cle_fait(60, "c-factory/classifieur-facteurs", JEU_F): str(sortie)})
         self.assertEqual(self.file()["issue"], 61)
+        # Un résultat perdu cacherait peut-être le plus haut en saltos : rien ne se lance, et la raison est dite.
+        (sortie / "resultat.json").unlink()
+        with self.assertRaisesRegex(SystemExit, "illisible"):
+            self.file()
 
 
 class LigneScore(unittest.TestCase):
@@ -321,6 +329,33 @@ class Etat(unittest.TestCase):
         self.assertFalse(r["decision"]["retenue"])
         self.assertTrue(r["hors_lignee"])
         self.assertEqual(factory.champion_figures(self.config)["issue"], 14)
+
+    def test_saltos_et_vrilles_sous_le_plus_haut_des_retenus(self):
+        # Le cas de #63 puis #66 : un retenu d'avant la règle a pu en perdre ; le plancher reste le plus haut.
+        self.fin(58, 14, "aaa", jeu={"saltos": 4, "vrilles": 2})
+        with mock.patch.object(figures, "ROTATIONS", {}):
+            self.fin(62, 15, "bbb", jeu={"saltos": 1, "vrilles": 1})
+        self.assertEqual(factory.champion_figures(self.config)["issue"], 15)
+        r = self.lire(self.fin(70, 16, "ccc", jeu={"saltos": 3, "vrilles": 2}))
+        self.assertEqual(r["decision"]["raison"], "saltos : 36 sur 120, 48 au moins")
+        # Un essai refusé ne relève pas le plancher.
+        self.assertFalse(self.lire(self.fin(62, 17, "ddd", jeu={"saltos": 9, "vrilles": 5}))["decision"]["retenue"])
+        self.assertEqual(factory.plus_hauts_rotations(self.config, JEU_F), {"salto_ok": 48, "vrille_ok": 24})
+        self.assertTrue(self.lire(self.fin(70, 18, "eee", jeu={"saltos": 4, "vrilles": 2}))["decision"]["retenue"])
+
+    def test_jeu_neuf_les_plus_hauts_repartent_du_depart(self):
+        self.fin(58, 14, "aaa", jeu={"saltos": 4, "vrilles": 4})
+        neuf = "figures-neuf"
+        self.fin(50, 20, "nnn", jeu={"jeu": neuf, "saltos": 1}, branche="main")
+        self.assertEqual(factory.plus_hauts_rotations(self.config, neuf), {"salto_ok": 12, "vrille_ok": 0})
+        self.assertTrue(self.lire(self.fin(56, 21, "ooo", jeu={"jeu": neuf, "saltos": 1}))["decision"]["retenue"])
+
+    def test_resultat_d_un_retenu_illisible_pas_de_verdict(self):
+        (self.dossier / "banc-12-depart" / "resultat.json").write_text("{", encoding="utf-8")
+        r = self.lire(self.fin(90, 14, "aaa"))
+        self.assertIn("illisible", r["hors_experience"])
+        self.assertNotIn("decision", r)
+        self.assertEqual(factory.champion_figures(self.config)["issue"], 12)
 
     def test_poses_natives_gardees_d_un_retenu_a_l_autre(self):
         club = {"suivi": 0.9, "vols": 0.9}

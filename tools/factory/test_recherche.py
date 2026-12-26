@@ -130,6 +130,22 @@ class Reglage(unittest.TestCase):
             retenu.write_text("{", encoding="utf-8")
             self.assertIsNone(recherche.mediane_retenue(config))
 
+    def test_garde_fou_des_saltos_et_vrilles_dans_la_demande(self):
+        with tempfile.TemporaryDirectory() as d:
+            config, d = {"chemin": "c.json", "donnees": Path(d)}, Path(d)
+            self.assertIn("est refusé, même si son F1 monte", recherche.demande(config, R, Path("f.md"), []))
+            faits = {}
+            for n, saltos in ((1, 4), (2, 1)):
+                (d / f"s{n}").mkdir()
+                e = {"salto_ok": saltos, "salto_n": 19, "vrille_ok": saltos, "vrille_n": 12}
+                factory.ecrire_json(d / f"s{n}" / "score.json", {"effectifs": e})
+                factory.ecrire_json(d / f"s{n}" / "resultat.json", {"at": "2027", "decision": {"retenue": True}, "score": {"effectifs": e}})
+                faits[f"{n}@c@j"] = str(d / f"s{n}")
+            factory.ecrire_json(d / "faits-figures.json", faits)
+            factory.ecrire_json(d / "champion-figures.json", {"jeu": "j", "score_json": str(d / "s2" / "score.json")})
+            texte = recherche.demande(config, R, Path("f.md"), [])
+            self.assertIn("au moins 4 figures avec salto bien nommées sur 19 et 4 figures avec vrille bien nommées sur 12", texte)
+
     def test_critere_d_arret_apres_cinq_nommages_sans_gain(self):
         with tempfile.TemporaryDirectory() as d:
             config, faits = {"chemin": "c.json", "donnees": Path(d)}, {}
@@ -678,7 +694,7 @@ class Agent(unittest.TestCase):
         agent = Path(__file__).resolve().parents[2] / ".claude" / "agents" / f"{R['agent']}.md"
         texte = agent.read_text(encoding="utf-8")
         self.assertIn(f"name: {R['agent']}", texte)
-        for regle in ("public", "upstream", "Questions pour Nicolas", "make check", "claude:ok", "entrainement.json", "test scellé", "etage: nommage", "Critère d'arrêt", *(f"**E{n}**" for n in range(7))):
+        for regle in ("public", "upstream", "Questions pour Nicolas", "make check", "claude:ok", "entrainement.json", "test scellé", "etage: nommage", "Critère d'arrêt", "sans perdre de saltos ni de vrilles", *(f"**E{n}**" for n in range(7))):
             self.assertIn(regle, texte)
 
 

@@ -88,8 +88,13 @@ qu'une expérience fournit).
    l'amont n'est pas ce qui coûte le plus de figures.
 
    Une expérience n'est retenue qu'à +2 points de F1, avec un gain positif dans 95 % des tirages par vidéo, sans perdre plus d'un
-   point sur le top 3 ni sur les sauts retrouvés, et en tenant le temps : médiane au plus égale à la durée de la vidéo, en natif.
+   point sur le top 3 ni sur les sauts retrouvés, **sans perdre de saltos ni de vrilles** (#73), et en tenant le temps : médiane au plus égale à la durée de la vidéo, en natif.
    Vise ce qui gagne sur beaucoup de vidéos, pas sur une seule.
+
+   **Saltos et vrilles** (décision de Nicolas du 26/12, #73) : le nombre de figures avec salto bien nommées, et celui des figures avec
+   vrille, ne descendent pas sous le plus haut atteint par un essai retenu sur le même jeu ; la demande donne les deux nombres. Un
+   essai qui en perd est refusé même si son F1 monte, pour la justesse comme pour la vitesse. Compare-les donc toi-même sur
+   l'entraînement, contre le dernier retenu et contre l'essai retenu qui en nommait le plus, et donne-les dans l'issue.
 
    **La vitesse** : au moins une proposition par passe tant que cette médiane n'est pas mesurée ou dépasse 1 (la demande le dit).
    Son bloc porte `etage: amont` et `but: vitesse` ; elle est retenue si chacune de ses deux mesures accélère la médiane d'au
@@ -118,7 +123,10 @@ qu'une expérience fournit).
      se perdent les figures, quel étage financer. C'est une analyse, pas une expérience à juger : son résultat va aux findings.
    - **E2** : classifieur par facteurs sur les poses en cache (plus proches voisins, puis arbres, puis petit réseau temporel) :
      l'apprentissage bat-il les règles à étiquettes égales ?
-   - **E3** : décodage de la série (départ et réception de chaque figure, catalogue du club) et top 3.
+   - **E3** : décodage de la série (départ et réception de chaque figure, catalogue du club) et top 3. **De nouveau utile** : réponse
+     de Nicolas du 26/12 (#73), les figures simples (assis, dos, ventre) sont courantes à l'entraînement des athlètes. Cette question
+     a donc sa réponse : la retirer des findings. Le réglage actuel n'en a aucune : un gain qui ne vient que d'elles n'y paraîtra pas
+     avant le prochain import de notes. Mesure-le sur le jeu d'entraînement et dis-le dans l'issue.
    - **E4** : vrilles : traits dédiés (largeur d'épaules et de hanches, visage), exemples synthétiques. Lisibles en 2D ?
    - **E5** : chaîne native économe : détecteur moins fréquent ou plus léger, pose du seul sauteur, 720p.
    - **E6** : enchaînement déclaré d'avance : aligner dix figures connues sur les vols (vérifier au lieu de reconnaître).
