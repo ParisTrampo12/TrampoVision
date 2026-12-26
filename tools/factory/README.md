@@ -63,8 +63,8 @@ faire noter ces sauts, pas conclure à un recul.
 - Une séance plus grosse que la part du réglage ne sert qu'à entraîner : jugé sur une seule séance, un jeu ne dirait rien des
   autres. Les parts réelles s'éloignent alors des parts visées (`jeux.py etat` les donne).
 - Le tirage vise les parts sur quatre comptes : figures, saltos, vrilles et **figures simples** (assis, dos, ventre et leurs suites ;
-  l'écart n'en est pas). Au réglage, il cherche **12 figures simples au moins, sur 3 séances au moins** (#75). S'il n'y arrive pas,
-  l'import se fait quand même et le dit (« ATTENTION »).
+  l'écart n'en est pas). Au réglage, il cherche **12 figures simples au moins, sur 3 séances au moins** (#75), tant que le test garde
+  les trois quarts de sa part. S'il n'y arrive pas, l'import se fait quand même et le dit (« ATTENTION »).
 - Une **répartition prévue** peut être donnée (`--repartition`, plus bas). Elle ne vaut que pour les séances jamais placées : une
   séance déjà vue garde son jeu, une séance sans date ou plus grosse que la part du réglage reste à l'entraînement.
 - Au réglage, chaque pli (cinq au plus) est nommé par un modèle qui n'a vu ni ses vidéos ni leur séance. Le juge ne donne jamais
@@ -90,7 +90,8 @@ Deux réglages facultatifs de `importer` :
   | `reglage`      | au réglage                                                         |
   | `test`         | tirée entre réglage et test scellé ; le tirage n'est jamais montré |
 
-  Une séance prévue dans plusieurs jeux va au moins protégé d'entre eux (entraînement, puis réglage).
+  Les séances choisies pour leurs figures simples doivent y être en `reglage` : prévues à l'entraînement, elles y sont fixées et le
+  minimum ne peut plus compter sur elles. L'import dit combien de vidéos n'ont pas suivi la répartition. Une séance prévue dans plusieurs jeux va au moins protégé d'entre eux (entraînement, puis réglage).
 
 Une vidéo notée doit avoir son analyse (`<id>.pose.json`) dans un des dossiers `figures.poses` de la configuration : c'est par elle que
 l'import trouve sa séance. Sans analyse, elle irait à l'entraînement et n'y apprendrait rien ; l'import en donne le nombre.

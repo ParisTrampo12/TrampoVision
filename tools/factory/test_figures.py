@@ -389,6 +389,23 @@ class Jeux(Base):
         e = [{"apexS": i, "etat": "figure", "figure": figures.figure(f)} for i, f in enumerate((ASSIS, BACK, fig(position="", simple="ecart"), fig(position="", simple="dos-debout")))]
         self.assertEqual(jeux.poids_video([*e, {"apexS": 9, "etat": "rate"}]), (4, 1, 0, 2))
 
+    def test_simples_sans_vider_le_test(self):
+        # 3 grosses séances ont toutes les simples : les prendre toutes laisserait au test 30 figures sur 132.
+        groupes = {f"v{i}": f"g{i}" for i in range(10)}
+        poids = {v: (30, 0, 0, 5) if i < 3 else (6, 0, 0, 0) for i, v in enumerate(groupes)}
+        with mock.patch.object(jeux, "SIMPLES_MIN", 12):
+            ou = jeux.decouper(groupes, poids)
+        self.assertGreaterEqual(sum(poids[v][0] for v, j in ou.items() if j == "test"), 0.75 * 0.4 * 132)
+
+    def test_simples_comptees_par_seance(self):
+        # Une séance codée par athlète fait un groupe par athlète, mais ne compte que pour une séance.
+        groupes = {f"v{i}": f"g{i}" for i in range(16)}
+        seances = {v: "s0" if i < 4 else f"s{i}" for i, v in enumerate(groupes)}
+        poids = {v: (10, 0, 0, 4 if i < 6 else 0) for i, v in enumerate(groupes)}
+        with mock.patch.object(jeux, "SIMPLES_MIN", 12):
+            ou = jeux.decouper(groupes, poids, seances=seances)
+        self.assertEqual(len({seances[v] for v, j in ou.items() if j == "reglage" and poids[v][3]}), 3)
+
     def test_repartition_prevue(self):
         prevue = {f"v-{s}0": j for s, j in enumerate(("entrainement", "entrainement", "reglage", "test", "test", "test", "test"))}
         jeu = self.importer(prevue=prevue)
@@ -399,7 +416,10 @@ class Jeux(Base):
                 self.assertIn(ou.get(f"v-{s}{k}", "test"), ("reglage", "test"))
         # Une séance déjà placée ne change pas de jeu, quoi que dise la répartition.
         autre = {v: "entrainement" for v in (f"v-{s}{k}" for s in range(8) for k in range(3))}
-        self.assertEqual({v: x["jeu"] for v, x in self.importer(prevue=autre)["videos"].items()}, ou)
+        apres = self.importer(prevue=autre)
+        self.assertEqual({v: x["jeu"] for v, x in apres["videos"].items()}, ou)
+        ailleurs = 24 - list(ou.values()).count("entrainement")
+        self.assertIn(f"pas suivie pour {ailleurs} vidéo(s) sur 24", " ".join(apres["avertissements"]))
 
     def test_repartition_prevue_groupes_melanges(self):
         poids = lambda g: dict.fromkeys(g, (1, 0, 0, 0))  # noqa: E731
@@ -436,8 +456,8 @@ class Jeux(Base):
         (self.dossier / "poses" / "m00.pose.json").unlink()
         self.export.write_text(export([l for l in self.lignes if not l["figure_simple"]]), encoding="utf-8")
         dits = self.importer(prevue={"v-00": "test", "v-inconnue": "test"})["avertissements"]
-        self.assertEqual(len(dits), 3)
-        for attendu, dit in zip(("minimum pas atteint", "1 vidéo(s) notée(s) sur 24 sans analyse", "1 vidéo(s) sur 2 sans note"), dits, strict=True):
+        self.assertEqual(len(dits), 4)
+        for attendu, dit in zip(("minimum pas atteint", "1 vidéo(s) notée(s) sur 24 sans analyse", "1 vidéo(s) sur 2 sans note", "pas suivie pour 1 vidéo(s) sur 2"), dits, strict=True):
             self.assertIn(attendu, dit)
         self.assertNotIn("v-", "".join(dits))
 

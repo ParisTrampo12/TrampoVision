@@ -48,6 +48,7 @@ PLIS = 5
 # Figures simples (assis, dos, ventre) au réglage (#75) : 12 à 15 visées, sur 3 séances au moins.
 SIMPLES_MIN = 12
 SIMPLES_SEANCES_MIN = 3
+TEST_GARDE = 0.75  # ce que le test garde au moins de sa part (figures, saltos, vrilles) quand le réglage prend des figures simples
 COLONNES = ("videoId", "apexS", "personne", "somersaults", "direction", "halfTwists", "position", "cannotTell", "badSegmentation", "figure_simple")
 
 
@@ -173,13 +174,15 @@ def decouper(
     inconnues: set[str] | None = None,
     graine: str = GRAINE,
     prevue: dict[str, str] | None = None,
+    seances: dict[str, str | None] | None = None,
 ) -> dict[str, str]:
     """{videoId: jeu}. Un groupe entier va dans un seul jeu. Déjà fixés : le groupe qui a une vidéo vue à l'entraînement ou au
     réglage (`avant`) y reste (à l'entraînement s'il a des deux : ce qui a été étudié ne juge pas), celui dont les vidéos étaient au test y reste ; un groupe plus gros que la part du réglage, ou de séance
     inconnue, ne sert qu'à entraîner (un jeu jugé sur une seule séance ne dirait rien des autres). Ensuite vient la répartition prévue
     (`prevue`, {videoId: jeu}) : un groupe prévu à l'entraînement y va, un groupe prévu au réglage aussi, un groupe prévu au test est
     tiré entre réglage et test. Le reste est tiré entre les trois. `ESSAIS` tirages : ceux qui tiennent le minimum de figures simples
-    au réglage passent devant, puis la découpe la plus proche des parts visées (figures, saltos, vrilles, simples) est gardée."""
+    au réglage sans trop réduire le test (`TEST_GARDE`) passent devant, puis la découpe la plus proche des parts visées (figures,
+    saltos, vrilles, simples) est gardée. `seances` : la séance de chaque vidéo, quand le groupe est l'athlète."""
     avant, inconnues, prevue = avant or {}, inconnues or set(), prevue or {}
     membres = defaultdict(list)
     for v, g in groupes.items():
@@ -189,6 +192,7 @@ def decouper(
     totaux = [sum(m[k] for m in masse.values()) for k in criteres]
     fixe: dict[str, str] = {}
     permis: dict[str, tuple[str, ...]] = {}
+    porteuses = {g: {(seances or groupes).get(v) or g for v in m if poids[v][3]} for g, m in membres.items()}
     for g, m in sorted(membres.items()):
         vus = {avant[v] for v in m if v in avant}
         if vus - {"test"}:
@@ -220,10 +224,12 @@ def decouper(
                     total += ((sum(masse[g][k] for g, x in tirage.items() if x == j) - cibles[k][j]) / totaux[k]) ** 2
         # Un jeu jugé sur moins de deux groupes ne dit rien d'une autre séance.
         seuls = sum(sum(1 for x in tirage.values() if x == j) < 2 for j in ("reglage", "test"))
-        porteurs = [masse[g][3] for g, x in tirage.items() if x == "reglage" and masse[g][3]]
-        manque = max(0, 1 - sum(porteurs) / SIMPLES_MIN) + max(0, 1 - len(porteurs) / SIMPLES_SEANCES_MIN)
-        # Hors d'atteinte, le minimum ne fait que peser : il ne vide pas les autres jeux de leurs séances.
-        return seuls, manque > 0, total + (manque if totaux[3] else 0)
+        regles = [g for g, x in tirage.items() if x == "reglage"]
+        portent = set().union(*(porteuses[g] for g in regles))
+        manque = max(0, 1 - sum(masse[g][3] for g in regles) / SIMPLES_MIN) + max(0, 1 - len(portent) / SIMPLES_SEANCES_MIN)
+        reduit = any(sum(masse[g][k] for g, x in tirage.items() if x == "test") < TEST_GARDE * cibles[k]["test"] for k in range(3))
+        # Hors d'atteinte ou aux dépens du test, le minimum ne fait que peser : il ne vide pas les autres jeux de leurs séances.
+        return seuls, manque > 0 or reduit, total + (manque if totaux[3] else 0)
 
     alea = random.Random(graine + "|" + "|".join(libres))
     meilleur = None
@@ -267,7 +273,7 @@ def empreinte(valeur) -> str:
     return hashlib.sha256(json.dumps(valeur, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def effectifs(videos: dict[str, list[dict]], groupes: dict[str, str]) -> dict:
+def effectifs(videos: dict[str, list[dict]], groupes: dict[str, str], seances: dict[str, str | None]) -> dict:
     c = figures.somme([figures.compter(e, []) for e in videos.values()])
     figs = [figures.cle(e["figure"]) for l in videos.values() for e in l if e["etat"] == "figure"]
     return {
@@ -277,7 +283,7 @@ def effectifs(videos: dict[str, list[dict]], groupes: dict[str, str]) -> dict:
         "avec_salto": c["salto_n"],
         "avec_vrille": c["vrille_n"],
         "figures_simples": sum(simples(e) for e in videos.values()),
-        "groupes_avec_simples": len({groupes[v] for v, e in videos.items() if simples(e)}),
+        "seances_avec_simples": len({seances[v] or groupes[v] for v, e in videos.items() if simples(e)}),
         "figures_differentes": len(set(figs)),
         "rates": c["rates"],
         "neutres": c["neutres"],
@@ -299,21 +305,24 @@ def verifier_scelle(config: dict, scelle: Path) -> Path:
     return scelle
 
 
-def avertir(effectif: dict, videos: dict, index: dict, seances: dict[str, str | None], prevue: dict[str, str] | None) -> list[str]:
+def avertir(effectif: dict, choix: dict[str, str], index: dict, seances: dict[str, str | None], prevue: dict[str, str] | None) -> list[str]:
     """Ce que l'import doit dire, en nombres seulement : aucune vidéo, aucune séance, rien de ce qui va au test."""
     dits = []
     r = effectif["reglage"]
-    if r["figures_simples"] < SIMPLES_MIN or r["groupes_avec_simples"] < SIMPLES_SEANCES_MIN:
+    if r["figures_simples"] < SIMPLES_MIN or r["seances_avec_simples"] < SIMPLES_SEANCES_MIN:
         dits.append(
-            f"réglage : {r['figures_simples']} figure(s) simple(s) sur {r['groupes_avec_simples']} séance(s), "
+            f"réglage : {r['figures_simples']} figure(s) simple(s) sur {r['seances_avec_simples']} séance(s), "
             f"il en faut {SIMPLES_MIN} sur {SIMPLES_SEANCES_MIN} au moins : minimum pas atteint"
         )
-    if n := sum(1 for v in videos if v not in index):
-        dits.append(f"{n} vidéo(s) notée(s) sur {len(videos)} sans analyse : à l'entraînement si aucune autre règle ne la place, et sans poses, donc sans effet")
-    if n := sum(1 for v in videos if v in index and not seances[v]):
+    if n := sum(1 for v in choix if v not in index):
+        dits.append(f"{n} vidéo(s) notée(s) sur {len(choix)} sans analyse : à l'entraînement si aucune autre règle ne la place, et sans poses, donc sans effet")
+    if n := sum(1 for v in choix if v in index and not seances[v]):
         dits.append(f"{n} vidéo(s) analysée(s) sans date au manifeste : gardées à l'entraînement")
-    if prevue is not None and (n := sum(1 for v in prevue if v not in videos)):
+    prevue = prevue or {}
+    if n := sum(1 for v in prevue if v not in choix):
         dits.append(f"répartition prévue : {n} vidéo(s) sur {len(prevue)} sans note dans cet export")
+    if n := sum(1 for v, j in prevue.items() if v in choix and choix[v] != j and (j, choix[v]) != ("test", "reglage")):
+        dits.append(f"répartition prévue : pas suivie pour {n} vidéo(s) sur {len(prevue)} (séance déjà placée, sans date, trop grosse ou prévue dans plusieurs jeux)")
     return dits
 
 
@@ -354,7 +363,7 @@ def importer(
         if (d / "jeu.json").exists() and not (scelle / "test.json").exists():
             raise Erreur("un jeu existe déjà, mais pas son test dans ce dossier scellé : donner le même dossier, ou --nouveau-tirage")
     groupes = grouper(list(videos), seances, athletes)
-    choix = decouper(groupes, {v: poids_video(e) for v, e in videos.items()}, avant, {v for v in videos if not seances[v]}, prevue=prevue)
+    choix = decouper(groupes, {v: poids_video(e) for v, e in videos.items()}, avant, {v for v in videos if not seances[v]}, prevue=prevue, seances=seances)
     par_jeu = {j: {v: videos[v] for v in sorted(videos) if choix[v] == j} for j in JEUX}
     for j in ("reglage", "test"):
         if not any(e["etat"] == "figure" for l in par_jeu[j].values() for e in l):
@@ -376,11 +385,11 @@ def importer(
         "graine": GRAINE,
         "importe_le": maintenant.isoformat(timespec="seconds"),
         "videos": visibles,
-        "effectifs": {j: effectifs(par_jeu[j], groupes) for j in JEUX},
+        "effectifs": {j: effectifs(par_jeu[j], groupes, seances) for j in JEUX},
         "empreinte": empreinte(contenu),
         "test_empreinte": empreinte(test),
     }
-    jeu["avertissements"] = avertir(jeu["effectifs"], videos, index, seances, prevue)
+    jeu["avertissements"] = avertir(jeu["effectifs"], choix, index, seances, prevue)
     if a_blanc:
         return jeu
     marque = f"{maintenant:%Y-%m-%d-%H%M%S}"
