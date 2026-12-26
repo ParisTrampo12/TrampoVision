@@ -6,7 +6,8 @@
  * the current code, as `make eval-consistency` does, and its jumps are cut the same way.
  *
  * For every jump of the dataset (or review export) whose video is given, it writes `<out>/<videoId>-<jumpId>.mp4`: from a little
- * before takeoff to a little after landing (apex ± 1 s when they are unknown), H.264, at most 720 px high, no sound, a few seconds.
+ * before takeoff to a little after landing (apex ± 1 s when they are unknown), H.264, at most 720 px high, no sound, a few seconds,
+ * without the metadata of the source (GPS position, date, device: #77).
  * It also writes `<out>/clips.json`, the list the site's upload tool (`outils/notation-envoi.py` in the website repo) reads:
  *   {"clips": [{"videoId", "apexS", "jumpId", "file", "proposition": {"elementId", "somersaults", "direction", "halfTwists", "position"}}]}
  * The proposition is the app's own guess, shown to a rater only after they answered. Nothing about the athlete goes in: the video
@@ -17,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { SERIES_SCHEMA } from '../src/analysis/timeSeries';
 import { seriesRecords } from '../src/dataset/seriesRecords';
+import { notationClipArgs } from '../src/eval/notationClip';
 import { propositionOf } from '../src/eval/notationPistes';
 import { parseLabelled } from '../src/eval/replay';
 
@@ -73,34 +75,9 @@ for (const r of mine) {
   const start = Math.max(0, (t.takeoffS ?? t.apexS - HALF_S) - MARGIN_S);
   const end = (t.landingS ?? t.apexS + HALF_S) + MARGIN_S;
   const file = `${safe(r.videoId)}-${r.jumpId}.mp4`;
-  const ffmpeg = [
-    '-y',
-    '-v',
-    'error',
-    '-ss',
-    start.toFixed(3),
-    '-i',
-    video,
-    '-t',
-    (end - start).toFixed(3),
-    '-an',
-    '-vf',
-    "scale=-2:'min(720,ih)'",
-    '-c:v',
-    'libx264',
-    '-preset',
-    'slow',
-    '-crf',
-    '26',
-    '-pix_fmt',
-    'yuv420p',
-    '-movflags',
-    '+faststart',
-    `${outDir}/${file}`,
-  ];
   console.log(`${file}: ${start.toFixed(2)}–${end.toFixed(2)} s`);
   if (dryRun) continue;
-  execFileSync('ffmpeg', ffmpeg, { stdio: 'inherit' });
+  execFileSync('ffmpeg', notationClipArgs(video, start, end, `${outDir}/${file}`), { stdio: 'inherit' });
   const entry = {
     videoId: r.videoId,
     apexS: t.apexS,
