@@ -62,6 +62,11 @@ faire noter ces sauts, pas conclure à un recul.
 - Le tirage est reproductible, et une vidéo garde son jeu d'un import à l'autre : une vidéo déjà vue n'entre jamais au test.
 - Une séance plus grosse que la part du réglage ne sert qu'à entraîner : jugé sur une seule séance, un jeu ne dirait rien des
   autres. Les parts réelles s'éloignent alors des parts visées (`jeux.py etat` les donne).
+- Le tirage vise les parts sur quatre comptes : figures, saltos, vrilles et **figures simples** (assis, dos, ventre et leurs suites ;
+  l'écart n'en est pas). Au réglage, il cherche **12 figures simples au moins, sur 3 séances au moins** (#75). S'il n'y arrive pas,
+  l'import se fait quand même et le dit (« ATTENTION »).
+- Une **répartition prévue** peut être donnée (`--repartition`, plus bas). Elle ne vaut que pour les séances jamais placées : une
+  séance déjà vue garde son jeu, une séance sans date ou plus grosse que la part du réglage reste à l'entraînement.
 - Au réglage, chaque pli (cinq au plus) est nommé par un modèle qui n'a vu ni ses vidéos ni leur séance. Le juge ne donne jamais
   à l'expérience les notes des vidéos qu'elle doit nommer.
 
@@ -71,6 +76,29 @@ faire noter ces sauts, pas conclure à un recul.
 python <clone>/tools/factory/jeux.py importer --config <config.json> --export <notation-sauts-AAAA-MM-JJ.csv> --scelle <dossier scellé>
 python <clone>/tools/factory/jeux.py etat --config <config.json>      # le jeu en place et ses effectifs, ou ce qui manque
 ```
+
+Deux réglages facultatifs de `importer` :
+
+- `--a-blanc` : lit tout et fait la découpe, **n'écrit rien**, donne les effectifs et les avertissements. À lancer d'abord, avec les
+  mêmes autres arguments : le vrai import donnera le même jeu.
+- `--repartition <fichier.json>`, hors du dépôt et de la configuration : `[{"videoId": "…", "jeu": "…"}]`, une ligne par vidéo ou par
+  saut. Toute la séance suit ses vidéos prévues :
+
+  | `jeu` prévu    | où va la séance                                                    |
+  | -------------- | ------------------------------------------------------------------ |
+  | `entrainement` | à l'entraînement                                                   |
+  | `reglage`      | au réglage                                                         |
+  | `test`         | tirée entre réglage et test scellé ; le tirage n'est jamais montré |
+
+  Une séance prévue dans plusieurs jeux va au moins protégé d'entre eux (entraînement, puis réglage).
+
+Une vidéo notée doit avoir son analyse (`<id>.pose.json`) dans un des dossiers `figures.poses` de la configuration : c'est par elle que
+l'import trouve sa séance. Sans analyse, elle irait à l'entraînement et n'y apprendrait rien ; l'import en donne le nombre.
+
+**Ordre d'un import** : 1. ajouter les dossiers d'analyses neufs à `figures.poses` ; 2. `--a-blanc`, lire les effectifs et les
+avertissements ; 3. le même appel sans `--a-blanc` ; 4. retirer l'export de son emplacement, puis `jeux.py etat` ; 5. nouvelle mesure
+de départ : le dernier retenu du jeu précédent, ou les règles de l'appli ; 6. les expériences en attente, une à la fois, celles de
+l'étage `amont` quand le poste est au calme (leur temps compte).
 
 Le dossier scellé est choisi par le pilote, hors des données de la factory, de sa copie et du dépôt, et n'est nommé dans aucune
 configuration (la commande le vérifie). L'original de l'export est ensuite à retirer de son emplacement. Un export laissé dans les

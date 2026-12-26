@@ -1,7 +1,7 @@
 """Les jeux de la factory (#53) : les notes des coachs, découpées en entraînement, réglage et test scellé, sans fuite.
 
     python jeux.py importer --config <config.json> --export <notation-sauts-AAAA-MM-JJ.csv> --scelle <dossier>
-                            [--athletes <codes.csv>] [--nouveau-tirage]
+                            [--athletes <codes.csv>] [--repartition <prévue.json>] [--nouveau-tirage] [--a-blanc]
     python jeux.py etat --config <config.json>
 
 `importer` est une commande du **pilote** (la session du relecteur, comme `factory.py accorder`) : elle lit toutes les notes. Elle
@@ -13,6 +13,9 @@ La découpe se fait par **groupe**, jamais par saut : une vidéo entière, et to
 manifeste de la base). Quand toutes les vidéos d'une séance portent un code d'athlète (--athletes, deux colonnes videoId et
 athlete, hors du dépôt), le groupe est l'athlète. Le tirage est reproductible, et stable : une vidéo garde son jeu d'un import à
 l'autre, et une vidéo déjà vue à l'entraînement ou au réglage n'entre jamais au test.
+
+Une répartition prévue d'avance peut être donnée (--repartition, hors du dépôt) : les séances neuves la suivent (`decouper`). Le tirage
+cherche aussi un minimum de figures simples au réglage, et l'import dit s'il manque. --a-blanc fait tout sauf écrire.
 
 Bibliothèque standard seule. Toutes ces données restent hors du dépôt (fork public).
 """
@@ -42,6 +45,9 @@ PARTS = {"entrainement": 0.25, "reglage": 0.35, "test": 0.40}
 GRAINE = "figures-2026-12"
 ESSAIS = 4000  # découpes tirées, la plus proche des parts visées est gardée
 PLIS = 5
+# Figures simples (assis, dos, ventre) au réglage (#75) : 12 à 15 visées, sur 3 séances au moins.
+SIMPLES_MIN = 12
+SIMPLES_SEANCES_MIN = 3
 COLONNES = ("videoId", "apexS", "personne", "somersaults", "direction", "halfTwists", "position", "cannotTell", "badSegmentation", "figure_simple")
 
 
@@ -149,26 +155,40 @@ def grouper(videos: list[str], seances: dict[str, str | None], athletes: dict[st
     return {v: "g-" + hashlib.sha256("|".join(m).encode()).hexdigest()[:8] for m in membres.values() for v in m}
 
 
-def poids_video(etiquettes: list[dict]) -> tuple[int, int, int]:
-    """Ce que pèse une vidéo dans la découpe : figures notées, avec salto, avec vrille."""
+def simples(etiquettes: list[dict]) -> int:
+    """Les figures simples notées : assis, dos, ventre et leurs suites. L'écart, un saut de forme, n'en est pas une ici."""
+    return sum(1 for e in etiquettes if e["etat"] == "figure" and e["figure"]["simple"] not in (None, "ecart"))
+
+
+def poids_video(etiquettes: list[dict]) -> tuple[int, int, int, int]:
+    """Ce que pèse une vidéo dans la découpe : figures notées, avec salto, avec vrille, simples."""
     c = figures.compter(etiquettes, [])
-    return c["notees"], c["salto_n"], c["vrille_n"]
+    return c["notees"], c["salto_n"], c["vrille_n"], simples(etiquettes)
 
 
 def decouper(
-    groupes: dict[str, str], poids: dict[str, tuple[int, int, int]], avant: dict[str, str] | None = None, inconnues: set[str] | None = None, graine: str = GRAINE
+    groupes: dict[str, str],
+    poids: dict[str, tuple[int, int, int, int]],
+    avant: dict[str, str] | None = None,
+    inconnues: set[str] | None = None,
+    graine: str = GRAINE,
+    prevue: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """{videoId: jeu}. Un groupe entier va dans un seul jeu. Déjà fixés : le groupe qui a une vidéo vue à l'entraînement ou au
     réglage (`avant`) y reste (à l'entraînement s'il a des deux : ce qui a été étudié ne juge pas), celui dont les vidéos étaient au test y reste ; un groupe plus gros que la part du réglage, ou de séance
-    inconnue, ne sert qu'à entraîner (un jeu jugé sur une seule séance ne dirait rien des autres). Le reste est tiré `ESSAIS` fois
-    et la découpe la plus proche des parts visées (figures, saltos, vrilles) est gardée."""
-    avant, inconnues = avant or {}, inconnues or set()
+    inconnue, ne sert qu'à entraîner (un jeu jugé sur une seule séance ne dirait rien des autres). Ensuite vient la répartition prévue
+    (`prevue`, {videoId: jeu}) : un groupe prévu à l'entraînement y va, un groupe prévu au réglage aussi, un groupe prévu au test est
+    tiré entre réglage et test. Le reste est tiré entre les trois. `ESSAIS` tirages : ceux qui tiennent le minimum de figures simples
+    au réglage passent devant, puis la découpe la plus proche des parts visées (figures, saltos, vrilles, simples) est gardée."""
+    avant, inconnues, prevue = avant or {}, inconnues or set(), prevue or {}
     membres = defaultdict(list)
     for v, g in groupes.items():
         membres[g].append(v)
-    masse = {g: [sum(poids[v][k] for v in m) for k in range(3)] for g, m in membres.items()}
-    totaux = [sum(m[k] for m in masse.values()) for k in range(3)]
+    criteres = range(4)
+    masse = {g: [sum(poids[v][k] for v in m) for k in criteres] for g, m in membres.items()}
+    totaux = [sum(m[k] for m in masse.values()) for k in criteres]
     fixe: dict[str, str] = {}
+    permis: dict[str, tuple[str, ...]] = {}
     for g, m in sorted(membres.items()):
         vus = {avant[v] for v in m if v in avant}
         if vus - {"test"}:
@@ -177,29 +197,38 @@ def decouper(
             fixe[g] = "test"
         elif set(m) & inconnues or masse[g][0] > PARTS["reglage"] * totaux[0]:
             fixe[g] = "entrainement"
+        elif prevus := {prevue[v] for v in m if v in prevue}:
+            if prevus == {"test"}:
+                permis[g] = ("reglage", "test")
+            else:
+                fixe[g] = "entrainement" if "entrainement" in prevus else "reglage"
     libres = sorted(set(membres) - set(fixe))
     # Ce que les groupes fixés prennent en trop à un jeu est retiré aux autres, en gardant leurs proportions.
     cibles = []
-    for k in range(3):
+    for k in criteres:
         pris = {j: sum(masse[g][k] for g, x in fixe.items() if x == j) for j in JEUX}
         pleins = {j for j in JEUX if pris[j] >= PARTS[j] * totaux[k]}
         reste = totaux[k] - sum(pris[j] for j in pleins)
         parts = sum(PARTS[j] for j in JEUX if j not in pleins) or 1
         cibles.append({j: pris[j] if j in pleins else reste * PARTS[j] / parts for j in JEUX})
 
-    def cout(tirage: dict[str, str]) -> float:
+    def cout(tirage: dict[str, str]) -> tuple[int, bool, float]:
         total = 0.0
-        for k in range(3):
+        for k in criteres:
             if totaux[k]:
                 for j in JEUX:
                     total += ((sum(masse[g][k] for g, x in tirage.items() if x == j) - cibles[k][j]) / totaux[k]) ** 2
         # Un jeu jugé sur moins de deux groupes ne dit rien d'une autre séance.
-        return total + sum(sum(1 for x in tirage.values() if x == j) < 2 for j in ("reglage", "test"))
+        seuls = sum(sum(1 for x in tirage.values() if x == j) < 2 for j in ("reglage", "test"))
+        porteurs = [masse[g][3] for g, x in tirage.items() if x == "reglage" and masse[g][3]]
+        manque = max(0, 1 - sum(porteurs) / SIMPLES_MIN) + max(0, 1 - len(porteurs) / SIMPLES_SEANCES_MIN)
+        # Hors d'atteinte, le minimum ne fait que peser : il ne vide pas les autres jeux de leurs séances.
+        return seuls, manque > 0, total + (manque if totaux[3] else 0)
 
     alea = random.Random(graine + "|" + "|".join(libres))
     meilleur = None
     for _ in range(ESSAIS if libres else 1):
-        tirage = {**fixe, **{g: alea.choice(JEUX) for g in libres}}
+        tirage = {**fixe, **{g: alea.choice(permis.get(g, JEUX)) for g in libres}}
         c = cout(tirage)
         if meilleur is None or c < meilleur[0]:
             meilleur = (c, tirage)
@@ -247,6 +276,8 @@ def effectifs(videos: dict[str, list[dict]], groupes: dict[str, str]) -> dict:
         "figures_notees": c["notees"],
         "avec_salto": c["salto_n"],
         "avec_vrille": c["vrille_n"],
+        "figures_simples": sum(simples(e) for e in videos.values()),
+        "groupes_avec_simples": len({groupes[v] for v, e in videos.items() if simples(e)}),
         "figures_differentes": len(set(figs)),
         "rates": c["rates"],
         "neutres": c["neutres"],
@@ -268,10 +299,36 @@ def verifier_scelle(config: dict, scelle: Path) -> Path:
     return scelle
 
 
+def avertir(effectif: dict, videos: dict, index: dict, seances: dict[str, str | None], prevue: dict[str, str] | None) -> list[str]:
+    """Ce que l'import doit dire, en nombres seulement : aucune vidéo, aucune séance, rien de ce qui va au test."""
+    dits = []
+    r = effectif["reglage"]
+    if r["figures_simples"] < SIMPLES_MIN or r["groupes_avec_simples"] < SIMPLES_SEANCES_MIN:
+        dits.append(
+            f"réglage : {r['figures_simples']} figure(s) simple(s) sur {r['groupes_avec_simples']} séance(s), "
+            f"il en faut {SIMPLES_MIN} sur {SIMPLES_SEANCES_MIN} au moins : minimum pas atteint"
+        )
+    if n := sum(1 for v in videos if v not in index):
+        dits.append(f"{n} vidéo(s) notée(s) sur {len(videos)} sans analyse : à l'entraînement si aucune autre règle ne la place, et sans poses, donc sans effet")
+    if n := sum(1 for v in videos if v in index and not seances[v]):
+        dits.append(f"{n} vidéo(s) analysée(s) sans date au manifeste : gardées à l'entraînement")
+    if prevue is not None and (n := sum(1 for v in prevue if v not in videos)):
+        dits.append(f"répartition prévue : {n} vidéo(s) sur {len(prevue)} sans note dans cet export")
+    return dits
+
+
 def importer(
-    config: dict, export: Path, scelle: Path, athletes: dict[str, str] | None = None, nouveau_tirage: bool = False, maintenant: datetime | None = None
+    config: dict,
+    export: Path,
+    scelle: Path,
+    athletes: dict[str, str] | None = None,
+    nouveau_tirage: bool = False,
+    maintenant: datetime | None = None,
+    prevue: dict[str, str] | None = None,
+    a_blanc: bool = False,
 ) -> dict:
-    """Lit l'export, découpe et range. Rend jeu.json. L'ancien jeu est gardé à part, daté : rien n'est écrasé."""
+    """Lit l'export, découpe et range. Rend jeu.json. L'ancien jeu est gardé à part, daté : rien n'est écrasé. `a_blanc` : tout se
+    calcule, rien ne s'écrit."""
     maintenant = maintenant or datetime.now()
     scelle = verifier_scelle(config, scelle)
     reglage = config.get("figures") or {}
@@ -297,7 +354,7 @@ def importer(
         if (d / "jeu.json").exists() and not (scelle / "test.json").exists():
             raise Erreur("un jeu existe déjà, mais pas son test dans ce dossier scellé : donner le même dossier, ou --nouveau-tirage")
     groupes = grouper(list(videos), seances, athletes)
-    choix = decouper(groupes, {v: poids_video(e) for v, e in videos.items()}, avant, {v for v in videos if not seances[v]})
+    choix = decouper(groupes, {v: poids_video(e) for v, e in videos.items()}, avant, {v for v in videos if not seances[v]}, prevue=prevue)
     par_jeu = {j: {v: videos[v] for v in sorted(videos) if choix[v] == j} for j in JEUX}
     for j in ("reglage", "test"):
         if not any(e["etat"] == "figure" for l in par_jeu[j].values() for e in l):
@@ -323,6 +380,9 @@ def importer(
         "empreinte": empreinte(contenu),
         "test_empreinte": empreinte(test),
     }
+    jeu["avertissements"] = avertir(jeu["effectifs"], videos, index, seances, prevue)
+    if a_blanc:
+        return jeu
     marque = f"{maintenant:%Y-%m-%d-%H%M%S}"
     for f in (*(d / f"{n}.json" for n in ("jeu", "entrainement", "reglage", "vues")), scelle / "test.json", scelle / "vues.json"):
         if f.exists():
@@ -369,6 +429,24 @@ def lire_athletes(chemin: Path) -> dict[str, str]:
     return {l["videoId"].strip(): l["athlete"].strip() for l in lignes if (l["athlete"] or "").strip()}
 
 
+def lire_repartition(chemin: Path) -> dict[str, str]:
+    """{videoId: jeu} d'une répartition prévue : une liste JSON de {"videoId", "jeu"}, une ligne par saut ou par vidéo."""
+    try:
+        lignes = json.loads(Path(chemin).read_text(encoding="utf-8-sig"))
+        prevue: dict[str, str] = {}
+        for n, l in enumerate(lignes, 1):
+            v, j = str(l["videoId"]).strip(), l["jeu"]
+            if not v or j not in JEUX:
+                raise Erreur(f"répartition prévue : ligne {n} : vidéo absente ou jeu inconnu")
+            if prevue.setdefault(v, j) != j:
+                raise Erreur(f"répartition prévue : ligne {n} : une même vidéo est prévue dans deux jeux")
+    except (ValueError, KeyError, TypeError):
+        raise Erreur("répartition prévue : liste JSON de videoId et jeu attendue") from None
+    if not prevue:
+        raise Erreur("répartition prévue : vide")
+    return prevue
+
+
 def main() -> None:
     import factory
 
@@ -378,6 +456,8 @@ def main() -> None:
     p.add_argument("--export", type=Path)
     p.add_argument("--scelle", type=Path, help="le dossier du test scellé, connu du pilote seul")
     p.add_argument("--athletes", type=Path)
+    p.add_argument("--repartition", type=Path, help="la répartition prévue des séances neuves, .json hors du dépôt")
+    p.add_argument("--a-blanc", action="store_true", help="fait tout sauf écrire : les effectifs et les avertissements")
     p.add_argument("--nouveau-tirage", action="store_true", help="refait toute la découpe : des vidéos déjà vues peuvent alors entrer au test")
     a = p.parse_args()
     config = factory.lire_config(a.config)
@@ -389,10 +469,17 @@ def main() -> None:
         sys.exit("importer : --export et --scelle")
     try:
         accords.session_relecteur(accords.relecteur(config), quoi="importer")
-        jeu = importer(config, a.export, a.scelle, lire_athletes(a.athletes) if a.athletes else None, a.nouveau_tirage)
+        athletes = lire_athletes(a.athletes) if a.athletes else None
+        prevue = lire_repartition(a.repartition) if a.repartition else None
+        jeu = importer(config, a.export, a.scelle, athletes, a.nouveau_tirage, prevue=prevue, a_blanc=a.a_blanc)
     except (accords.Refus, Erreur, OSError) as e:
         sys.exit(str(e))
     print(json.dumps({"nom": jeu["nom"], "effectifs": jeu["effectifs"]}, ensure_ascii=False, indent=1))
+    for x in jeu["avertissements"]:
+        print(f"ATTENTION : {x}")
+    if a.a_blanc:
+        print("Essai à blanc : rien n'a été écrit.")
+        return
     print("L'export contient les notes du test scellé : une copie est au dossier scellé, retirer l'original de son emplacement.")
 
 
