@@ -22,6 +22,19 @@ const times = (seconds: number, fps: number) => Array.from({ length: Math.round(
 const share = (t: Track | null, frames: Seen[][], who: (s: Seen) => boolean) =>
   frames.filter((_, i) => t?.seen.has(i) && who(t.seen.get(i)!)).length / frames.length;
 
+describe('a track and the sizes of people', () => {
+  // The jumper leaves the picture when somebody small, far behind, walks past the same place.
+  const frames = Array.from({ length: 20 }, (_, i) => [i < 10 ? person(500, 600, 200) : person(505, 640, 40)]);
+
+  it('goes on with somebody much smaller only when no range of sizes is asked', () => {
+    expect(linkTracks(frames, 10)).toHaveLength(1);
+    expect(linkTracks(frames, 10, 3).map((t) => t.seen.size)).toEqual([10, 10]);
+    // Folded, the same person is smaller for a while.
+    const folds = frames.map((_, i) => [person(500, 600, i % 10 > 5 ? 90 : 200)]);
+    expect(linkTracks(folds, 10, 3)).toHaveLength(1);
+  });
+});
+
 describe.each([8, 10])('the jumper as a chain, at %i fps', (fps) => {
   // A competition: the judge sits behind the bed, and hides the athlete's box around each contact.
   const judge = () => person(505, 690, 80);

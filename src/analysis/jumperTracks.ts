@@ -51,6 +51,9 @@ const TOGETHER = 0.5;
 /** Tracks tried with their pieces joined, the best first by their own score. */
 const CANDIDATES = 15;
 
+/** The usual size of a track's person is the middle one of this many last sightings: on the bed or folded, the box shrinks for a while. */
+const USUAL_SIGHTINGS = 15;
+
 const steps = (frames: number, fps: number) => (frames * REFERENCE_HZ) / fps;
 const framesOf = (s: number, fps: number) => Math.max(1, Math.round((s * fps) / REFERENCE_HZ));
 
@@ -73,19 +76,26 @@ const joinTolerance = (gap: number) => Math.min(linkTolerance(gap), 3);
 
 /**
  * Links the people from frame to frame, nearest first, a person boxed twice taken once (`dropDoubles`). A track that found no one for longer than about a second is closed. Greedy:
- * enough for a handful of people.
+ * enough for a handful of people. `sizeRange`: a track goes to nobody that many times smaller or bigger than its person's usual size.
  */
-export function linkTracks(frames: readonly (readonly Seen[])[], fps: number): Track[] {
+export function linkTracks(frames: readonly (readonly Seen[])[], fps: number, sizeRange = Infinity): Track[] {
   const maxGap = framesOf(LINK_GAP_STEPS, fps);
   const tracks: Track[] = [];
   let open: { track: Track; last: number }[] = [];
+  const usualSize = ({ seen }: Track) => {
+    const sizes = [...seen.values()].slice(-USUAL_SIGHTINGS).map((s) => size(s.box));
+    return sizes.sort((a, b) => a - b)[sizes.length >> 1];
+  };
   frames.forEach((found, i) => {
     const people = dropDoubles(found);
     open = open.filter((o) => i - o.last <= maxGap);
     const pairs: [number, number, number][] = [];
     open.forEach((o, a) => {
       const prev = o.track.seen.get(o.last)!;
+      const usual = sizeRange < Infinity ? usualSize(o.track) : 0;
       people.forEach((person, b) => {
+        const scale = usual / size(person.box);
+        if (usual && Math.max(scale, 1 / scale) > sizeRange) return;
         // Compared with what the gap allows, so that a track seen on the frame before wins over one lost a while ago at the same
         // place: with the plain distance, two tracks of one person (a box doubled for a frame) take it in turns and both break.
         const d = relativeDistance(prev, person);

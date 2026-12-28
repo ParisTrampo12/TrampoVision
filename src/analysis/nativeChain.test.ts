@@ -31,15 +31,13 @@ describe('the native chain', () => {
     ]);
   });
 
-  it('reads the jumper alone, at every frame of the flights and at the pictures of the detector between them', () => {
+  it('reads the jumper alone, in the pictures of the detector', () => {
     const { jobs, spans } = planOf(clip, boxes, still);
     expect(jobs.every((j) => j.box.x1 > 400)).toBe(true);
     expect(jobs.filter((j) => !j.guessed)).toHaveLength(boxes.length);
     expect(spans.length).toBeGreaterThanOrEqual(6);
     const frames = jobs.map((j) => j.frame);
-    expect(frames).toEqual([...new Set(frames)].sort((a, b) => a - b));
-    // The top of the first flight, frame by frame.
-    for (let f = 10; f <= 20; f++) expect(frames).toContain(f);
+    expect(frames).toEqual(boxes.map((_, i) => i * first));
   });
 
   it('puts the people halfway in the pictures left out, and asks for none of them while the jumper is followed', () => {
@@ -54,11 +52,11 @@ describe('the native chain', () => {
     expect(filled[5]).toHaveLength(2);
     const jumper = filled[5].find((b) => b.x1 > 400)!;
     expect(jumper.y2).toBeCloseTo((boxes[4][1].y2 + boxes[6][1].y2) / 2);
-    // Every flight is still read frame by frame, from just after takeoff to just before landing (two flights may share a window).
+    // The jumper is still read in every picture of every flight.
     const frames = new Set(planOf(clip, filled, still).jobs.map((j) => j.frame));
     for (let flight = 0; flight < 6; flight++)
       for (let f = Math.ceil((1.5 * flight + 0.2) * 25); f < (1.5 * flight + 1) * 25; f++)
-        expect(frames.has(f)).toBe(true);
+        if (f % first === 0) expect(frames.has(f)).toBe(true);
   });
 
   it('asks for the pictures left out around the place where the jumper is lost, and all of them when nobody jumps', () => {
@@ -96,8 +94,8 @@ describe('the native chain', () => {
   it('reads the frames where the jumper was followed in a gap in their own box, and finds the flight whole', () => {
     // The whole first flight but its two ends: seen from the pose alone.
     const lost = boxes.map(([judge, jumper], i) => (i >= 2 && i <= 8 ? [judge] : [judge, jumper]));
-    const carried = Array.from({ length: 8 * first - 2 * first + 1 }, (_, k) => {
-      const frame = 2 * first + k;
+    const carried = Array.from({ length: 7 }, (_, k) => {
+      const frame = (2 + k) * first;
       return { frame, box: around(640, feet(frame / clip.fps)) };
     });
     const { jobs, spans } = planOf(clip, lost, still, carried);
@@ -118,7 +116,9 @@ describe('the native chain', () => {
   });
 
   it('makes a track the analysis counts the jumps of, and drops a guess that reads somebody outside its box', () => {
-    const plan = planOf(clip, boxes, still);
+    // One picture of a flight where the detector lost the jumper: the box there is a guess.
+    const lost = boxes.map(([judge, jumper], i) => (i === 5 ? [judge] : [judge, jumper]));
+    const plan = planOf(clip, lost, still);
     const read = plan.jobs.map(({ frame }) => {
       const body = standingPose(640, feet(frame / clip.fps));
       return HALPE26.map((k) => (k < 0 ? [0, 0, 0] : [body[k].x, body[k].y, 0.9]));
@@ -127,7 +127,11 @@ describe('the native chain', () => {
     read[wrong] = read[wrong].map(([x, y, s]) => [x + 400, y, s]);
     const track = trackOf(clip, plan, read, 'test');
     expect(track.times).toHaveLength(clip.count / fine);
-    expect(track.frames[plan.jobs[wrong].frame]).toBeNull();
+    expect(plan.jobs[wrong].frame).toBe(5 * first);
+    expect(track.frames[5 * first]).toBeNull();
+    // Between two pictures read, straight on.
+    const [a, b, c] = [6 * first, 6 * first + 1, 7 * first].map((f) => track.frames[f]![0].y);
+    expect(b).toBeCloseTo(a + (c - a) / first);
     const { cycles } = computeAnalysis(track).jumps;
     expect(cycles.filter((c) => c.complete).length).toBeGreaterThanOrEqual(5);
   });

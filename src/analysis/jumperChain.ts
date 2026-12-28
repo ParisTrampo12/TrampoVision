@@ -173,18 +173,23 @@ export function bestChain(tracks: readonly Track[], height: number, fps: number)
 
 /**
  * The jumper of the clip: the first choice among `tracks` (`pickJumper`), or the best chain when it travels clearly more. `frames` and
- * `tracks` are in the gym's places (`inGym`), `tracks` those of `linkTracks`.
+ * `tracks` are in the gym's places (`inGym`), `tracks` those of `linkTracks`, with the same `sizeRange`.
  */
 export function chooseJumper(
   frames: readonly (readonly Seen[])[],
   tracks: readonly Track[],
   height: number,
   fps: number,
+  sizeRange = Infinity,
 ): Track | null {
   const first = pickJumper(tracks, null, height, fps);
   const still = stillPeople(frames, fps);
   const apart = (kept: boolean) => frames.map((people, i) => people.filter((s) => still[i].has(s) === kept));
-  const chain = bestChain([...linkTracks(apart(false), fps), ...linkTracks(apart(true), fps)], height, fps);
+  const chain = bestChain(
+    [...linkTracks(apart(false), fps, sizeRange), ...linkTracks(apart(true), fps, sizeRange)],
+    height,
+    fps,
+  );
   if (!chain || !first) return first;
   return travel(chain, height, fps) > CHAIN_LEAD * travel(first, height, fps) ? chain : first;
 }

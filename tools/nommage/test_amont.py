@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 import amont
 import numpy as np
@@ -52,13 +54,6 @@ class TestAmont(unittest.TestCase):
         self.assertEqual(ordre(np.zeros((5, 90, 160), np.float32), None), [0, 0, 0, 0, 0])
         self.assertEqual(ordre(bouge[:0], None), [])
 
-    def test_trop_d_images_a_garder_elles_sont_lues(self):
-        bouge = np.zeros((6, 90, 160), np.float32)
-        bouge[1::2] = 1
-        avant, amont.GARDEES_MAX = amont.GARDEES_MAX, 1
-        self.addCleanup(setattr, amont, "GARDEES_MAX", avant)
-        self.assertEqual(ordre(bouge, None), [0, None, 0, 3, 0, 5])
-
     def test_boites_rendues_a_leur_image(self):
         echelle, coins = amont.rangement(1920, 1080)
         dets = np.array([[10, 330, 40, 400, 0.5], [100, 20, 130, 90, 0.9], [5, 5, 9, 9, 0.2], [200, 20, 230, 90, 0.95]])
@@ -99,26 +94,51 @@ class TestAmont(unittest.TestCase):
         self.assertEqual(amont.en_gris(np.zeros((1080, 1920, 3), np.uint8)).shape, (90, 160))
         self.assertIsNotNone(amont.largeur_couloir(90, 160))
 
-    def test_images_gardees_seulement_si_rien_n_est_perdu(self):
-        image = np.zeros((1920, 1080, 3), np.uint8)
-        g = amont.Gardees(1920)
-        g.garder(0, image)
-        self.assertEqual((g.facteur, g.images[0].shape), (2, (960, 540, 3)))
-        travail = lambda h: {"frame": 0, "box": {"x1": 0, "y1": 0, "x2": 100, "y2": h}}  # noqa: E731
-        self.assertTrue(g.suffisent([travail(500)] * 9 + [travail(300)]))  # 512 pixels lus au moins, pour une entrée de 256
-        self.assertFalse(g.suffisent([travail(500)] * 8 + [travail(300)] * 2))
-        self.assertFalse(g.suffisent([]))
-        # Un petit film est gardé tel quel : il suffit toujours.
-        self.assertTrue(amont.Gardees(640).suffisent([travail(50)]))
+    def gardees(self, taille: tuple[int, int]) -> amont.Gardees:
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        g = amont.Gardees(taille, Path(d.name))
+        self.addCleanup(g.fermer)
+        return g
 
-    def test_trop_d_images_aucune_gardee(self):
-        avant, amont.GARDEES_POSE_MAX = amont.GARDEES_POSE_MAX, 1000
-        self.addCleanup(setattr, amont, "GARDEES_POSE_MAX", avant)
-        g = amont.Gardees(640)
-        for n in range(2):
-            g.garder(n, np.zeros((640, 360, 3), np.uint8))
-        self.assertIsNone(g.images)
-        self.assertFalse(g.suffisent([{"frame": 0, "box": {"x1": 0, "y1": 0, "x2": 10, "y2": 10}}]))
+    def test_images_gardees_en_memoire_puis_sur_disque(self):
+        avant, amont.MEMOIRE_MAX = amont.MEMOIRE_MAX, 4000
+        self.addCleanup(setattr, amont, "MEMOIRE_MAX", avant)
+        g = self.gardees((360, 640))
+        for n in range(4):
+            g.garder(3 * n, np.full((640, 360, 3), 50 * n, np.uint8))
+        for n in range(4):
+            image = g.image(3 * n)
+            self.assertEqual(image.shape, (640, 360, 3))
+            self.assertLess(np.abs(image.astype(int) - 50 * n).max(), 4)
+        self.assertGreater(len(list(g.dossier.glob("*.jpg"))), 0)
+
+    def test_une_image_4k_est_gardee_de_moitie(self):
+        self.assertEqual([self.gardees(t).facteur for t in ((1080, 1920), (1080, 2368), (3840, 2160))], [1, 1, 2])
+        g = self.gardees((3840, 2160))
+        g.garder(0, np.zeros((2160, 3840, 3), np.uint8))
+        self.assertEqual(g.image(0).shape, (1080, 1920, 3))
+
+    def test_le_detecteur_lit_pareil_une_image_reduite(self):
+        vus = []
+
+        class Modele:
+            def result(self):
+                return self
+
+            def get_inputs(self):
+                return [type("Entree", (), {"name": "x"})]
+
+            def run(self, _, entree):
+                vus.append(entree["x"])
+                return [np.zeros((1, 0, 5), np.float32)]
+
+        image = np.zeros((2160, 3840, 3), np.uint8)
+        image[800:1200, 1900:2300] = 255
+        detecteur = amont.Detecteur(Modele(), (3840, 2160), (0.4, 0.7))
+        for vue in (image, image[::2, ::2]):
+            self.assertEqual(detecteur.lire([(7, lambda vue=vue: vue)]), {7: []})
+        self.assertLess(np.abs(vus[0] - vus[1]).mean(), 0.5)
 
     def test_pose_sur_image_reduite_au_meme_endroit(self):
         class Modele:
@@ -141,11 +161,13 @@ class TestAmont(unittest.TestCase):
         travaux = [{"frame": 3, "box": {"x1": 200, "y1": 200, "x2": 400, "y2": 610}}]
         petite = image.reshape(400, 2, 300, 2, 3).mean((1, 3)).astype(np.uint8)
         for vue, facteur in ((image, 1), (petite, 2)):
-            (points,) = amont.lire_poses(Modele(), [(3, vue), (4, None)], facteur, travaux)
+            gardees = type("Gardees", (), {"facteur": facteur, "promises": {3: None}, "image": lambda self, k, vue=vue: vue})()
+            (points,) = amont.lire_poses(Modele(), gardees, travaux)
             self.assertLess(abs(points[0][0] - 300), 6)
             self.assertLess(abs(points[0][1] - 400), 6)
-        # Une pose déjà connue n'est pas relue.
-        self.assertEqual(amont.lire_poses(Modele(), [(3, image)], 1, travaux, {3: [[1, 2, 3]]}), [[[1, 2, 3]]])
+        # Une pose déjà connue n'est pas relue ; une image que le décodage n'a pas rendue n'a pas de pose.
+        self.assertEqual(amont.lire_poses(Modele(), gardees, travaux, {3: [[1, 2, 3]]}), [[[1, 2, 3]]])
+        self.assertEqual(amont.lire_poses(Modele(), gardees, [{**travaux[0], "frame": 6}]), [[[0.0, 0.0, 0.0]] * 26])
 
     def test_en_parallele_garde_l_ordre(self):
         self.assertEqual(list(amont.en_parallele(range(20), lambda n: n * n, 3)), [n * n for n in range(20)])
@@ -153,7 +175,7 @@ class TestAmont(unittest.TestCase):
     def test_meme_pas_que_l_appli(self):
         cadences = (8, 25, 29.97, 50, 60, 240)
         self.assertEqual([amont.pas_detecteur(f) for f in cadences], [1, 3, 3, 5, 6, 8])
-        self.assertEqual([amont.pas_pose(f) for f in cadences], [1, 1, 1, 1, 2, 8])
+
 
 class TestTrous(unittest.TestCase):
     """Un corps qui fait un salto, et des lectures qui le trouvent si on regarde au bon endroit."""
@@ -194,9 +216,11 @@ class TestTrous(unittest.TestCase):
             self.assertTrue(np.allclose(np.array(pose)[:, :2], self.corps(k)))
         self.assertLessEqual(len(self.lues), len(self.PLACES) + 2 * amont.COMMUNES)
 
-    def test_quelques_images_illisibles_au_milieu(self):
-        rendu = amont.combler(self.PLACES, self.lecteur({9, 10, 11}), self.trou())
-        self.assertEqual(sorted(rendu), [k for k in self.PLACES[1:-1] if k not in (9, 10, 11)])
+    def test_une_image_illisible_au_milieu(self):
+        # À dix images par seconde, une image sans lecture entre les deux suivis : deux dixièmes de seconde, pas plus.
+        rendu = amont.combler(self.PLACES, self.lecteur({10}), self.trou())
+        self.assertEqual(sorted(rendu), [k for k in self.PLACES[1:-1] if k != 10])
+        self.assertEqual(amont.combler(self.PLACES, self.lecteur({9, 10, 11}), self.trou()), {})
 
     def test_trop_d_images_illisibles_rien(self):
         self.assertEqual(amont.combler(self.PLACES, self.lecteur(set(range(6, 15))), self.trou()), {})
@@ -224,24 +248,24 @@ class TestTrous(unittest.TestCase):
         # Il ne le retrouve jamais : rien.
         self.assertEqual(amont.combler(list(range(31)), self.lecteur(), {**trou, "next": [{**v, "box": juge} for v in vues]}), {})
 
-    def test_les_images_d_un_trou_sont_coupees_autour_du_sauteur(self):
+    def test_chaque_trou_a_ses_images(self):
         vues_par_trou = []
 
         def combler(places, lire, trou):
             vues_par_trou.append(places)
-            return {}
+            return {k: (trou["from"], k) for k in places}
 
         avant, amont.combler = amont.combler, combler
         self.addCleanup(setattr, amont, "combler", avant)
         modele = type("Modele", (), {"result": lambda self: self})()
-        image = np.zeros((10, 2000, 3), np.uint8)
         boite = {"x1": 900, "y1": 0, "x2": 1000, "y2": 10}
-        # Le second trou commence où le premier finit.
+        # Le second trou commence où le premier finit : l'image commune revient au premier.
         suite = [{"frame": 8, "box": boite}]
-        trous = [{"from": a, "to": b, "before": boite, "after": boite, "next": n} for a, b, n in ((2, 6, suite), (6, 10, []))]
-        vues = [*((k, image) for k in range(12)), (12, None)]
-        self.assertEqual(amont.suivre_dans_les_trous(modele, vues, 1, trous, 2), {})
+        trous = [{"from": a, "to": b, "before": boite, "after": boite, "next": n} for a, b, n in ((6, 10, []), (2, 6, suite))]
+        suivies = amont.suivre_dans_les_trous(modele, None, list(range(0, 12, 2)), trous)
         self.assertEqual(sorted(vues_par_trou), [[2, 4, 6, 8], [6, 8, 10]])
+        self.assertEqual({k: v[0] for k, v in suivies.items()}, {2: 2, 4: 2, 6: 2, 8: 2, 10: 6})
+        self.assertEqual(amont.suivre_dans_les_trous(modele, None, [], []), {})
 
 
 if __name__ == "__main__":

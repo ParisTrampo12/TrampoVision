@@ -91,6 +91,8 @@ export interface Plan {
   spans: [number, number][];
 }
 
+/** A track does not go to someone this many times smaller or bigger than its person: a passer-by at the back, at the foot of the bed. */
+const SIZE_RANGE = 3;
 /** Around a picture where the jumper is lost, the pictures left out are read this far on both sides, in pictures. */
 const LOST_REACH = 2;
 
@@ -105,8 +107,8 @@ function follow(
   const gym = inGym(people, camera);
   const original = new Map<Seen, Seen>();
   gym.forEach((list, i) => list.forEach((p, k) => original.set(p, people[i][k])));
-  const links = linkTracks(gym, fps);
-  return { original, links, jumper: chooseJumper(gym, links, clip.height, fps) };
+  const links = linkTracks(gym, fps, SIZE_RANGE);
+  return { original, links, jumper: chooseJumper(gym, links, clip.height, fps, SIZE_RANGE) };
 }
 
 const halfway = (a: PersonBox, b: PersonBox): PersonBox => ({
@@ -216,14 +218,18 @@ export function gapsOf(
   }));
 }
 
-/** Who jumps, and the frames where the pose model has to read them. `carried`: where the jumper was followed between two sightings. */
+/**
+ * Who jumps, and the frames where the pose model has to read them: the detector's pictures, ten a second, and no frame in between
+ * (`trackOf` draws them). On the coaches' training notes, a pose read at every frame names no more figures.
+ * `carried`: where the jumper was followed between two sightings.
+ */
 export function planOf(
   clip: Clip,
   boxes: readonly (readonly PersonBox[])[],
   camera: readonly { x: number; y: number }[],
   carried: readonly Carried[] = [],
 ): Plan {
-  const { first, fine } = stridesOf(clip.fps);
+  const { first } = stridesOf(clip.fps);
   const times = boxes.map((_, i) => (i * first) / clip.fps);
   const found = jumperOf(clip, boxes, camera);
   if (!found) return { jobs: [], spans: [] };
@@ -240,8 +246,8 @@ export function planOf(
   const { sightings, hips, boxHeights } = jumperSeries(seen, original, times);
   const spans = flightWindows(times, hips, boxHeights);
   const jobs: PoseJob[] = [];
-  for (let frame = 0; frame < clip.count; frame += fine) {
-    const there = frame % first === 0 ? seen.get(frame / first) : undefined;
+  for (let frame = 0; frame < clip.count; frame += first) {
+    const there = seen.get(frame / first);
     const sure = followed.get(frame) ?? (there && original.get(there)!.box);
     if (sure) {
       jobs.push({ frame, box: sure, guessed: false });
@@ -266,8 +272,10 @@ export function trackOf(clip: Clip, plan: Plan, poses: readonly (readonly number
     );
     if (!guessed || hipsInBox(points, box)) frames[frame / fine] = points;
   });
-  // Between the flights, the gaps the analysis bridges at the detector's rate stay bridged at the finer one, as in the app.
   const step = first / clip.fps;
+  // Between two pictures read one after the other, in a flight too, each point goes in a straight line.
+  bridgeOutsideFlights(times, frames, () => false, step);
+  // Between the flights, the gaps the analysis bridges at the detector's rate stay bridged at the finer one, as in the app.
   const longest = (Math.max(1, Math.round(DEFAULT_STABILIZE_OPTIONS.maxGapS / step)) + 1) * step;
   bridgeOutsideFlights(times, frames, (t) => inSpans(plan.spans, t), longest);
   return {

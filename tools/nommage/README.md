@@ -80,9 +80,12 @@ dit où regarder. Entre deux vues du sauteur séparées de 1,8 s au plus, la pos
 Le trou n'est comblé que si les deux suivis se rejoignent sur le même corps, ou si celui qui vient d'avant retrouve plus loin le sauteur vu
 par le détecteur ; sinon rien n'est ajouté.
 
-Un film en hauteur n'a pas de couloir : il n'est décodé qu'une fois, le détecteur travaille pendant le décodage et la pose est lue sur les
-images gardées en mémoire. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que `nommer.py` lit de chaque saut, avec
-l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues d'ailleurs ou d'un autre code.
+Une vidéo n'est décodée qu'une fois : sur un film de téléphone, c'est le décodage qui coûte le plus. Les images utiles (celles du détecteur, dix
+par seconde) sont gardées en JPEG, en mémoire puis dans un dossier temporaire ; le détecteur, le suivi dans les trous et la pose les y
+reprennent. La pose est lue à la même cadence, et ses points avancent en ligne droite entre deux images. Une piste ne passe jamais à quelqu'un
+trois fois plus petit ou plus grand : un passant au fond, au pied de la toile. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que
+`nommer.py` lit de chaque saut, avec l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues
+d'ailleurs ou d'un autre code.
 
 Les scripts Node des deux programmes sont assemblés une fois par `paquet.py` (sous `node_modules/.cache`, au nom de l'empreinte des
 sources) : ils démarrent en 0,2 s au lieu de 2 à 3.
