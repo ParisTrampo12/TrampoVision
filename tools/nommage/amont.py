@@ -22,7 +22,6 @@ HumanArt, RTMPose-m Halpe26), les règles aussi (scripts/natif.ts, src/analysis/
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import math
 import os
@@ -77,11 +76,7 @@ def ouvrir(chemin: Path):
     """La vidéo, décodée par le processeur seulement (#81)."""
     import cv2
 
-    lecteur = cv2.VideoCapture(str(chemin), cv2.CAP_FFMPEG, [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE])
-    # Jamais détruit (deux par vidéo, fermés par release) : la factory impose le décodage logiciel par une sous-classe de VideoCapture, et
-    # OpenCV corrompt la mémoire en détruisant un objet d'une sous-classe. Le processus finissait en erreur, ou rendait des boîtes illisibles.
-    ctypes.pythonapi.Py_IncRef(ctypes.py_object(lecteur))
-    return lecteur
+    return cv2.VideoCapture(str(chemin), cv2.CAP_FFMPEG, [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE])
 
 
 def images(chemin: Path, fps: float, voulues, max_s: float | None):

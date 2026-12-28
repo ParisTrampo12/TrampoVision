@@ -58,7 +58,9 @@ La réponse donne **tous** les sauts que la chaîne voit, avec trois proposition
 - Le script ne lit que ce que la demande lui donne : aucune autre note du poste. Même demande, même réponse (graines fixées).
 - Un code de sortie non nul, ou plus de 30 min pour un appel, est un échec.
 
-Sur `main` : les règles actuelles de l'appli (`scripts/nommage-regles.ts`), le point de départ E0. Elles n'apprennent rien.
+Sur `main` depuis la fusion de #85 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
+l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra. L'appli en ligne, elle, garde ses règles : rien de
+ce dossier n'y est appelé.
 
 Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
 figure part de la position (debout, assis, dos, ventre) où la précédente est arrivée. Cette position s'apprend des notes elles-mêmes, qui la
