@@ -4,7 +4,7 @@ import { bridgeFlightGaps } from './ballistic';
 import { buildCalibration } from './calibration';
 import { estimateCom } from './com';
 import { angleFromVertical, dist, jointAngle, mid, skeletonLength } from './geometry';
-import { detectJumps, GRAVITY, PHASE } from './jumpCycles';
+import { detectJumps, GRAVITY, PHASE, type JumpOptions } from './jumpCycles';
 import { plainOrientation, trackOrientation } from './orientation';
 import { localPolyFit, median, oddWindow, unwrapDegrees, wrapDegrees } from './signal';
 import { JOINT_STATE, stabilizePose, type StabilizedPose } from './stabilize';
@@ -55,12 +55,16 @@ export function computeAnalysis(
   options: Partial<AnalysisOptions> = {},
   stabilized?: StabilizedPose,
 ): AnalysisResult {
-  const first = analyzeTrack(track, options, stabilized);
+  // Until the frames are put right, a true flight can look like none (its center of mass is bent): the first reading keeps them all.
+  const first = analyzeTrack(track, options, stabilized, EVERY_FLIGHT);
   const repaired =
     options.repairOrientation === false || options.repairFrames === false || followedTrunk(track)
       ? null
       : repairTrack(track, first.result, first.rejected, options.minVisibility);
-  if (!repaired) return first.result;
+  if (!repaired) {
+    const kept = detectJumps({ ...jumpInput(first.result), known: track.ultra?.flights }).cycles.length;
+    return kept === first.result.jumps.cycles.length ? first.result : analyzeTrack(track, options, stabilized).result;
+  }
   const second = analyzeTrack(repaired.track, options);
   const n = track.frames.length;
   const flipped = new Uint8Array(n);
@@ -92,6 +96,17 @@ export function computeAnalysis(
     lineOrientation: first.result.lineOrientation,
   };
 }
+
+/** Flights that free fall does not explain included (`JumpOptions.minFreeFallShare`). */
+const EVERY_FLIGHT: Partial<JumpOptions> = { minFreeFallShare: 0 };
+const jumpInput = ({ meta, time, height, vy, x, orientation }: AnalysisResult) => ({
+  fps: meta.fps,
+  time,
+  height,
+  vy,
+  x,
+  orientation,
+});
 
 /**
  * The trunk as the ultra mode followed it through the clip, when it made this track: a surer orientation than any that can be worked out here.
@@ -207,6 +222,7 @@ function analyzeTrack(
   track: PoseTrack,
   options: Partial<AnalysisOptions>,
   stabilized?: StabilizedPose,
+  jumpOptions: Partial<JumpOptions> = {},
 ): { result: AnalysisResult; rejected: Uint8Array } {
   const opts = { ...DEFAULT_ANALYSIS_OPTIONS, ...options };
   const n = track.frames.length;
@@ -366,15 +382,18 @@ function analyzeTrack(
   const followed = followedTrunk(track);
   const tracked = (() => {
     if (opts.repairOrientation === false || followed) return null;
-    const first = detectJumps({
-      fps,
-      time: Float64Array.from(track.times),
-      height,
-      vy,
-      x,
-      orientation: unwrapDegrees(trunk),
-      known: track.ultra?.flights,
-    });
+    const first = detectJumps(
+      {
+        fps,
+        time: Float64Array.from(track.times),
+        height,
+        vy,
+        x,
+        orientation: unwrapDegrees(trunk),
+        known: track.ultra?.flights,
+      },
+      EVERY_FLIGHT,
+    );
     const inFlight = Uint8Array.from(first.phase, (p) => (p === PHASE.ground || p === PHASE.unknown ? 0 : 1));
     return {
       trunk: trackOrientation({
@@ -412,7 +431,7 @@ function analyzeTrack(
 
   // 6. Jump cycles: takeoff, apex, landing, phases, rotation counts.
   const time = Float64Array.from(track.times);
-  const jumps = detectJumps({ fps, time, height, vy, x, orientation, known: track.ultra?.flights });
+  const jumps = detectJumps({ fps, time, height, vy, x, orientation, known: track.ultra?.flights }, jumpOptions);
 
   // 7. Summary.
   const finite = (a: Float64Array) => Array.from(a).filter(Number.isFinite);

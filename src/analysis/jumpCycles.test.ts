@@ -373,7 +373,11 @@ describe('the longest flight', () => {
     lose(truth.takeoff[0] + 0.3, truth.landing[0] - 0.3);
     lose(truth.landing[0] + 0.05, truth.takeoff[1] - 0.03);
     // Without a limit, nor a word on the holes, the second jump's takeoff is looked for back to the first one's: a flight of over 3 s.
-    const unlimited = detectJumps(input, { maxFlightS: Infinity, flightsIntoHoles: false }).cycles;
+    const unlimited = detectJumps(input, {
+      maxFlightS: Infinity,
+      flightsIntoHoles: false,
+      minFreeFallShare: 0,
+    }).cycles;
     expect(unlimited).toHaveLength(2);
     expect(unlimited[0].flightTimeS!).toBeGreaterThan(3);
     // With it, the second jump is found alone, and the first one, whose apex was never seen, is not made up.
@@ -406,6 +410,40 @@ describe('the longest flight', () => {
     expect(cycles).toHaveLength(3);
     expect(cycles.every((c) => c.flightTimeS! > DEFAULT_JUMP_OPTIONS.maxFlightS)).toBe(true);
     expect(cycles).toEqual(detectJumps(slowed, { maxFlightS: Infinity }).cycles);
+  });
+});
+
+describe('flights that free fall does not explain (vols-physiques)', () => {
+  /** A bump of the height curve: `rise` meters in `flightS` seconds, between two real jumps. */
+  function withBump(flightS: number, rise: number) {
+    const { input, truth, fps } = inputFrom({ jumps: [{ v0: 5 }, { v0: 5 }], leadInS: 4 });
+    const height = input.height.map((h, i) => {
+      const u = (input.time[i] - 1) / flightS;
+      return u > 0 && u < 1 ? h + 4 * rise * u * (1 - u) : h;
+    });
+    const vy = localPolyFit(height, oddWindow(0.2, fps)).slope.map((s) => s * fps);
+    return { input: { ...input, height, vy }, truth };
+  }
+
+  it('drops someone who straightens up slowly, and keeps the jumps', () => {
+    const { input, truth } = withBump(1.8, 0.45);
+    expect(detectJumps(input, { minFreeFallShare: 0 }).cycles).toHaveLength(3);
+    const { cycles } = detectJumps(input);
+    expect(cycles).toHaveLength(2);
+    expect(cycles.map((c) => c.index)).toEqual([0, 1]);
+    near(cycles[0].apexTimeS, truth.apex[0], 0.05);
+  });
+
+  it('drops a bounce on the spot, too short to be a jump', () => {
+    const { input } = inputFrom({ jumps: [{ v0: 2.2 }, { v0: 5 }] });
+    expect(detectJumps(input, { minFreeFallShare: 0 }).cycles).toHaveLength(2);
+    expect(detectJumps(input).cycles).toHaveLength(1);
+  });
+
+  it('keeps a true jump whose scale is wrong by half', () => {
+    const { input } = inputFrom({ jumps: [{ v0: 5 }, { v0: 5 }] });
+    const small = { ...input, height: input.height.map((h) => h / 2), vy: input.vy.map((v) => v / 2) };
+    expect(detectJumps(small).cycles).toHaveLength(2);
   });
 });
 

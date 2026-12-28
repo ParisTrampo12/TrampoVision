@@ -79,6 +79,12 @@ export interface JumpOptions {
    * for the lost end runs over the hole into the next jump. Factory experiment (vols-entiers).
    */
   flightsIntoHoles: boolean;
+  /**
+   * The time in the air and the height gained must go together, as free fall has it (`riseFromFlightTime`): a flight that rises by less
+   * than `minRiseM` when both are asked (their mean), or by less than this share of what its time asks for, is someone standing, walking
+   * or bouncing on the spot. Not applied to a clip in slow motion, whose times are not real ones. 0: nothing is dropped. Factory experiment (vols-physiques).
+   */
+  minFreeFallShare: number;
 }
 
 /**
@@ -93,6 +99,7 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
   completeHalfFlights: true,
   endOrientationReachS: 0.3,
   flightsIntoHoles: true,
+  minFreeFallShare: 1 / 3,
 };
 
 /** A flight goes up as long as it comes down: with a hole on its way, a side this many times longer than the other ran into the next jump. */
@@ -538,6 +545,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
   const flightOf = (c: Coarse) => (c.takeoff === null || c.landing === null ? null : time[c.landing] - time[c.takeoff]);
   const flights = wide.map(flightOf).filter((f) => f !== null);
   const capped = !flights.length || median(flights) <= o.maxFlightS;
+  const realTime = !flights.length || median(flights) <= DEFAULT_JUMP_OPTIONS.maxFlightS;
   const found: Coarse[] = wide.flatMap((c, k) => {
     const flightS = flightOf(c);
     if (!capped || flightS === null || flightS <= o.maxFlightS) return [c];
@@ -697,10 +705,17 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
   coarse.forEach((c, k) => {
     if (c.read && !measured[k].complete) measured[k] = measure({ ...c, ...c.read }, k);
   });
+  const fallsFreely = ({ flightTimeS, riseM }: JumpCycle) => {
+    const asked = riseFromFlightTime(flightTimeS);
+    if (!(o.minFreeFallShare > 0) || asked === null) return true;
+    const seen = riseM ?? asked;
+    return (asked + seen) / 2 >= o.minRiseM && seen >= o.minFreeFallShare * asked;
+  };
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c, k) => coarse[k].known || !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)
     .filter((c) => c.complete || !coarse[c.index].half)
+    .filter((c) => coarse[c.index].known || !realTime || fallsFreely(c))
     .map((c, index) => ({ ...c, index }));
 
   // Per-sample labels.
