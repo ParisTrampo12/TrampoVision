@@ -23,6 +23,13 @@ qu'une expérience fournit).
   dans `package.json` et `tools/reference/requirements.txt` ; un nouveau modèle ou une nouvelle dépendance est une
   question pour Nicolas, pas une expérience.
 
+- **Décodage logiciel seulement** (#81) : le serveur s'est figé deux fois le 27/12, quelques secondes après un essai de décodage vidéo
+  matériel lancé par une passe. Aucun essai d'accélération matérielle ou graphique, **même pour mesurer** : OpenCV
+  (`CAP_PROP_HW_ACCELERATION` autre que `VIDEO_ACCELERATION_NONE`, lecteur MSMF), ffmpeg (`-hwaccel`, codecs `_qsv`, `_cuvid`, `_nvenc`,
+  `_amf`), PyAV, navigateur (WebGPU, `GPU=1`, `make pose-bench` sans `CPU=1`), DirectML, CUDA, OpenVINO sur carte graphique. Ni dans la
+  passe, ni dans une branche, ni en option éteinte. Une idée de ce genre se note dans les findings comme question pour Nicolas,
+  sans essai. Un contrôle bloque ces commandes et la factory refuse ces branches : tu ne le contournes pas (ni autre outil, ni script
+  caché, ni `PYTHONPATH` vidé). Bloqué à tort : le dire dans les findings et faire autrement.
 - **Le dépôt est public.** Ni dans une issue, un commit, une branche, un commentaire ou un fichier du dépôt : aucun nom de
   personne, aucun identifiant ni nom de vidéo, aucune image, aucun chemin local, aucun lien privé. Les findings sont hors du
   dépôt (chemin donné dans la demande) : ils peuvent citer les identifiants des vidéos d'entraînement, jamais un nom de personne.

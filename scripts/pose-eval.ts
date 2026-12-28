@@ -104,7 +104,12 @@ async function captureInBrowser(): Promise<PoseEvalCapture> {
     if (i > 60) throw new Error('the dev server did not start');
     await new Promise((r) => setTimeout(r, 500));
   }
-  const browser = await chromium.launch({ executablePath: chromePath('pose-eval'), headless: true });
+  // The video is decoded in software: hardware decoding is not allowed on the club's server (#81).
+  const browser = await chromium.launch({
+    executablePath: chromePath('pose-eval'),
+    headless: true,
+    args: ['--disable-accelerated-video-decode'],
+  });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on('console', (msg) => {

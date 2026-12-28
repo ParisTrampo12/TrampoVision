@@ -68,7 +68,12 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 500));
 }
 
-const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+// The video is decoded in software: hardware decoding is not allowed on the club's server (#81).
+const browser = await chromium.launch({
+  executablePath: chromePath,
+  headless: true,
+  args: ['--disable-accelerated-video-decode'],
+});
 let failed = false;
 for (const { video, out } of todo) {
   const name = video.slice(video.lastIndexOf('/') + 1);

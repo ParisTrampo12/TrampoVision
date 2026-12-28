@@ -30,6 +30,7 @@ import envoi  # noqa: E402
 import factory  # noqa: E402
 import figures  # noqa: E402
 import jeux  # noqa: E402
+import materiel  # noqa: E402
 import suivi  # noqa: E402
 
 RACINE = Path(__file__).resolve().parents[2]  # le clone réservé à la factory
@@ -130,11 +131,11 @@ def vides_de_suite(passes: list[dict]) -> int:
     return n
 
 
-def commande(r: dict, prompt: str) -> list[str]:
+def commande(r: dict, prompt: str, reglages: Path) -> list[str]:
     exe = shutil.which(r["commande"][0]) or r["commande"][0]
     modele = ["--model", r["modele"]] if r.get("modele") else []
     # « -- » termine les options : le texte de la demande n'est jamais lu comme une option.
-    return [exe, *r["commande"][1:], "--agent", r["agent"], "--permission-mode", r["permissions"], *modele, "-p", "--", prompt]
+    return [exe, *r["commande"][1:], "--agent", r["agent"], "--permission-mode", r["permissions"], "--settings", str(reglages), *modele, "-p", "--", prompt]
 
 
 def mediane_retenue(config: dict) -> float | None:
@@ -313,6 +314,15 @@ def surveiller_accords(config: dict, maintenant: datetime, memoire: dict | None 
     return True
 
 
+def refusee(commit: str) -> bool:
+    """La branche demande le décodage matériel (#81) : la factory ne la prendra jamais. Quand git ne permet pas de le dire, elle garde
+    sa place dans les comptes (une panne ne fait pas croire la file vide) ; la factory, elle, ne la lancera pas sans contrôle."""
+    try:
+        return materiel.refus_commit(commit) is not None
+    except RuntimeError:
+        return False
+
+
 def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
     """Les issues factory ouvertes pendant la passe dont la branche est sur GitHub, qu'elles soient déjà passées au banc ou en
     attente de `claude:ok` : la factory peut en avoir jugé une avant la fin de la passe."""
@@ -324,7 +334,8 @@ def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
             spec = factory.lire_spec(issue.get("body") or "")
         except ValueError:
             continue
-        if spec and factory.branche_existe(config["depot"], spec["branche"]):
+        commit = factory.branche_existe(config["depot"], spec["branche"]) if spec else None
+        if commit and not refusee(commit):  # une branche refusée (#81) n'est pas une expérience prête
             sorties.append(issue["number"])
     return sorties
 
@@ -350,6 +361,16 @@ def a_relire(issues: list[dict]) -> list[int]:
     return sorted(sorties)
 
 
+def proposition_refusee(config: dict, issue: dict) -> bool:
+    """Une proposition que `accorder` refusera toujours (#81) n'attend pas de relecture : elle ne retient pas la passe suivante."""
+    try:
+        spec = factory.lire_spec(issue.get("body") or "")
+    except ValueError:
+        return False
+    commit = factory.branche_existe(config["depot"], spec["branche"]) if spec else None
+    return bool(commit) and refusee(commit)
+
+
 def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     """(les expériences prêtes pas encore passées au banc, les numéros de toutes les issues factory, fermées comprises, les
     propositions du researcher à relire)."""
@@ -358,12 +379,14 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     nom_jeu = (jeux.charger(config)[0] or {}).get("nom")
     candidates, _ = factory.candidates(issues)
     par_numero = {i["number"]: i for i in issues}
-    pretes, relire = [], a_relire(issues)
+    pretes, relire = [], [n for n in a_relire(issues) if not proposition_refusee(config, par_numero[n])]
     lus = accords.lire(config)
     for exp in candidates:
         commit = factory.branche_existe(config["depot"], exp["branche"])
         if not commit:
             continue  # branche pas encore poussée : ni prête ni à relire
+        if refusee(commit):
+            continue  # elle demande le décodage matériel (#81) : la file la refuse, elle ne la remplit pas
         if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
             relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas
             continue
@@ -453,6 +476,7 @@ def executer(cmd: list[str], arbre: Path, journal: Path, delai_s: int, config_ch
     """Lance la session et attend sa fin, en priorité basse (héritée par ses enfants), dans un objet tâche : à la fin, tout ce
     qu'elle a lancé est arrêté. None : délai dépassé, arbre tué."""
     env = {**os.environ, **(env_passe or {}), **factory.SANS_INVITE, "TRAMPOVISION_FACTORY_CONFIG": config_chemin}
+    env = materiel.env_logiciel(env)  # en dernier : la configuration ne peut pas le défaire
     options = {}
     if os.name == "nt":
         # Suspendu le temps d'entrer dans l'objet tâche : aucun enfant ne naît avant.
@@ -529,7 +553,7 @@ def resume_passe(passe: dict) -> str:
 def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = None, executer=executer, vivant=vivant) -> dict:
     maintenant = maintenant or datetime.now()
     d = dossier(config)
-    bloque = etat_bloquant(config, r, maintenant, vivant) or envoi.manque(RACINE)
+    bloque = etat_bloquant(config, r, maintenant, vivant) or envoi.manque(RACINE) or materiel.manque_crochet()
     if bloque:
         return {"lancer": False, "raison": bloque}
     etat = factory.lire_json(d / "etat.json", {"passes": []})
@@ -551,7 +575,9 @@ def cmd_passe(config: dict, r: dict, essai: bool, maintenant: datetime | None = 
     try:
         memoire = accords.garder_avant_passe(config)  # `accorder` refuse pendant la passe : le fichier ne doit pas bouger
         arbre = preparer_arbre(r)
-        cmd = commande(r, demande(config, r, findings, pretes))
+        reglages = d / "reglages-passe.json"  # le crochet qui bloque une demande de décodage matériel (#81)
+        factory.ecrire_json(reglages, materiel.reglages_passe())
+        cmd = commande(r, demande(config, r, findings, pretes), reglages)
         journal = d / f"passe-{maintenant:%Y-%m-%d-%H%M}.log"
         code = executer(cmd, arbre, journal, int(r["duree_max_min"] * 60), str(config["chemin"]), r["env"])
         if code is None:

@@ -121,7 +121,8 @@ def analyser_video(chemin: Path, det, pose, cadence: float, max_s: float | None,
     """Passe le modèle sur la vidéo à `cadence` images par seconde ; rend les personnes, le sauteur, les vols."""
     import cv2  # ici et non en tête : deduire et preparer servent sans OpenCV (tests de la CI)
 
-    lecteur = cv2.VideoCapture(str(chemin))
+    # Décodage logiciel, écrit : sans cela, le lecteur de secours d'OpenCV sous Windows (MSMF) prend le matériel (#81).
+    lecteur = cv2.VideoCapture(str(chemin), cv2.CAP_ANY, [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE])
     if not lecteur.isOpened():
         raise RuntimeError("vidéo illisible")
     fps = lecteur.get(cv2.CAP_PROP_FPS) or 30.0

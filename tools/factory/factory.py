@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import accords  # noqa: E402
 import figures  # noqa: E402
 import jeux  # noqa: E402
+import materiel  # noqa: E402
 import suivi  # noqa: E402
 
 LABEL_FILE = "factory"
@@ -396,6 +397,13 @@ def cmd_file(config: dict, trop_longs: tuple[str, ...] = ()) -> None:
             attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": f"étage {exp['etage']} : ne tient plus avant la fin du créneau"})
             reportee = True
             continue
+        try:
+            refus = materiel.refus_commit(commit)
+        except RuntimeError as e:
+            refus = str(e)  # rien ne se lance sans ce contrôle
+        if refus:
+            attente.append({"issue": exp["issue"], "titre": exp["titre"], "raison": refus})
+            continue
         print(json.dumps({**exp, "commit": commit, "attente": attente}, ensure_ascii=False))
         return
     print(json.dumps({"attente": attente, "trop_long": reportee}, ensure_ascii=False))
@@ -426,6 +434,12 @@ def cmd_accorder(config: dict, issue: int, commit: str, session=accords.session_
             raise accords.Refus(f"accorder : branche {spec['branche']} absente de GitHub")
         if actuel != commit:
             raise accords.Refus(f"accorder : la branche {spec['branche']} est à {actuel[:7]}, pas au commit relu {commit[:7]} : relire à nouveau")
+        try:
+            refus = materiel.refus_commit(commit)
+        except RuntimeError as e:
+            refus = str(e)
+        if refus:
+            raise accords.Refus(f"accorder : {refus}")
         if en_cours(config):  # une passe a pu partir pendant les appels à GitHub
             raise accords.Refus(f"accorder : {en_cours(config)} ; réessayer après sa fin")
         entree = accords.ajouter(config, issue, commit, spec["branche"], par)

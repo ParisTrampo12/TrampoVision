@@ -19,6 +19,13 @@ import figures  # noqa: E402
 import jeux  # noqa: E402
 import suivi  # noqa: E402
 
+
+def setUpModule():
+    # Le contrôle du décodage a ses propres tests (test_materiel.py) : les commits d'ici n'existent pas.
+    p = mock.patch.object(factory.materiel, "refus_commit", return_value=None)
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
 BASE = {"suivi": 0.70, "pas_autre": 0.88, "vols": 0.76, "tours": 0.45, "figures": 0.27, "temps_vol": 0.17}
 JEU_F = "figures-2026-12-23-abcdef01"
 
@@ -116,6 +123,16 @@ class CmdFile(unittest.TestCase):
         f = self.config["donnees"] / "score.json"
         f.write_text("{}", encoding="utf-8")
         factory.ecrire_json(self.config["donnees"] / "champion-figures.json", {"jeu": jeu, "commit": commit, "score_json": str(f)})
+
+    def test_demande_de_decodage_materiel_jamais_lancee(self):
+        self.retenir()
+        self.issues = self.issues[:1]
+        self.assertEqual(self.file()["issue"], 60)
+        for effet, attendu in (({"return_value": "décodage logiciel seulement"}, "logiciel"), ({"side_effect": RuntimeError("git muet")}, "git muet")):
+            with mock.patch.object(factory.materiel, "refus_commit", **effet):
+                r = self.file()
+            self.assertNotIn("issue", r)
+            self.assertIn(attendu, r["attente"][0]["raison"])
 
     def test_sans_notes_la_raison_et_rien_a_lancer(self):
         self.jeu = (None, "notes des coachs absentes")

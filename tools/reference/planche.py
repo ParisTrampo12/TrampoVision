@@ -152,7 +152,8 @@ def planche(
     """L'image de la planche (tableau numpy BGR) ; `numeros` : pistes_par_image."""
     import cv2
 
-    lecteur = cv2.VideoCapture(str(video))
+    # Décodage logiciel, écrit : sans cela, le lecteur de secours d'OpenCV sous Windows (MSMF) prend le matériel (#81).
+    lecteur = cv2.VideoCapture(str(video), cv2.CAP_ANY, [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE])
     if not lecteur.isOpened():
         raise OSError(f"vidéo illisible : {video.name}")
     cases = []
