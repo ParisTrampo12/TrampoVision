@@ -314,6 +314,15 @@ def surveiller_accords(config: dict, maintenant: datetime, memoire: dict | None 
     return True
 
 
+def refusee(commit: str, si_inconnu: bool) -> bool:
+    """La branche demande le décodage matériel (#81) : la factory ne la prendra jamais. `si_inconnu` : la réponse quand git ne permet pas
+    de le dire ; une seule branche illisible n'arrête ni la passe ni son compte rendu."""
+    try:
+        return materiel.refus_commit(commit) is not None
+    except RuntimeError:
+        return si_inconnu
+
+
 def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
     """Les issues factory ouvertes pendant la passe dont la branche est sur GitHub, qu'elles soient déjà passées au banc ou en
     attente de `claude:ok` : la factory peut en avoir jugé une avant la fin de la passe."""
@@ -326,7 +335,7 @@ def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
         except ValueError:
             continue
         commit = factory.branche_existe(config["depot"], spec["branche"]) if spec else None
-        if commit and not materiel.refus_commit(commit):  # une branche refusée (#81) n'est pas une expérience prête
+        if commit and not refusee(commit, si_inconnu=False):  # une branche refusée (#81) n'est pas une expérience prête
             sorties.append(issue["number"])
     return sorties
 
@@ -352,6 +361,16 @@ def a_relire(issues: list[dict]) -> list[int]:
     return sorted(sorties)
 
 
+def proposition_refusee(config: dict, issue: dict) -> bool:
+    """Une proposition que `accorder` refusera toujours (#81) n'attend pas de relecture : elle ne retient pas la passe suivante."""
+    try:
+        spec = factory.lire_spec(issue.get("body") or "")
+    except ValueError:
+        return False
+    commit = factory.branche_existe(config["depot"], spec["branche"]) if spec else None
+    return bool(commit) and refusee(commit, si_inconnu=False)
+
+
 def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     """(les expériences prêtes pas encore passées au banc, les numéros de toutes les issues factory, fermées comprises, les
     propositions du researcher à relire)."""
@@ -360,13 +379,13 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
     nom_jeu = (jeux.charger(config)[0] or {}).get("nom")
     candidates, _ = factory.candidates(issues)
     par_numero = {i["number"]: i for i in issues}
-    pretes, relire = [], a_relire(issues)
+    pretes, relire = [], [n for n in a_relire(issues) if not proposition_refusee(config, par_numero[n])]
     lus = accords.lire(config)
     for exp in candidates:
         commit = factory.branche_existe(config["depot"], exp["branche"])
         if not commit:
             continue  # branche pas encore poussée : ni prête ni à relire
-        if materiel.refus_commit(commit):
+        if refusee(commit, si_inconnu=True):
             continue  # elle demande le décodage matériel (#81) : la file la refuse, elle ne la remplit pas
         if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
             relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas

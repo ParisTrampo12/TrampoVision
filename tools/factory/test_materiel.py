@@ -32,6 +32,9 @@ INTERDITS = [
     "await chromium.launch({ headless: true })",
     "providers=['DmlExecutionProvider', 'CPUExecutionProvider']",
     "core.compile_model(m, 'GPU')",
+    "core.compile_model(m)",
+    "core.compile_model(\n    m,\n    'AUTO',\n)",
+    "chromium.launch({ args: ['--disable-accelerated-video-decode'] });\nchromium.launch({ headless: true });",
     "YOLOX(f, backend='openvino', device='gpu')",
     "torch.device('cuda:0')",
     "InferenceSession.create(m, { executionProviders: ['webgpu'] })",
@@ -45,6 +48,7 @@ PERMIS = [
     "decoder.configure({ codec, hardwareAcceleration: 'prefer-software' })",
     "await chromium.launch({ headless: true, args: ['--disable-accelerated-video-decode'] })",
     "backend='onnxruntime', device='cpu'",
+    "core.compile_model(\n    m,\n    'CPU',\n)",
     "providers=['CPUExecutionProvider']",
     "const webgpu = 'gpu' in navigator; delegate: 'GPU'",
 ]
@@ -109,6 +113,15 @@ class Branches(unittest.TestCase):
         self.assertIn("tools/nommage/amont.py", refus)
         self.assertNotIn(str(self.racine), refus)
 
+    def test_protection_retiree(self):
+        garde = "c = lancer([\n  '--disable-accelerated-video-decode',\n  '--mute',\n])\n"
+        self.ecrire("navigateur.ts", garde)
+        self.git("update-ref", "refs/remotes/origin/main", self.valider())
+        self.ecrire("navigateur.ts", garde.replace("'--mute'", "'--muet'"))
+        self.assertIsNone(self.refus())
+        self.ecrire("navigateur.ts", garde.replace("  '--disable-accelerated-video-decode',\n", ""))
+        self.assertIn("protection retirée", self.refus())
+
     def test_attribut_binaire_ne_cache_rien(self):
         self.ecrire(".gitattributes", "*.py binary\n")
         self.ecrire("a.py", "++ x\n['-hwaccel', 'auto']\n")
@@ -156,7 +169,13 @@ class Crochet(unittest.TestCase):
             "ffmpeg -hwaccel auto -i a.mp4 -f null -",
             "make pose-bench",
             "make pose-eval FILE=a.mp4 GPU=1",
+            "make pose-eval FILE=a.mp4 GPU=0",
+            '$env:GPU = "1"; make pose-eval FILE=a.mp4',
             "PYTHONPATH=tools/reference python x.py",
+            'PYTHONPATH="$PYTHONPATH-x" python x.py',
+            "PYTHONPATH='x;$PYTHONPATH' python x.py",
+            '$env:PYTHONPATH = "tools/reference"; python x.py',
+            "Remove-Item Env:PYTHONPATH",
             "python -I x.py",
             "python3 -X utf8 -S x.py",
             "env -i python x.py",
@@ -167,7 +186,9 @@ class Crochet(unittest.TestCase):
             "make pose-bench CPU=1",
             "make pose-eval FILE=a.mp4",
             "ffmpeg -i a.mp4 -c:v libx264 b.mp4",
-            'PYTHONPATH="tools/reference;$PYTHONPATH" python -X utf8 tools/nommage/nommer.py --demande d --sortie s',
+            f'PYTHONPATH="tools/reference{os.pathsep}$PYTHONPATH" python -X utf8 tools/nommage/nommer.py --demande d --sortie s',
+            f'$env:PYTHONPATH = "x{os.pathsep}$env:PYTHONPATH"; python x.py',
+            "echo $env:PYTHONPATH",
             "python -m unittest discover -s tools/factory",
             "python -c 'import sys; print(1 - 2)'",
             "git push origin factory/essai",
@@ -179,11 +200,18 @@ class Crochet(unittest.TestCase):
         (self.dossier / "sain.py").write_text("cv2.VideoCapture('a.mp4')", encoding="utf-8")
         self.assertEqual(self.code("Bash", command="python essai.py --video a.mp4"), 2)
         self.assertEqual(self.code("Bash", command="python sain.py --video a.mp4"), 0)
+        (self.dossier / "a" / "b").mkdir(parents=True)
+        (self.dossier / "a" / "b" / "loin.py").write_text("['-hwaccel', 'auto']", encoding="utf-8")
+        for c in ("cd a/b && python loin.py", "cd a && cd b && python loin.py", 'cd "a" ; python b/loin.py', "make -C a/b loin.py"):
+            self.assertEqual(self.code("Bash", command=c), 2, c)
 
     def test_fichiers_ecrits(self):
         self.assertEqual(self.code("Write", file_path="a.py", content="['-hwaccel', 'auto']"), 2)
         self.assertEqual(self.code("Edit", file_path="a.py", old_string="x", new_string="h264_cuvid"), 2)
         self.assertEqual(self.code("Edit", file_path="a.py", old_string="h264_cuvid", new_string="h264"), 0)
+        garde = "args: ['--disable-accelerated-video-decode']"
+        self.assertEqual(self.code("Edit", file_path="a.ts", old_string=garde, new_string="args: []"), 2)
+        self.assertEqual(self.code("Edit", file_path="a.ts", old_string=garde, new_string=garde + ", x"), 0)
         self.assertEqual(self.code("Write", file_path="findings.md", content="-hwaccel : interdit"), 0)
 
     def test_appel_illisible_bloque(self):

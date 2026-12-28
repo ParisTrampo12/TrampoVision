@@ -65,22 +65,45 @@ REGLES = [
         ("carte graphique du navigateur", r"--(?:ignore-gpu-blocklist|enable-unsafe-webgpu|enable-gpu\b|use-(?:angle|gl)=(?!swiftshader|disabled))"),
         ("calcul sur carte graphique", r"\b(?:Dml|CUDA|Tensorrt|ROCM|MIGraphX)ExecutionProvider\b|\bdirectml\b|[\"']cuda(?::\d+)?[\"']|\.cuda\(\)"),
         ("calcul sur carte graphique", r"executionProviders[^\n]*[\"'](?:webgpu|webgl|webnn|dml|cuda)"),
-        ("calcul sur carte graphique", r"\bdevice(?:_name|_type)?[\"']?\s*[=:]\s*[\"'](?:gpu|dml|mps)|compile_model\([^\n]*[\"'](?:gpu|auto)|setUseOpenCL\(\s*True"),
+        ("calcul sur carte graphique", r"\bdevice(?:_name|_type)?[\"']?\s*[=:]\s*[\"'](?:gpu|dml|mps)|setUseOpenCL\(\s*True"),
     )
 ]  # fmt: skip
 # Chrome décode par le matériel dès qu'il le peut : le lancer demande l'option qui l'en empêche.
+# De même pour OpenVINO, qui choisit lui-même la carte graphique si l'appel ne nomme pas le processeur.
+COMPILE_OPENVINO = re.compile(r"\bcompile_model\s*\(")
 LANCE_CHROME = re.compile(r"\b(?:chromium|puppeteer)\s*\.\s*launch(?:PersistentContext)?\s*\(")
 # Une commande, en plus : les outils du dépôt qui prennent la carte graphique, et ce qui écarterait la garde de Python.
 REGLES_COMMANDE = [
-    ("carte graphique du navigateur", re.compile(r"\bGPU=[^\s0]|--gpu\b")),
+    ("carte graphique du navigateur", re.compile(r"\bGPU\s*=\s*[\"']?[^\s\"']|--gpu\b")),
     ("carte graphique du navigateur (pose-bench sans CPU=1)", re.compile(r"\bpose-bench\b(?!.*(?:\bCPU=1|--cpu\b))", re.S)),
-    ("garde de Python écartée (garder $PYTHONPATH)", re.compile(r"\bPYTHONPATH=(?!\S*\$\{?PYTHONPATH)|\bunset\s+[^\n;&|]*PYTHONPATH|\benv\s+-(?:i|u\s*PYTHONPATH)\b")),
+    ("garde de Python écartée", re.compile(r"\bunset\s+[^\n;&|]*PYTHONPATH|\benv\s+-(?:i|u\s*PYTHONPATH)\b|\bEnv:\\?PYTHONPATH(?!\s*=)(?=\s*(?:$|[;\n|]))(?<!\$env:PYTHONPATH)")),
     ("garde de Python écartée", re.compile(r"\bpy(?:thon[\d.]*)?(?:\.exe)?[\"']?(?:\s+-[XW]\s*\S+|\s+-(?!c\b|m\b|[XW])[a-zA-Z]+)*\s+-(?!c\b|m\b|[XW])[a-zA-Z]*[IES]")),
 ]  # fmt: skip
+AFFECTE_PYTHONPATH = re.compile(r"\bPYTHONPATH\s*=(?!=)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]*(?:;\$[^\s;&|]*)?)")
+RAPPEL_PYTHONPATH = re.compile(r"\$(?:PYTHONPATH|\{PYTHONPATH\}|env:PYTHONPATH|\{env:PYTHONPATH\})", re.I)
+# Les protections écrites dans le code : en retirer une est une demande de matériel.
+PROTECTIONS = (SANS_DECODAGE_CHROME, "VIDEO_ACCELERATION_NONE")
 # Un document ne s'exécute pas : il peut nommer ce qui est interdit.
 DOCUMENTS = (".md",)
 SCRIPTS = (".py", ".pyw", ".ps1", ".psm1", ".sh", ".bat", ".cmd", ".js", ".mjs", ".cjs", ".ts", ".mts", ".tsx", ".jsx", ".html", ".json", ".mk")
 SCRIPT_MAX = 2_000_000
+
+
+def _arguments(motif: re.Pattern, texte: str) -> list[str]:
+    """Les arguments de chaque appel trouvé (motif fini par « ( »), jusqu'à sa parenthèse fermante."""
+    sorties = []
+    for m in motif.finditer(texte):
+        ouvertes, fin = 1, m.end()
+        while fin < len(texte) and ouvertes:
+            ouvertes += {"(": 1, ")": -1}.get(texte[fin], 0)
+            fin += 1
+        sorties.append(texte[m.end() : fin])
+    return sorties
+
+
+def retraits(avant: str, apres: str) -> list[str]:
+    """Les protections que ce changement enlève."""
+    return [f"protection retirée (« {p} »)" for p in PROTECTIONS if avant.count(p) > apres.count(p)]
 
 
 def fautes(texte: str) -> list[str]:
@@ -89,7 +112,9 @@ def fautes(texte: str) -> list[str]:
     for nom, motif in REGLES:
         if nom not in sorties and (m := motif.search(texte)):
             sorties[nom] = f"{nom} (« {m.group(0)[:60]} »)"
-    if LANCE_CHROME.search(texte) and SANS_DECODAGE_CHROME not in texte:
+    if any('"CPU' not in x.upper().replace("'", '"') for x in _arguments(COMPILE_OPENVINO, texte)):
+        sorties["openvino"] = "compile_model sans nommer « CPU »"
+    if any(SANS_DECODAGE_CHROME not in x for x in _arguments(LANCE_CHROME, texte)):
         sorties["chrome"] = f"navigateur lancé sans --{SANS_DECODAGE_CHROME}"
     return list(sorties.values())
 
@@ -98,19 +123,20 @@ def fautes(texte: str) -> list[str]:
 
 
 def _git(racine: Path, *args: str) -> str:
+    import factory  # ici : factory importe ce module
+
     try:
-        r = subprocess.run(["git", "-C", str(racine), *args], capture_output=True, stdin=subprocess.DEVNULL, check=False, timeout=300,
-                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})  # fmt: skip
-    except (OSError, subprocess.TimeoutExpired) as e:
+        code, sortie, _ = factory.lancer(["git", "-C", str(racine), *args])  # délai tenu même si un petit-enfant de git reste en vie
+    except OSError as e:  # TimeoutError compris
         raise RuntimeError(f"contrôle du décodage : git {args[0]} ({type(e).__name__})") from None
-    if r.returncode:
+    if code:
         raise RuntimeError(f"contrôle du décodage : git {args[0]} a échoué")
-    return r.stdout.decode("utf-8", "replace")
+    return sortie
 
 
-def ajouts(diff: str) -> dict[str, str]:
-    """{fichier: lignes ajoutées} d'un diff sans contexte."""
-    sorties: dict[str, list[str]] = {}
+def changements(diff: str) -> dict[str, tuple[str, str]]:
+    """{fichier: (lignes retirées, lignes ajoutées)} d'un diff sans contexte."""
+    sorties: dict[str, tuple[list[str], list[str]]] = {}
     fichier, entete = None, True
     for ligne in diff.split("\n"):
         if ligne.startswith("diff --git "):
@@ -120,13 +146,17 @@ def ajouts(diff: str) -> dict[str, str]:
             fichier = nom.removeprefix("b/")
         elif ligne.startswith("@@"):
             entete = False
-        elif not entete and fichier and ligne.startswith("+"):
-            sorties.setdefault(fichier, []).append(ligne[1:])
-    return {f: "\n".join(l) for f, l in sorties.items()}
+        elif not entete and fichier and ligne[:1] in ("-", "+"):
+            sorties.setdefault(fichier, ([], []))[ligne[0] == "+"].append(ligne[1:])
+    return {f: ("\n".join(moins), "\n".join(plus)) for f, (moins, plus) in sorties.items()}
 
 
-def _refus(textes: dict[str, str]) -> str | None:
-    trouves = [f"{f} : {', '.join(x)}" for f, t in sorted(textes.items()) if not f.lower().endswith(DOCUMENTS) and "\0" not in t and (x := fautes(t))]
+def _refus(textes: dict[str, tuple[str, str]]) -> str | None:
+    trouves = [
+        f"{f} : {', '.join(x)}"
+        for f, (moins, plus) in sorted(textes.items())
+        if not f.lower().endswith(DOCUMENTS) and "\0" not in plus and (x := fautes(plus) + retraits(moins, plus))
+    ]
     if not trouves:
         return None
     return f"{REFUS}, accélération matérielle demandée dans " + " ; ".join(trouves[:5]) + (" ; …" if len(trouves) > 5 else "")
@@ -144,16 +174,16 @@ def refus_commit(commit: str, racine: Path = RACINE) -> str | None:
     except RuntimeError:
         _git(racine, "fetch", "--quiet", "origin")
     base = _git(racine, "merge-base", "origin/main", commit).strip()
-    return _refus(ajouts(_git(racine, *DIFF, base, commit, "--")))
+    return _refus(changements(_git(racine, *DIFF, base, commit, "--")))
 
 
 def refus_arbre(racine: Path) -> str | None:
     """La même chose pour un arbre de travail tel qu'il est sur le disque, fichiers modifiés ou pas encore suivis compris."""
     base = _git(racine, "merge-base", "origin/main", "HEAD").strip()
-    textes = ajouts(_git(racine, *DIFF, base, "--"))
+    textes = changements(_git(racine, *DIFF, base, "--"))
     for nom in _git(racine, "ls-files", "-z", "--others", "--exclude-standard", "--full-name", ":/").split("\0"):
         if nom:
-            textes[nom] = _lire(Path(_git(racine, "rev-parse", "--show-toplevel").strip()) / nom)
+            textes[nom] = ("", _lire(Path(_git(racine, "rev-parse", "--show-toplevel").strip()) / nom))
     return _refus(textes)
 
 
@@ -173,16 +203,37 @@ def _chemin(mot: str, dossier: Path) -> Path:
     return dossier / mot
 
 
+def _dossiers(commande: str, dossier: Path) -> list[Path]:
+    """Les dossiers où la commande peut chercher ses scripts : le sien, puis ceux où elle se place (cd, pushd, -C)."""
+    sorties = [dossier]
+    for m in re.finditer(r"(?:\b(?:cd|pushd|chdir|Set-Location|sl)(?:\s+(?:--|-P|-L|/d|-Path|-LiteralPath))?|\s-C)\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", commande):
+        sorties += [_chemin(m.group(1).strip("\"'"), d) for d in sorties[-4:]]
+    return sorties
+
+
+def _pythonpath_perdu(commande: str) -> bool:
+    """Vrai si une affectation de PYTHONPATH ne garde pas l'ancienne valeur comme entrée entière de la liste."""
+    for m in AFFECTE_PYTHONPATH.finditer(commande):
+        valeur = m.group(1)
+        entrees = [] if valeur.startswith("'") else valeur.strip('"').split(os.pathsep)
+        if not any(RAPPEL_PYTHONPATH.fullmatch(e.strip()) for e in entrees):
+            return True
+    return False
+
+
 def fautes_commande(commande: str, dossier: Path) -> list[str]:
     """Ce qu'une commande demande au matériel, elle-même ou par un script qu'elle nomme."""
     sorties = fautes(commande) + [nom for nom, motif in REGLES_COMMANDE if motif.search(commande)]
+    if _pythonpath_perdu(commande):
+        sorties.append(f'garde de Python écartée (écrire PYTHONPATH="<dossier>{os.pathsep}$PYTHONPATH")')
+    dossiers = _dossiers(commande, dossier)
     for mot in dict.fromkeys(re.split(r"[\s\"'`;|&<>()=]+", commande)):
         if not mot.lower().endswith(SCRIPTS):
             continue
         try:
-            f = _chemin(mot, dossier)
-            if f.is_file():
-                sorties += [f"{f.name} : {x}" for x in fautes(_lire(f))]
+            for f in dict.fromkeys(_chemin(mot, d) for d in dossiers):
+                if f.is_file():
+                    sorties += [f"{f.name} : {x}" for x in fautes(_lire(f))]
         except (OSError, ValueError):
             continue
     return sorties
@@ -198,7 +249,9 @@ def fautes_appel(appel: dict) -> list[str]:
         return []
     morceaux = [entree.get("content"), entree.get("new_string"), entree.get("new_source")]
     morceaux += [e.get("new_string") for e in entree.get("edits") or [] if isinstance(e, dict)]
-    return fautes("\n".join(str(m) for m in morceaux if m))
+    avant = [entree.get("old_string"), *(e.get("old_string") for e in entree.get("edits") or [] if isinstance(e, dict))]
+    texte = "\n".join(str(m) for m in morceaux if m)
+    return fautes(texte) + retraits("\n".join(str(m) for m in avant if m), texte)
 
 
 def crochet(entree: bytes) -> tuple[int, str]:

@@ -474,6 +474,16 @@ class Passe(unittest.TestCase):
             r = recherche.cmd_passe(self.config, R, essai=False, maintenant=datetime(2026, 12, 14, 18, 30), executer=executer)
         self.assertEqual((r["passe"]["issue"], r["passe"]["nouvelles"]), ("vide", []))
 
+    def test_une_proposition_refusee_ne_retient_pas_la_suite(self):
+        self.issues = [{"number": n, "title": "p", "state": "OPEN", "body": spec(f"factory/p{n}"), "labels": [{"name": "factory"}, {"name": "recherche"}]} for n in (41, 42)]
+        self.branches = {f"factory/p{n}": SHA for n in (41, 42)}
+        self.assertEqual(recherche.experiences(self.config)[2], [41, 42])
+        with mock.patch.object(recherche.materiel, "refus_commit", return_value="décodage logiciel seulement"):
+            self.assertEqual(recherche.experiences(self.config)[2], [])
+        with mock.patch.object(recherche.materiel, "refus_commit", side_effect=RuntimeError("git muet")):
+            self.assertEqual(recherche.experiences(self.config)[2], [41, 42])  # une branche illisible n'arrête rien
+            self.assertEqual(recherche.nouvelles(self.config, set(), self.issues), [41, 42])
+
     def test_sans_controle_d_envoi_aucune_passe(self):
         with mock.patch.object(recherche.envoi, "manque", return_value="contrôle d'envoi absent"):
             res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(2))
