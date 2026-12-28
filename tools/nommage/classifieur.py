@@ -172,25 +172,25 @@ class Avis:
 # --- la régression logistique ------------------------------------------------------------------------------------------------
 
 
-def _softmax(s: np.ndarray) -> np.ndarray:
+def softmax(s: np.ndarray) -> np.ndarray:
     p = np.exp(s - s.max(axis=1, keepdims=True))
     return p / p.sum(axis=1, keepdims=True)
 
 
-def _avec_constante(x: np.ndarray) -> np.ndarray:
+def avec_constante(x: np.ndarray) -> np.ndarray:
     return np.c_[x, np.ones(len(x))]
 
 
-def regresser(x: np.ndarray, y: np.ndarray, classes: int) -> np.ndarray:
+def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE) -> np.ndarray:
     """Les poids (traits + constante, classes) : descente accélérée à pas fixe, pénalité quadratique (faible sur la constante)."""
-    x = _avec_constante(x)
-    penalite = np.full((x.shape[1], 1), RIDGE)
-    penalite[-1] = RIDGE / 100
-    pas = 1 / (np.linalg.norm(x, 2) ** 2 / 2 + RIDGE)
+    x = avec_constante(x)
+    penalite = np.full((x.shape[1], 1), ridge)
+    penalite[-1] = ridge / 100
+    pas = 1 / (np.linalg.norm(x, 2) ** 2 / 2 + ridge)
     poids = elan = np.zeros((x.shape[1], classes))
     cible, t = np.eye(classes)[y], 1.0
     for _ in range(TOURS):
-        suivant = elan - pas * (x.T @ (_softmax(x @ elan) - cible) + penalite * elan)
+        suivant = elan - pas * (x.T @ (softmax(x @ elan) - cible) + penalite * elan)
         t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
         elan, poids, t = suivant + (t - 1) / t2 * (suivant - poids), suivant, t2
     return poids
@@ -211,20 +211,20 @@ class Classifieur:
                 y = np.array([classes.index(r) for r in reponses])
                 self.modeles[nom] = (classes, regresser(x[lignes], y, len(classes)))
 
-    def nommer(self, x: list[float], dites: list[dict], vol: dict | None = None) -> list[dict]:
-        """Les trois figures les plus probables, la meilleure d'abord. `dites` : les réponses des règles et de l'enchaînement."""
-        ligne = _avec_constante(np.array([x]))
-        chances = {nom: dict(zip(classes, _softmax(ligne @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
+    def valeurs(self, x: list[float], dites: list[dict], vol: dict | None = None) -> dict[tuple, tuple[dict, float]]:
+        """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles et
+        de l'enchaînement."""
+        ligne = avec_constante(np.array([x]))
+        chances = {nom: dict(zip(classes, softmax(ligne @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)
 
-        def valeur(k: tuple) -> float:
-            f = possibles[k]
+        def valeur(k: tuple, f: dict) -> float:
             v = FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f)
             return v + sum(math.log(max(PLANCHER, c.get(FACTEURS[nom](f), 0.0))) for nom, c in chances.items() if concerne(nom, f))
 
-        return [proposition(possibles[k]) for k in sorted(possibles, key=lambda k: (-valeur(k), str(k)))[:3]]
+        return {k: (f, valeur(k, f)) for k, f in possibles.items()}
 
 
 # --- la demande ----------------------------------------------------------------------------------------------------------------
@@ -240,29 +240,3 @@ def paires(notes: list[float], sauts: list[float]) -> list[tuple[int, int]]:
             pris_j.add(j)
             sortie.append((i, j))
     return sortie
-
-
-def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
-    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo."""
-    x, figures, vols = [], [], []
-    for v in demande.get("apprentissage") or []:
-        sauts = mesures.get(v["videoId"]) or []
-        lus = traits_video(sauts)
-        for i, j in paires([n["apexS"] for n in v["sauts"]], [s["apexS"] for s in sauts]):
-            if v["sauts"][i]["etat"] == "figure":
-                x.append(lus[j])
-                figures.append(v["sauts"][i]["figure"])
-                vols.append(sauts[j]["vol"])
-    modele = Classifieur(x, figures, vols) if len(figures) >= MINIMUM else None
-    videos = {}
-    for v in demande["videos"]:
-        sauts = mesures.get(v["videoId"])
-        if sauts is None:
-            continue
-        videos[v["videoId"]] = {
-            "sauts": [
-                {"apexS": s["apexS"], "propositions": modele.nommer(t, [s["regles"], *s["ensemble"]], s["vol"]) if modele else s["ensemble"]}
-                for s, t in zip(sauts, traits_video(sauts))
-            ]
-        }
-    return {"videos": videos}

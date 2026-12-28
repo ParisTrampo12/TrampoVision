@@ -1,0 +1,173 @@
+"""La série décodée d'un bout à l'autre (E3, #53) : une figure part de la position où la précédente est arrivée.
+
+Quatre positions sur la toile : debout, assis, dos, ventre. Les notes d'apprentissage disent la position avant et après chaque figure ; une
+régression apprend à la reconnaître à la posture du corps juste avant, pendant et juste après le contact (src/eval/bedPosture.ts). La suite
+de figures retenue est celle qui va le mieux à la fois avec chaque saut, avec chaque contact, et d'un saut au suivant (programmation
+dynamique, exacte). Un enchaînement impossible coûte sans être interdit : un saut a pu être manqué ou mal noté.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from classifieur import MINIMUM, Classifieur, avec_constante, cote, nombre, paires, proposition, regresser, softmax, traits_video
+
+POSITIONS = ("debout", "assis", "dos", "ventre")
+CONTACT_S = 1.0  # contact le plus long entre deux sauts qui se suivent ; au-delà, l'athlète a pu se relever
+ECART_S = 2.5  # entre deux sommets, quand le départ ou la réception n'est pas connu
+FENETRES, MESURES = 3, 17  # par contact et par côté, comme src/eval/bedPosture.ts
+COTES = (0, 4, 8)  # les mesures qui changent de signe selon le côté où l'athlète regarde
+RIDGE_CONTACT = 3.0
+POIDS_CONTACT = 2.0  # de chaque bout d'une figure
+RUPTURE = 1.5  # ce que coûte une position qui ne suit pas
+RARETE = 0.5  # part de la fréquence des positions retirée : le classifieur la compte déjà, et une posture illisible ne doit pas dire « debout »
+PLANCHER = 0.003
+
+SIMPLES = {  # (départ, arrivée) des figures simples du site
+    "assis": ("debout", "assis"),
+    "demi-vrille-assis": ("debout", "assis"),
+    "dos": ("debout", "dos"),
+    "demi-vrille-dos": ("debout", "dos"),
+    "ventre": ("debout", "ventre"),
+    "demi-vrille-ventre": ("debout", "ventre"),
+    "assis-debout": ("assis", "debout"),
+    "assis-demi-vrille-debout": ("assis", "debout"),
+    "dos-debout": ("dos", "debout"),
+    "dos-demi-vrille-debout": ("dos", "debout"),
+    "ventre-debout": ("ventre", "debout"),
+    "ventre-demi-vrille-debout": ("ventre", "debout"),
+    "ecart": ("debout", "debout"),
+}
+AUTRE_FACE = {"dos": "ventre", "ventre": "dos"}
+
+
+def passages(f: dict) -> list[tuple[str, str]]:
+    """Les (départ, arrivée) possibles d'une figure."""
+    if f["simple"]:
+        connu = SIMPLES.get(f["simple"])
+        return [connu] if connu else [(a, b) for a in POSITIONS for b in POSITIONS]
+    quarts = (f["quarts"] or 0) % 4
+    if quarts == 0:
+        return [("debout", "debout")]
+    if quarts == 2:
+        return [("assis", "ventre"), ("assis", "dos"), ("ventre", "dos"), ("dos", "ventre")]
+    # Un quart de tour vers l'avant, en plus des tours entiers, mène de debout au ventre et du dos à debout ; trois quarts, l'inverse.
+    vers_avant = quarts if f["sens"] == "front" else 4 - quarts
+    arrivee, depart = ("ventre", "dos") if vers_avant == 1 else ("dos", "ventre")
+    if f["demi"] % 2:  # une demi-vrille retourne le corps, avant ou après le salto
+        return [("debout", arrivee), ("debout", AUTRE_FACE[arrivee]), (depart, "debout"), (AUTRE_FACE[depart], "debout")]
+    return [("debout", arrivee), (depart, "debout")]
+
+
+def se_suivent(a: dict, b: dict) -> bool:
+    fin, debut = a["traits"]["timing"].get("landingTimeS"), b["traits"]["timing"].get("takeoffTimeS")
+    return debut - fin < CONTACT_S if fin is not None and debut is not None else b["apexS"] - a["apexS"] < ECART_S
+
+
+def posture(saut: dict | None, bout: str) -> list[float]:
+    """Les mesures de `bout` (takeoff ou landing), du côté où l'athlète regarde ; des zéros si elles manquent."""
+    fenetres = (saut.get("postures") or {}).get(bout) if saut else None
+    if not fenetres:
+        return [0.0] * (FENETRES * MESURES)
+    return [nombre(v) * (cote(saut) if k in COTES else 1.0) for fenetre in fenetres for k, v in enumerate(fenetre)]
+
+
+def contacts(sauts: list[dict]) -> list[tuple[list[float], list[float]]]:
+    """(arrivée du saut d'avant, départ du saut d'après) autour de chaque saut : `[i][1]` est le départ du saut i, `[i + 1][0]` son arrivée.
+    Quand deux sauts se suivent, c'est le même contact, lu des deux côtés."""
+    sortie = []
+    for i in range(len(sauts) + 1):
+        avant, apres = sauts[i - 1] if i else None, sauts[i] if i < len(sauts) else None
+        if avant and apres and not se_suivent(avant, apres):
+            sortie.append((posture(avant, "landing") + posture(None, ""), posture(None, "") + posture(apres, "takeoff")))
+        else:
+            lu = posture(avant, "landing") + posture(apres, "takeoff")
+            sortie.append((lu, lu))
+    return sortie
+
+
+class Contacts:
+    """La position sur la toile, apprise de la posture autour du contact."""
+
+    def __init__(self, x: list[list[float]], y: list[str]):
+        self.classes, self.poids = sorted(set(y)), None
+        self.part = {e: (y.count(e) + 0.5) / (len(y) + 2) for e in POSITIONS}
+        if len(self.classes) > 1:
+            rangs = np.array([self.classes.index(v) for v in y])
+            self.poids = regresser(np.array(x), rangs, len(self.classes), RIDGE_CONTACT)
+
+    def valeurs(self, x: list[float]) -> dict[str, float]:
+        """Ce que vaut chaque position : sa log-probabilité, moins une part de ce que vaut sa fréquence seule."""
+        if self.poids is None:
+            return dict.fromkeys(POSITIONS, 0.0)
+        p = dict(zip(self.classes, softmax(avec_constante(np.array([x])) @ self.poids)[0]))
+        return {e: POIDS_CONTACT * (math.log(max(PLANCHER, p.get(e, 0.0))) - RARETE * math.log(self.part[e])) for e in POSITIONS}
+
+
+def relier(m: dict[str, float], suivent: bool) -> dict[str, float]:
+    """Ce que vaut chaque position de l'autre côté d'un contact. Deux sauts qui ne se suivent pas : on ne sait rien de l'un à l'autre."""
+    haut = max(m.values())
+    return {e: max(v, haut - RUPTURE) if suivent else haut for e, v in m.items()}
+
+
+def decoder(sauts: list[dict], figures: list[dict[tuple, tuple[dict, float]]], modele: Contacts) -> list[list[dict]]:
+    """Les trois meilleures figures de chaque saut, chacune notée par la meilleure série qui la contient. `figures` : par saut,
+    {clé: (figure, valeur)}."""
+    n, lus = len(sauts), contacts(sauts)
+    arcs = []
+    for i, possibles in enumerate(figures):
+        depart, arrivee = modele.valeurs(lus[i][1]), modele.valeurs(lus[i + 1][0])
+        arcs.append([(k, a, b, v + depart[a] + arrivee[b]) for k, (f, v) in possibles.items() for a, b in passages(f)])
+    suivent = [se_suivent(a, b) for a, b in zip(sauts, sauts[1:])]
+    zero, rien = dict.fromkeys(POSITIONS, 0.0), dict.fromkeys(POSITIONS, -math.inf)
+    avant, apres = [zero], [zero] * (n + 1)
+    for i in range(n):
+        m = dict(rien)
+        for _, a, b, v in arcs[i]:
+            m[b] = max(m[b], avant[i][a] + v)
+        avant.append(relier(m, i + 1 < n and suivent[i]))
+    for i in range(n - 1, -1, -1):
+        m = dict(rien)
+        for _, a, b, v in arcs[i]:
+            m[a] = max(m[a], apres[i + 1][b] + v)
+        apres[i] = relier(m, i > 0 and suivent[i - 1])
+    sortie = []
+    for i in range(n):
+        notes: dict[tuple, float] = {}
+        for k, a, b, v in arcs[i]:
+            notes[k] = max(notes.get(k, -math.inf), avant[i][a] + v + apres[i + 1][b])
+        sortie.append([proposition(figures[i][k][0]) for k in sorted(notes, key=lambda k: (-notes[k], str(k)))[:3]])
+    return sortie
+
+
+def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
+    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo."""
+    x, figures, vols, postures, positions = [], [], [], [], []
+    for v in demande.get("apprentissage") or []:
+        sauts = mesures.get(v["videoId"]) or []
+        lus, touches = traits_video(sauts), contacts(sauts)
+        for i, j in paires([n["apexS"] for n in v["sauts"]], [s["apexS"] for s in sauts]):
+            if v["sauts"][i]["etat"] != "figure":
+                continue
+            f = v["sauts"][i]["figure"]
+            x.append(lus[j])
+            figures.append(f)
+            vols.append(sauts[j]["vol"])
+            if len(possibles := passages(f)) == 1:
+                postures += [touches[j][1], touches[j + 1][0]]
+                positions += possibles[0]
+    modele = Classifieur(x, figures, vols) if len(figures) >= MINIMUM else None
+    toile = Contacts(postures, positions)
+    videos = {}
+    for v in demande["videos"]:
+        sauts = mesures.get(v["videoId"])
+        if sauts is None:
+            continue
+        if modele:
+            valeurs = [modele.valeurs(t, [s["regles"], *s["ensemble"]], s["vol"]) for s, t in zip(sauts, traits_video(sauts))]
+            noms = decoder(sauts, valeurs, toile)
+        else:
+            noms = [s["ensemble"] for s in sauts]
+        videos[v["videoId"]] = {"sauts": [{"apexS": s["apexS"], "propositions": p} for s, p in zip(sauts, noms)]}
+    return {"videos": videos}

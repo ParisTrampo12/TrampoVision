@@ -1,6 +1,7 @@
 import { seriesRecords } from '../dataset/seriesRecords';
 import { flightAt } from '../ultra/classifier';
 import { routineOfTrack } from '../ultra/fromTrack';
+import { bedPostures } from './bedPosture';
 import { hasPiste, propositionOf } from './notationPistes';
 import { namedByBoth } from './routineNames';
 
@@ -8,7 +9,12 @@ import { namedByBoth } from './routineNames';
 export function jumpTraits(series: string, videoId: string): object[] {
   const { records, track, result } = seriesRecords(series, videoId);
   const routine = routineOfTrack(track, result);
-  return records.map((r) => {
+  const postures = bedPostures(
+    track.frames,
+    track.fps,
+    records.map((r) => r.timestamps),
+  );
+  return records.map((r, i) => {
     const { elementId: _, ...regles } = propositionOf(r.prediction);
     const { apexS } = r.timestamps;
     const vol = routine && flightAt(routine, apexS);
@@ -19,6 +25,7 @@ export function jumpTraits(series: string, videoId: string): object[] {
       vol,
       traits: r.features,
       suite: r.sequence,
+      postures: postures[i],
     };
   });
 }

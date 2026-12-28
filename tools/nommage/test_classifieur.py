@@ -4,6 +4,7 @@ import unittest
 
 import classifieur as c
 import nommer
+import serie
 
 TENDU = {"quarts": 0, "sens": None, "demi": 0, "position": "straight", "simple": None}
 ARRIERE = {"quarts": 4, "sens": "back", "demi": 0, "position": "tuck", "simple": None}
@@ -60,7 +61,7 @@ def situation() -> tuple[dict, dict]:
 class TestClassifieur(unittest.TestCase):
     def test_apprend_ce_que_les_regles_manquent(self):
         demande, mesures = situation()
-        sauts = c.repondre(demande, mesures)["videos"]["v10"]["sauts"]
+        sauts = serie.repondre(demande, mesures)["videos"]["v10"]["sauts"]
         self.assertEqual([s["apexS"] for s in sauts], [1, 2.5, 4])
         self.assertEqual([s["propositions"][0] for s in sauts], [c.proposition(f) for f in (TENDU, ARRIERE, ASSIS)])
         self.assertTrue(all(len(s["propositions"]) == 3 for s in sauts))
@@ -68,41 +69,40 @@ class TestClassifieur(unittest.TestCase):
     def test_meme_demande_meme_reponse(self):
         demande, mesures = situation()
         avant = copy.deepcopy(demande)
-        self.assertEqual(json.dumps(c.repondre(demande, mesures)), json.dumps(c.repondre(demande, mesures)))
+        self.assertEqual(json.dumps(serie.repondre(demande, mesures)), json.dumps(serie.repondre(demande, mesures)))
         self.assertEqual(demande, avant)
 
     def test_sans_assez_de_notes_les_regles(self):
         demande, mesures = situation()
         demande["apprentissage"] = demande["apprentissage"][:2]
         mesures["v10"][2].update(regles={}, ensemble=[])
-        propositions = [s["propositions"] for s in c.repondre(demande, mesures)["videos"]["v10"]["sauts"]]
+        propositions = [s["propositions"] for s in serie.repondre(demande, mesures)["videos"]["v10"]["sauts"]]
         self.assertEqual(propositions, [[REGLES_TENDU], [REGLES_TENDU], []])
 
     def test_seules_les_figures_notees_apprennent(self):
         demande, mesures = situation()
         for v in demande["apprentissage"]:
             v["sauts"] = [{"apexS": n["apexS"], "etat": "neutre" if i % 2 else "rate"} for i, n in enumerate(v["sauts"])]
-        self.assertEqual(c.repondre(demande, mesures)["videos"]["v10"]["sauts"][0]["propositions"], [REGLES_TENDU])
+        self.assertEqual(serie.repondre(demande, mesures)["videos"]["v10"]["sauts"][0]["propositions"], [REGLES_TENDU])
 
     def test_video_non_lue_absente(self):
         demande, mesures = situation()
         del mesures["v10"], mesures["v3"]
-        self.assertEqual(c.repondre(demande, mesures), {"videos": {}})
+        self.assertEqual(serie.repondre(demande, mesures), {"videos": {}})
 
     def test_figure_des_regles_hors_catalogue_reste_possible(self):
         demande, mesures = situation()
         double = {"somersaults": 2, "direction": "back", "halfTwists": 0, "position": "pike"}
         x, figures = [[0.0]] * 4, [TENDU, TENDU, ARRIERE, ARRIERE]
-        noms = c.Classifieur(x, figures).nommer([0.0], [double])
-        self.assertIn(c.proposition(c.figure_des_regles(double)), noms)
+        self.assertIn((8, "back", 0, "pike"), c.Classifieur(x, figures).valeurs([0.0], [double]))
 
     def test_l_enchainement_tranche_ce_que_les_traits_ne_voient_pas(self):
         vrille = {**TENDU, "demi": 2}
         figures = [TENDU] * 6 + [vrille] * 6
         vols = [vol()] * 6 + [vol(demi=2)] * 6
         modele = c.Classifieur([[0.0]] * 12, figures, vols)
-        self.assertEqual(modele.nommer([0.0], [], vol(demi=2))[0], c.proposition(vrille))
-        self.assertEqual(modele.nommer([0.0], [], vol())[0], c.proposition(TENDU))
+        meilleure = lambda v: max(modele.valeurs([0.0], [], v).values(), key=lambda fv: fv[1])[0]  # noqa: E731
+        self.assertEqual([meilleure(vol(demi=2)), meilleure(vol())], [vrille, TENDU])
 
     def test_un_avis_souvent_faux_ne_pese_pas(self):
         vrille = {**TENDU, "demi": 2}

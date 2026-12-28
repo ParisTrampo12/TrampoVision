@@ -60,6 +60,11 @@ La réponse donne **tous** les sauts que la chaîne voit, avec trois proposition
 
 Sur `main` : les règles actuelles de l'appli (`scripts/nommage-regles.ts`), le point de départ E0. Elles n'apprennent rien.
 
+Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
+figure part de la position (debout, assis, dos, ventre) où la précédente est arrivée. Cette position s'apprend des notes elles-mêmes, qui la
+disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
+enchaînement impossible coûte sans être interdit.
+
 ## `amont.py` : l'étage « amont » seulement
 
 ```

@@ -3,8 +3,8 @@
     python nommer.py --demande <demande.json> --sortie <predictions.json>
 
 scripts/nommage-traits.ts relance l'appli sur les poses et rend ce qu'elle mesure de chaque saut, avec ce que dit l'enchaînement entier
-du mode ultra (#54) ; classifieur.py apprend des notes de la demande et nomme (E2, #53). Sans assez de notes, les règles complétées par
-l'enchaînement (#63) restent.
+du mode ultra (#54) ; classifieur.py apprend des notes de la demande à reconnaître un saut (E2, #53) et serie.py nomme la série entière, d'un
+contact avec la toile au suivant (E3). Sans assez de notes, les règles complétées par l'enchaînement (#63) restent.
 """
 
 import argparse
@@ -18,7 +18,7 @@ from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même calcul à chaque fois, et sans prendre tout le poste
 import paquet  # noqa: E402
-from classifieur import repondre  # noqa: E402
+from serie import repondre  # noqa: E402
 
 PROCESSUS = 6  # lectures en même temps, au plus
 
