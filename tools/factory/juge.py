@@ -35,6 +35,7 @@ import accords  # noqa: E402
 import factory  # noqa: E402
 import figures  # noqa: E402
 import jeux  # noqa: E402
+import materiel  # noqa: E402
 import suivi  # noqa: E402
 
 NOMMER = Path("tools") / "nommage" / "nommer.py"
@@ -58,8 +59,8 @@ class Echec(Exception):
 
 def executer(cmd: list[str], racine: Path, delai_s: float) -> int | None:
     """Le code de sortie, ou None au-delà du délai (tout l'arbre de processus est alors arrêté). La configuration de la factory
-    n'est pas donnée à l'expérience."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("TRAMPOVISION_FACTORY")}
+    n'est pas donnée à l'expérience, et la vidéo s'y décode par le processeur (#81)."""
+    env = materiel.env_logiciel({k: v for k, v in os.environ.items() if not k.startswith("TRAMPOVISION_FACTORY")})
     p = subprocess.Popen(cmd, cwd=racine, stdin=subprocess.DEVNULL, env=env, start_new_session=os.name != "nt")
     try:
         return p.wait(timeout=delai_s)
@@ -84,6 +85,18 @@ def delai_s(config: dict) -> float:
 
 def python(config: dict) -> list[str]:
     return [str(config.get("python") or sys.executable), "-X", "utf8"]
+
+
+def controler_decodage(config: dict, *racines: Path | None) -> None:
+    """Avant tout calcul (#81) : rien dans ces arbres ne demande le matériel, et la garde du décodage logiciel est en place."""
+    try:
+        for racine in filter(None, racines):
+            if refus := materiel.refus_arbre(racine):
+                raise Echec(refus)
+    except RuntimeError as e:
+        raise Echec(str(e), poste=True) from None
+    if manque := materiel.manque_python(python(config)):
+        raise Echec(manque, poste=True)
 
 
 # --- nommer -------------------------------------------------------------------------------------------------------------
@@ -413,6 +426,7 @@ def main() -> None:
         if not a.scelle:
             sys.exit("test : --scelle, le dossier scellé")
         try:
+            controler_decodage(config, a.racine, a.racine_amont)
             print(json.dumps(tester(config, a.racine, a.scelle, racine_amont=a.racine_amont), ensure_ascii=False, indent=1))
         except (Echec, accords.Refus, jeux.Erreur, OSError) as e:
             sys.exit(str(e))
@@ -421,6 +435,7 @@ def main() -> None:
         sys.exit("juger : --sortie")
     a.sortie.mkdir(parents=True, exist_ok=True)
     try:
+        controler_decodage(config, a.racine.resolve())
         r = juger(config, a.racine.resolve(), a.sortie.resolve(), a.etage, a.but)
     except Echec as e:
         factory.ecrire_json(a.sortie / "cause.json", {"cause": str(e), "poste": e.poste})

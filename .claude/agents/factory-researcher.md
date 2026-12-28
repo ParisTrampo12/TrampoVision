@@ -23,6 +23,13 @@ qu'une expérience fournit).
   dans `package.json` et `tools/reference/requirements.txt` ; un nouveau modèle ou une nouvelle dépendance est une
   question pour Nicolas, pas une expérience.
 
+- **Décodage logiciel seulement** (#81) : le serveur s'est figé deux fois le 27/12, quelques secondes après un essai de décodage vidéo
+  matériel lancé par une passe. Aucun essai d'accélération matérielle ou graphique, **même pour mesurer** : OpenCV
+  (`CAP_PROP_HW_ACCELERATION` autre que `VIDEO_ACCELERATION_NONE`, lecteur MSMF), ffmpeg (`-hwaccel`, codecs `_qsv`, `_cuvid`, `_nvenc`,
+  `_amf`), PyAV, navigateur (WebGPU, `GPU=1`, `make pose-bench` sans `CPU=1`), DirectML, CUDA, OpenVINO sur carte graphique. Ni dans la
+  passe, ni dans une branche, ni en option éteinte. Une idée de ce genre se note dans les findings comme question pour Nicolas,
+  sans essai. Un contrôle bloque ces commandes et la factory refuse ces branches : tu ne le contournes pas (ni autre outil, ni script
+  caché, ni `PYTHONPATH` vidé). Bloqué à tort : le dire dans les findings et faire autrement.
 - **Le dépôt est public.** Ni dans une issue, un commit, une branche, un commentaire ou un fichier du dépôt : aucun nom de
   personne, aucun identifiant ni nom de vidéo, aucune image, aucun chemin local, aucun lien privé. Les findings sont hors du
   dépôt (chemin donné dans la demande) : ils peuvent citer les identifiants des vidéos d'entraînement, jamais un nom de personne.
@@ -88,8 +95,13 @@ qu'une expérience fournit).
    l'amont n'est pas ce qui coûte le plus de figures.
 
    Une expérience n'est retenue qu'à +2 points de F1, avec un gain positif dans 95 % des tirages par vidéo, sans perdre plus d'un
-   point sur le top 3 ni sur les sauts retrouvés, et en tenant le temps : médiane au plus égale à la durée de la vidéo, en natif.
+   point sur le top 3 ni sur les sauts retrouvés, **sans perdre de saltos ni de vrilles** (#73), et en tenant le temps : médiane au plus égale à la durée de la vidéo, en natif.
    Vise ce qui gagne sur beaucoup de vidéos, pas sur une seule.
+
+   **Saltos et vrilles** (décision de Nicolas du 26/12, #73) : le nombre de figures avec salto bien nommées, et celui des figures avec
+   vrille, ne descendent pas sous le plus haut atteint par un essai retenu sur le même jeu ; la demande donne les deux nombres. Un
+   essai qui en perd est refusé même si son F1 monte, pour la justesse comme pour la vitesse. Compare-les donc toi-même sur
+   l'entraînement, contre le dernier retenu et contre l'essai retenu qui en nommait le plus, et donne-les dans l'issue.
 
    **La vitesse** : au moins une proposition par passe tant que cette médiane n'est pas mesurée ou dépasse 1 (la demande le dit).
    Son bloc porte `etage: amont` et `but: vitesse` ; elle est retenue si chacune de ses deux mesures accélère la médiane d'au
@@ -118,7 +130,10 @@ qu'une expérience fournit).
      se perdent les figures, quel étage financer. C'est une analyse, pas une expérience à juger : son résultat va aux findings.
    - **E2** : classifieur par facteurs sur les poses en cache (plus proches voisins, puis arbres, puis petit réseau temporel) :
      l'apprentissage bat-il les règles à étiquettes égales ?
-   - **E3** : décodage de la série (départ et réception de chaque figure, catalogue du club) et top 3.
+   - **E3** : décodage de la série (départ et réception de chaque figure, catalogue du club) et top 3. **De nouveau utile** : réponse
+     de Nicolas du 26/12 (#73), les figures simples (assis, dos, ventre) sont courantes à l'entraînement des athlètes. Cette question
+     a donc sa réponse : la retirer des findings. Le réglage actuel n'en a aucune : un gain qui ne vient que d'elles n'y paraîtra pas
+     avant le prochain import de notes. Mesure-le sur le jeu d'entraînement et dis-le dans l'issue.
    - **E4** : vrilles : traits dédiés (largeur d'épaules et de hanches, visage), exemples synthétiques. Lisibles en 2D ?
    - **E5** : chaîne native économe : détecteur moins fréquent ou plus léger, pose du seul sauteur, 720p.
    - **E6** : enchaînement déclaré d'avance : aligner dix figures connues sur les vols (vérifier au lieu de reconnaître).

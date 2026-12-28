@@ -52,6 +52,11 @@ def setUpModule():
     p = mock.patch.object(recherche.envoi, "manque", return_value=None)
     p.start()
     unittest.addModuleCleanup(p.stop)
+    # Le contrôle du décodage aussi (test_materiel.py) : les commits de ces tests n'existent pas.
+    for nom in ("refus_commit", "manque_crochet"):
+        p = mock.patch.object(recherche.materiel, nom, return_value=None)
+        p.start()
+        unittest.addModuleCleanup(p.stop)
 
 
 class Decider(unittest.TestCase):
@@ -130,6 +135,22 @@ class Reglage(unittest.TestCase):
             retenu.write_text("{", encoding="utf-8")
             self.assertIsNone(recherche.mediane_retenue(config))
 
+    def test_garde_fou_des_saltos_et_vrilles_dans_la_demande(self):
+        with tempfile.TemporaryDirectory() as d:
+            config, d = {"chemin": "c.json", "donnees": Path(d)}, Path(d)
+            self.assertIn("est refusé, même si son F1 monte", recherche.demande(config, R, Path("f.md"), []))
+            faits = {}
+            for n, saltos in ((1, 4), (2, 1)):
+                (d / f"s{n}").mkdir()
+                e = {"salto_ok": saltos, "salto_n": 19, "vrille_ok": saltos, "vrille_n": 12}
+                factory.ecrire_json(d / f"s{n}" / "score.json", {"effectifs": e})
+                factory.ecrire_json(d / f"s{n}" / "resultat.json", {"at": "2027", "decision": {"retenue": True}, "score": {"effectifs": e}})
+                faits[f"{n}@c@j"] = str(d / f"s{n}")
+            factory.ecrire_json(d / "faits-figures.json", faits)
+            factory.ecrire_json(d / "champion-figures.json", {"jeu": "j", "score_json": str(d / "s2" / "score.json")})
+            texte = recherche.demande(config, R, Path("f.md"), [])
+            self.assertIn("au moins 4 figures avec salto bien nommées sur 19 et 4 figures avec vrille bien nommées sur 12", texte)
+
     def test_critere_d_arret_apres_cinq_nommages_sans_gain(self):
         with tempfile.TemporaryDirectory() as d:
             config, faits = {"chemin": "c.json", "donnees": Path(d)}, {}
@@ -153,10 +174,10 @@ class Reglage(unittest.TestCase):
             self.assertIn("entrainement.json", recherche.demande(config, R, Path("f.md"), []))
 
     def test_commande(self):
-        cmd = recherche.commande({**R, "commande": ["claude-introuvable", "--x"], "modele": "opus"}, "-demande")
+        cmd = recherche.commande({**R, "commande": ["claude-introuvable", "--x"], "modele": "opus"}, "-demande", Path("reglages.json"))
         self.assertEqual(
             cmd,
-            ["claude-introuvable", "--x", "--agent", "factory-researcher", "--permission-mode", "bypassPermissions", "--model", "opus", "-p", "--", "-demande"],
+            ["claude-introuvable", "--x", "--agent", "factory-researcher", "--permission-mode", "bypassPermissions", "--settings", "reglages.json", "--model", "opus", "-p", "--", "-demande"],
         )
 
 
@@ -438,6 +459,31 @@ class Passe(unittest.TestCase):
             fichiers = factory.fichiers_suivi(self.config)
         self.assertIn("Questions pour Nicolas", fichiers["research-agent/findings.md"])
 
+    def test_sans_controle_du_decodage_aucune_passe(self):
+        with mock.patch.object(recherche.materiel, "manque_crochet", return_value="contrôle du décodage sans effet"):
+            r = recherche.cmd_passe(self.config, R, essai=False, maintenant=datetime(2026, 12, 14, 18, 30), executer=self.fail)
+        self.assertEqual((r["lancer"], r["raison"]), (False, "contrôle du décodage sans effet"))
+
+    def test_une_branche_refusee_ne_compte_pas(self):
+        def executer(cmd, *a, **k):
+            reglages = json.loads(Path(cmd[cmd.index("--settings") + 1]).read_text(encoding="utf-8"))
+            self.assertIn("crochet", reglages["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+            return self.executer_qui_prepare(41)(cmd, *a, **k)
+
+        with mock.patch.object(recherche.materiel, "refus_commit", return_value="décodage logiciel seulement"):
+            r = recherche.cmd_passe(self.config, R, essai=False, maintenant=datetime(2026, 12, 14, 18, 30), executer=executer)
+        self.assertEqual((r["passe"]["issue"], r["passe"]["nouvelles"]), ("vide", []))
+
+    def test_une_proposition_refusee_ne_retient_pas_la_suite(self):
+        self.issues = [{"number": n, "title": "p", "state": "OPEN", "body": spec(f"factory/p{n}"), "labels": [{"name": "factory"}, {"name": "recherche"}]} for n in (41, 42)]
+        self.branches = {f"factory/p{n}": SHA for n in (41, 42)}
+        self.assertEqual(recherche.experiences(self.config)[2], [41, 42])
+        with mock.patch.object(recherche.materiel, "refus_commit", return_value="décodage logiciel seulement"):
+            self.assertEqual(recherche.experiences(self.config)[2], [])
+        with mock.patch.object(recherche.materiel, "refus_commit", side_effect=RuntimeError("git muet")):
+            self.assertEqual(recherche.experiences(self.config)[2], [41, 42])  # une branche illisible n'arrête rien
+            self.assertEqual(recherche.nouvelles(self.config, set(), self.issues), [41, 42])
+
     def test_sans_controle_d_envoi_aucune_passe(self):
         with mock.patch.object(recherche.envoi, "manque", return_value="contrôle d'envoi absent"):
             res = recherche.cmd_passe(self.config, R, essai=False, maintenant=LUNDI_20H, executer=self.executer_qui_prepare(2))
@@ -559,6 +605,13 @@ class Accorder(unittest.TestCase):
         self.assertEqual(accords.lire(self.config), [])
         self.assertNotIn("edit", [a[1] for a in self.appels if len(a) > 1])
 
+    def test_demande_de_decodage_materiel_jamais_accordee(self):
+        for effet in ({"return_value": "décodage logiciel seulement"}, {"side_effect": RuntimeError("git muet")}):
+            with mock.patch.object(factory.materiel, "refus_commit", **effet), self.assertRaises(accords.Refus):
+                self.accorder()
+        self.assertEqual(accords.lire(self.config), [])
+        self.assertNotIn("edit", [a[1] for a in self.appels if len(a) > 1])
+
     def test_un_accord_a_la_fois(self):
         with accords.verrou_accord(self.config), self.assertRaises(accords.Refus):
             self.accorder()
@@ -643,7 +696,7 @@ class Executer(unittest.TestCase):
     def lancer(self, code: str, delai_s: int) -> tuple[int | None, str]:
         with tempfile.TemporaryDirectory() as tmp:
             journal = Path(tmp) / "passe.log"
-            cmd = recherche.commande({**R, "commande": [sys.executable, "-c", code]}, "demande")
+            cmd = recherche.commande({**R, "commande": [sys.executable, "-c", code]}, "demande", Path("reglages.json"))
             retour = recherche.executer(cmd, Path(tmp), journal, delai_s, "config.json")
             return retour, journal.read_text(encoding="utf-8")
 
@@ -678,7 +731,7 @@ class Agent(unittest.TestCase):
         agent = Path(__file__).resolve().parents[2] / ".claude" / "agents" / f"{R['agent']}.md"
         texte = agent.read_text(encoding="utf-8")
         self.assertIn(f"name: {R['agent']}", texte)
-        for regle in ("public", "upstream", "Questions pour Nicolas", "make check", "claude:ok", "entrainement.json", "test scellé", "etage: nommage", "Critère d'arrêt", *(f"**E{n}**" for n in range(7))):
+        for regle in ("public", "upstream", "Questions pour Nicolas", "make check", "claude:ok", "entrainement.json", "test scellé", "etage: nommage", "Critère d'arrêt", "sans perdre de saltos ni de vrilles", *(f"**E{n}**" for n in range(7))):
             self.assertIn(regle, texte)
 
 

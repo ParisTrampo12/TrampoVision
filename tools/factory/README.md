@@ -62,6 +62,11 @@ faire noter ces sauts, pas conclure à un recul.
 - Le tirage est reproductible, et une vidéo garde son jeu d'un import à l'autre : une vidéo déjà vue n'entre jamais au test.
 - Une séance plus grosse que la part du réglage ne sert qu'à entraîner : jugé sur une seule séance, un jeu ne dirait rien des
   autres. Les parts réelles s'éloignent alors des parts visées (`jeux.py etat` les donne).
+- Le tirage vise les parts sur quatre comptes : figures, saltos, vrilles et **figures simples** (assis, dos, ventre et leurs suites ;
+  l'écart n'en est pas). Au réglage, il cherche **12 figures simples au moins, sur 3 séances au moins** (#75), tant que le test garde
+  les trois quarts de sa part. S'il n'y arrive pas, l'import se fait quand même et le dit (« ATTENTION »).
+- Une **répartition prévue** peut être donnée (`--repartition`, plus bas). Elle ne vaut que pour les séances jamais placées : une
+  séance déjà vue garde son jeu, une séance sans date ou plus grosse que la part du réglage reste à l'entraînement.
 - Au réglage, chaque pli (cinq au plus) est nommé par un modèle qui n'a vu ni ses vidéos ni leur séance. Le juge ne donne jamais
   à l'expérience les notes des vidéos qu'elle doit nommer.
 
@@ -71,6 +76,30 @@ faire noter ces sauts, pas conclure à un recul.
 python <clone>/tools/factory/jeux.py importer --config <config.json> --export <notation-sauts-AAAA-MM-JJ.csv> --scelle <dossier scellé>
 python <clone>/tools/factory/jeux.py etat --config <config.json>      # le jeu en place et ses effectifs, ou ce qui manque
 ```
+
+Deux réglages facultatifs de `importer` :
+
+- `--a-blanc` : lit tout et fait la découpe, **n'écrit rien**, donne les effectifs et les avertissements. À lancer d'abord, avec les
+  mêmes autres arguments : le vrai import donnera le même jeu.
+- `--repartition <fichier.json>`, hors du dépôt et de la configuration : `[{"videoId": "…", "jeu": "…"}]`, une ligne par vidéo ou par
+  saut. Toute la séance suit ses vidéos prévues :
+
+  | `jeu` prévu    | où va la séance                                                    |
+  | -------------- | ------------------------------------------------------------------ |
+  | `entrainement` | à l'entraînement                                                   |
+  | `reglage`      | au réglage                                                         |
+  | `test`         | tirée entre réglage et test scellé ; le tirage n'est jamais montré |
+
+  Les séances choisies pour leurs figures simples doivent y être en `reglage` : prévues à l'entraînement, elles y sont fixées et le
+  minimum ne peut plus compter sur elles. L'import dit combien de vidéos n'ont pas suivi la répartition. Une séance prévue dans plusieurs jeux va au moins protégé d'entre eux (entraînement, puis réglage).
+
+Une vidéo notée doit avoir son analyse (`<id>.pose.json`) dans un des dossiers `figures.poses` de la configuration : c'est par elle que
+l'import trouve sa séance. Sans analyse, elle irait à l'entraînement et n'y apprendrait rien ; l'import en donne le nombre.
+
+**Ordre d'un import** : 1. ajouter les dossiers d'analyses neufs à `figures.poses` ; 2. `--a-blanc`, lire les effectifs et les
+avertissements ; 3. le même appel sans `--a-blanc` ; 4. retirer l'export de son emplacement, puis `jeux.py etat` ; 5. nouvelle mesure
+de départ : le dernier retenu du jeu précédent, ou les règles de l'appli ; 6. les expériences en attente, une à la fois, celles de
+l'étage `amont` quand le poste est au calme (leur temps compte).
 
 Le dossier scellé est choisi par le pilote, hors des données de la factory, de sa copie et du dépôt, et n'est nommé dans aucune
 configuration (la commande le vérifie). L'original de l'export est ensuite à retirer de son emplacement. Un export laissé dans les
@@ -109,12 +138,19 @@ Les autres expériences attendent. Le dernier retenu d'un jeu précédent, s'il 
 - un gain positif dans au moins **95 %** de 2 000 rééchantillonnages appariés, vidéo par vidéo : un gain porté par une seule vidéo ne
   passe pas ;
 - top 3 et sauts retrouvés : **1 point** perdu au plus ;
+- **saltos et vrilles** (#73, décision de Nicolas du 26/12) : le nombre de figures avec salto bien nommées, et celui des figures avec
+  vrille, ne descendent pas sous **le plus haut atteint par un essai retenu sur le même jeu**, mesure de départ comprise. Égaler
+  suffit. Un essai qui en perd est refusé même si son F1 monte, et les pertes ne se cumulent pas d'un retenu à l'autre ;
 - le **temps**, contrainte et non composante du score : médiane du temps de calcul natif / durée de la vidéo de **1 au plus**.
 
 **Vitesse** (`but: vitesse`) : la médiane gagne au moins 20 % à **chacune de deux mesures** (le poste varie de 15 %) ; 0,5 point de
 F1 perdu au plus contre le **meilleur atteint** (`meilleur` de `champion-figures.json`), pour que les pertes ne se cumulent pas ; borne
-basse du gain rééchantillonné au-dessus de −2 points ; top 3 et sauts retrouvés comme ci-dessus. Elle n'a pas à tenir la cible d'un
+basse du gain rééchantillonné au-dessus de −2 points ; top 3, sauts retrouvés, saltos et vrilles comme ci-dessus. Elle n'a pas à tenir la cible d'un
 coup, sauf quand le dernier retenu n'a pas de temps natif (poses venues du navigateur) : ses deux mesures doivent alors la tenir.
+
+Les plus hauts en saltos et en vrilles sont relus des résultats rangés (`faits-figures.json`), pas d'un fichier de plus : si l'un
+de ces résultats est illisible, la factory ne lance rien et le dit. Un jeu neuf repart de sa mesure de départ. La mesure n'a pas
+changé (`REGLE` reste `figures-1`) : les scores d'avant #73 restent comparables, et rien n'est rejugé.
 
 **Étage amont** : en plus, le **garde-fou du club**. La partie club de l'ancien banc (`tools/reference/banc.py --parties club`) est
 rejugée ; ni « suivi » ni « vols » ne reculent de plus de 0,05. Ils n'ont aucun poids dans le score. La référence est le garde-fou du
@@ -181,6 +217,39 @@ tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi
     intermédiaire, à 8 h, ou à la fin du banc en cours : rapport et publication ne se font jamais pendant un banc).
 11. Publie le suivi (après chaque expérience, à chaque bilan du matin et à la fin du créneau, voir plus bas) : une entrée
     `run: nuit` du journal par période, depuis le bilan précédent.
+
+## Décodage logiciel seulement (`materiel.py`, #81)
+
+Le 27/12, le serveur s'est figé deux fois, quelques secondes après un essai de décodage vidéo matériel par une passe de recherche. La
+cause est probable, pas prouvée, et l'essai n'est pas à refaire. **Sur ce poste, la vidéo se décode par le processeur. Aucun essai
+d'accélération matérielle ou graphique, même pour mesurer** : OpenCV, ffmpeg, PyAV, navigateur, DirectML, CUDA, OpenVINO sur carte
+graphique. La règle vaut pour les passes, les expériences et les sessions lancées à la main.
+
+**Le piège d'OpenCV** : sans rien demander, `cv2.VideoCapture(fichier)` peut décoder par le matériel. Son lecteur FFmpeg est logiciel par
+défaut, mais si FFmpeg n'ouvre pas le fichier, OpenCV passe sous Windows au lecteur MSMF, qui prend le matériel par défaut (lu dans la
+source d'OpenCV 5.1.0). Écrire `[cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE]`, comme `tools/reference/reference.py`.
+
+Ce qui tient la règle sans compter sur sa lecture :
+
+| quand                                  | quoi                                                                                                                                                                                                                                                                        |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| juge et passes                         | environnement (`env_logiciel`) : lecteurs de secours d'OpenCV (MSMF, GStreamer, Intel MFX) retirés, OpenCL et CUDA éteints, et `logiciel/sitecustomize.py`, chargé par tout python : `cv2.VideoCapture` demande toujours le logiciel, une demande contraire lève une erreur |
+| `factory.py accorder`                  | refus si ce que la branche ajoute à `main` demande le matériel, ou si elle retire une protection écrite                                                                                                                                                                     |
+| `factory.py file`, puis `juge.py`      | même refus avant de lancer, puis sur l'arbre de travail avant tout calcul ; si le contrôle ne peut pas se faire, rien n'est lancé                                                                                                                                           |
+| pendant une passe                      | un crochet Claude Code (`--settings`) bloque les commandes, les scripts qu'elles nomment et les fichiers écrits qui le demandent ; prouvé avant chaque passe, qui ne part pas sans lui                                                                                      |
+| `base-eval`, `pose-eval`, `pose-bench` | Chrome lancé avec `--disable-accelerated-video-decode`                                                                                                                                                                                                                      |
+
+```powershell
+python tools/factory/materiel.py verifier origin/factory/<nom>      # ce que la branche ajoute ; code 1 si refusée
+```
+
+Un refus peut être faux : le contrôle lit du texte, commentaires compris (sauf les `.md`), et seulement les lignes ajoutées (un appel
+`chromium.launch` modifié sans sa ligne `args` est refusé : récrire l'appel entier). Reformuler la ligne ; ne pas l'affaiblir.
+
+**Ce qui n'est pas couvert** : une demande cachée (texte assemblé, téléchargé, dans un binaire ou une dépendance) hors de
+`cv2.VideoCapture` ; `python -I`, `-S` ou un `PYTHONPATH` vidé dans le code d'une expérience ; `cv2.VideoWriter`, PyAV et ffmpeg lancés par un script
+que la commande ne nomme pas ; un navigateur ouvert autrement que par `chromium.launch` ou par le code d'une vieille branche ; le rendu graphique de Chrome hors vidéo ; les
+sessions et commandes lancées à la main, qui n'ont ni l'environnement ni le crochet. La relecture du diff par le pilote reste nécessaire.
 
 ## Le suivi (`factory.py publier`, #20)
 

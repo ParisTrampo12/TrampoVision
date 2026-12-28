@@ -2,23 +2,21 @@
 
 ## État courant
 
-_Mis à jour le 2026-12-25_
+_Mis à jour le 2026-12-28_
 
-- **Objectif** : la bonne figure nommée, vite, utilisable depuis un téléphone (connecté si besoin). Mesure : F1 des figures nommées contre les notes des coachs (#53, demande de Nicolas du 23/12).
+- **Objectif** : la bonne figure nommée, vite, depuis un téléphone. Mesure : F1 des figures nommées contre les notes des coachs (#53).
 - **En cours** :
-  - **Nouvelle factory (#53, PR #55 fusionnée et en service le 23/12, mesure de départ faite, #57)** : juge des figures nommées, jeux par séance avec test scellé, règle de retenue par rééchantillonnage, étages `nommage` et `amont` ; l'ancien banc ne sert plus que de garde-fou (partie club). Tout est dans `tools/factory/README.md` et `tools/nommage/README.md`.
-  - Mesure de départ refaite le 24/12 après la fusion #59 : 58,1, prédictions identiques, la référence reste celle de #57 (#60).
-  - Researcher **actif depuis le 25/12** (#60) : il envoie ses branches `factory/*`, et elles seules (contrôle `pre-push` du clone, `tools/factory/envoi.py` ; `main` ni écrasable ni supprimable sur GitHub). Première piste : l'enchaînement entier (#54). Chaque essai attend la relecture du pilote (`factory.py accorder`).
-  - Lot de sauts avec rotation à noter prêt (#56), rien d'envoyé : envoi sur le site et secondes notes à décider par Nicolas.
-  - Ancien banc (#10, `make banc`) : dernier retenu 65,6 (#42), prod mediapipe 29,2 ; détail et non retenues dans #13 et les issues `factory`.
-  - Suivi de l'amont (#28, workflow « Amont ») : fusion quotidienne dans `main` si propre et CI verte, sinon issue « amont : conflit ». Mode ultra de l'amont (#58) : éteint par défaut, ordinateur seulement ; son modèle RTMPose-x n'est pas hébergé par le club, l'allumer sur la version d'essai donne une erreur.
-- **Prochaine étape** : reprise du researcher (#60), enchaînement entier (#54), puis E1, E2 et E5 (chaîne native sur serveur, absente aujourd'hui, #54).
+  - Factory (`tools/factory/README.md`, `tools/nommage/README.md`) : **départ 45,9 (#66, notes importées le 27/12), non comparable aux 73,7** ; saltos 2/23, vrilles 1/18. #70 (44,2) et #71 (46,7, il fallait +2) pas retenus, calcul à environ 1,5 fois la durée de la vidéo (maximum 1).
+  - Researcher (#60) : branches `factory/*` seules (contrôle `pre-push`) ; chaque essai attend `factory.py accorder` du pilote. Garde-fou saltos et vrilles (#73) : refus sous le plus haut d'un retenu du même jeu.
+  - Notes : 65 sauts attendus (#79, website#238) tous notés ; 1 désaccord « Mal découpé », que Nicolas tranchera sur la page (website#243, en cours). Secondes notes demandées (website#211).
+  - Ancien banc (#10) clos (65,6, #42). Amont (#28, workflow « Amont ») : fusion quotidienne, sinon issue « amont : conflit » ; mode ultra (#58) éteint, son modèle n'est pas hébergé par le club.
+- **Prochaine étape** : aucun désaccord à trancher (website#243), nouvel import, nouveau départ ; relire les essais ; chaîne native (#54, E1, E2, E5). Effacement des 98 anciens fichiers privés à décider (#77).
 - **Pièges et contraintes** :
-  - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés, références et résultats de la factory restent hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
-  - `yolox_s_humanart.onnx` est hébergé par le club (`https://paristrampo12.com/assets/trampovision/models/`, workflow « TrampoVision : modèle » du dépôt website ; build : `VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai du fork en ligne sur https://paristrampo12.com/trampovision/ (website#192) : défaut MediaPipe, moteur HumanArt dans les outils avancés ; republier un commit (simulation sans `envoyer=true`) : `gh workflow run trampovision-appli.yml -R ParisTrampo12/website -f ref=<commit> -f envoyer=true`, jamais automatiquement. Le lien « vision » du site reste sur l'appli de l'auteur d'origine. Liens entre pages relatifs (`./review.html`) : l'appli vit sous un sous-chemin.
-  - Notes des coachs : l'export complet contient le test scellé ; jamais dans les données de la factory, jamais lu par une session autre que le pilote.
-  - Les notes viennent de 10 séances, dont une compétition qui porte plus de la moitié des sauts : elle ne sert qu'à entraîner tant qu'il n'y a pas de code d'athlète, et le test scellé reste petit.
-  - La factory ne fusionne rien ; le pilote fusionne seul une expérience dans le fork si les seuils sont tenus (19/12) et si le test scellé ne recule pas.
+  - **Serveur : décodage logiciel seulement**, jamais d'essai matériel (deux gels le 27/12, cause probable non prouvée : #71). Tenu par `tools/factory/materiel.py` (#81) ; passes suspendues (fichier `arret` de la recherche) jusqu'à relecture du pilote.
+  - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés et résultats hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
+  - Export complet des notes = test scellé inclus : jamais dans les données de la factory, lu par le pilote seul. Une compétition porte plus de la moitié des sauts : entraînement seulement.
+  - La factory ne fusionne rien ; le pilote fusionne si les seuils sont tenus et si le test scellé ne recule pas.
+  - `yolox_s_humanart.onnx` hébergé par le club (`VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai https://paristrampo12.com/trampovision/ (website#192), republiée à la main seulement (`trampovision-appli.yml` du dépôt website) ; liens entre pages relatifs.
 
 ## Code style
 
