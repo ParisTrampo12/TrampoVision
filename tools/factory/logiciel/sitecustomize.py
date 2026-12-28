@@ -40,22 +40,51 @@ def _imposer(cv2) -> None:
             params += [acceleration, aucune]
         return source, lecteur, params
 
-    class VideoCapture(base):
+    def natif(lecteur):
+        return lecteur._lecteur if isinstance(lecteur, VideoCapture) else lecteur
+
+    class VideoCapture:
+        """Contient le lecteur d'OpenCV, n'en hérite pas : détruire une instance d'une sous-classe corrompt la mémoire (#86)."""
+
         decodage_logiciel = True
 
         def __init__(self, *args, **kw):
-            if args or kw:
-                super().__init__(*completer(args, kw))
-            else:
-                super().__init__()
+            self._lecteur = base(*completer(args, kw)) if args or kw else base()
+
+        def __getattr__(self, nom):  # ce que cette classe ne définit pas : le lecteur d'OpenCV répond
+            if nom == "_lecteur":  # pas encore construit
+                raise AttributeError(nom)
+            return getattr(self._lecteur, nom)
 
         def open(self, *args, **kw):
-            return super().open(*completer(args, kw))
+            return self._lecteur.open(*completer(args, kw))
 
         def set(self, propId, value):
             verifier(propId, value)
-            return super().set(propId, value)
+            return self._lecteur.set(propId, value)
 
+    def deleguer(nom: str):
+        def methode(self, *args, **kw):
+            return getattr(self._lecteur, nom)(*args, **kw)
+
+        methode.__name__, methode.__doc__ = nom, getattr(base, nom).__doc__
+        return methode
+
+    def attendre(fonction):
+        def waitAny(streams, *args, **kw):
+            return fonction([natif(x) for x in streams], *args, **kw)
+
+        return waitAny
+
+    # Les autres méthodes, sur la classe aussi : cv2.VideoCapture.read(lecteur) marche comme avant.
+    for nom in dir(base):
+        if not nom.startswith("_") and nom not in vars(VideoCapture) and callable(getattr(base, nom)):
+            setattr(VideoCapture, nom, staticmethod(attendre(base.waitAny)) if nom == "waitAny" else deleguer(nom))
+    if hasattr(base, "__enter__"):  # `with` ne cherche ces deux-là que sur la classe ; il rend ce lecteur-ci, pas celui d'OpenCV
+        VideoCapture.__enter__ = lambda self: (self._lecteur.__enter__(), self)[1]
+        VideoCapture.__exit__ = deleguer("__exit__")
+    if hasattr(cv2, "VideoCapture_waitAny"):
+        cv2.VideoCapture_waitAny = attendre(cv2.VideoCapture_waitAny)
     cv2.VideoCapture = VideoCapture
 
 
