@@ -33,6 +33,8 @@ INTERDITS = [
     "providers=['DmlExecutionProvider', 'CPUExecutionProvider']",
     "core.compile_model(m, 'GPU')",
     "core.compile_model(m)",
+    "core.compile_model(m, 'GPU' if rapide else 'CPU')",
+    "core.compile_model('cpu_model.xml')",
     "core.compile_model(\n    m,\n    'AUTO',\n)",
     "chromium.launch({ args: ['--disable-accelerated-video-decode'] });\nchromium.launch({ headless: true });",
     "YOLOX(f, backend='openvino', device='gpu')",
@@ -174,8 +176,10 @@ class Crochet(unittest.TestCase):
             "PYTHONPATH=tools/reference python x.py",
             'PYTHONPATH="$PYTHONPATH-x" python x.py',
             "PYTHONPATH='x;$PYTHONPATH' python x.py",
-            '$env:PYTHONPATH = "tools/reference"; python x.py',
-            "Remove-Item Env:PYTHONPATH",
+            f"PYTHONPATH=tools/reference{os.pathsep}$PYTHONPATH; python x.py",
+            "unset PYTHONPATH; python x.py",
+            "env -u PYTHONPATH python x.py",
+            "pwsh -c 'Remove-Item env:PYTHONPATH; python x.py'",
             "python -I x.py",
             "python3 -X utf8 -S x.py",
             "env -i python x.py",
@@ -187,13 +191,17 @@ class Crochet(unittest.TestCase):
             "make pose-eval FILE=a.mp4",
             "ffmpeg -i a.mp4 -c:v libx264 b.mp4",
             f'PYTHONPATH="tools/reference{os.pathsep}$PYTHONPATH" python -X utf8 tools/nommage/nommer.py --demande d --sortie s',
-            f'$env:PYTHONPATH = "x{os.pathsep}$env:PYTHONPATH"; python x.py',
-            "echo $env:PYTHONPATH",
+            "echo $PYTHONPATH",
             "python -m unittest discover -s tools/factory",
             "python -c 'import sys; print(1 - 2)'",
             "git push origin factory/essai",
         ):
             self.assertEqual(self.code("Bash", command=c), 0, c)
+
+    def test_powershell_ne_touche_pas_a_pythonpath(self):
+        for c in ('$env:PYTHONPATH = "x;$PYTHONPATH"', "Remove-Item env:PYTHONPATH -ErrorAction Ignore", "Set-Item Env:PythonPath tools"):
+            self.assertEqual(self.code("PowerShell", command=c + "; python x.py"), 2, c)
+        self.assertEqual(self.code("PowerShell", command="python x.py"), 0)
 
     def test_script_nomme_par_la_commande(self):
         (self.dossier / "essai.py").write_text("c.set(cv2.CAP_PROP_HW_ACCELERATION, 1)", encoding="utf-8")

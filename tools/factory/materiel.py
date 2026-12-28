@@ -76,11 +76,12 @@ LANCE_CHROME = re.compile(r"\b(?:chromium|puppeteer)\s*\.\s*launch(?:PersistentC
 REGLES_COMMANDE = [
     ("carte graphique du navigateur", re.compile(r"\bGPU\s*=\s*[\"']?[^\s\"']|--gpu\b")),
     ("carte graphique du navigateur (pose-bench sans CPU=1)", re.compile(r"\bpose-bench\b(?!.*(?:\bCPU=1|--cpu\b))", re.S)),
-    ("garde de Python écartée", re.compile(r"\bunset\s+[^\n;&|]*PYTHONPATH|\benv\s+-(?:i|u\s*PYTHONPATH)\b|\bEnv:\\?PYTHONPATH(?!\s*=)(?=\s*(?:$|[;\n|]))(?<!\$env:PYTHONPATH)")),
+    ("garde de Python écartée", re.compile(r"\benv\s+-i\b")),
     ("garde de Python écartée", re.compile(r"\bpy(?:thon[\d.]*)?(?:\.exe)?[\"']?(?:\s+-[XW]\s*\S+|\s+-(?!c\b|m\b|[XW])[a-zA-Z]+)*\s+-(?!c\b|m\b|[XW])[a-zA-Z]*[IES]")),
 ]  # fmt: skip
-AFFECTE_PYTHONPATH = re.compile(r"\bPYTHONPATH\s*=(?!=)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]*(?:;\$[^\s;&|]*)?)")
-RAPPEL_PYTHONPATH = re.compile(r"\$(?:PYTHONPATH|\{PYTHONPATH\}|env:PYTHONPATH|\{env:PYTHONPATH\})", re.I)
+# La seule façon permise de toucher à PYTHONPATH, sous Bash : entre guillemets doubles, l'ancienne valeur en dernière entrée.
+GARDE_PYTHONPATH = re.compile(rf'\bPYTHONPATH="[^"$`]*{re.escape(os.pathsep)}\$(?:PYTHONPATH|\{{PYTHONPATH\}})"')
+TOUCHE_PYTHONPATH = re.compile(r"PYTHONPATH\s*\+?=|env:\\?PYTHONPATH|\bunset\b[^\n;&|]*PYTHONPATH|-u\s*PYTHONPATH|--unset=PYTHONPATH", re.I)
 # Les protections écrites dans le code : en retirer une est une demande de matériel.
 PROTECTIONS = (SANS_DECODAGE_CHROME, "VIDEO_ACCELERATION_NONE")
 # Un document ne s'exécute pas : il peut nommer ce qui est interdit.
@@ -112,8 +113,8 @@ def fautes(texte: str) -> list[str]:
     for nom, motif in REGLES:
         if nom not in sorties and (m := motif.search(texte)):
             sorties[nom] = f"{nom} (« {m.group(0)[:60]} »)"
-    if any('"CPU' not in x.upper().replace("'", '"') for x in _arguments(COMPILE_OPENVINO, texte)):
-        sorties["openvino"] = "compile_model sans nommer « CPU »"
+    if any(not re.search(r"[\"']CPU[\"']", x) or re.search(r"[\"'](?:GPU|AUTO|NPU|HETERO|MULTI)", x, re.I) for x in _arguments(COMPILE_OPENVINO, texte)):
+        sorties["openvino"] = "compile_model sans nommer « CPU » seul"
     if any(SANS_DECODAGE_CHROME not in x for x in _arguments(LANCE_CHROME, texte)):
         sorties["chrome"] = f"navigateur lancé sans --{SANS_DECODAGE_CHROME}"
     return list(sorties.values())
@@ -211,21 +212,18 @@ def _dossiers(commande: str, dossier: Path) -> list[Path]:
     return sorties
 
 
-def _pythonpath_perdu(commande: str) -> bool:
-    """Vrai si une affectation de PYTHONPATH ne garde pas l'ancienne valeur comme entrée entière de la liste."""
-    for m in AFFECTE_PYTHONPATH.finditer(commande):
-        valeur = m.group(1)
-        entrees = [] if valeur.startswith("'") else valeur.strip('"').split(os.pathsep)
-        if not any(RAPPEL_PYTHONPATH.fullmatch(e.strip()) for e in entrees):
-            return True
-    return False
+def _pythonpath_perdu(commande: str, powershell: bool) -> bool:
+    """Vrai si la commande touche à PYTHONPATH autrement que par la forme permise (sous PowerShell : aucune)."""
+    if powershell:
+        return "PYTHONPATH" in commande.upper()
+    return bool(TOUCHE_PYTHONPATH.search(GARDE_PYTHONPATH.sub("", commande)))
 
 
-def fautes_commande(commande: str, dossier: Path) -> list[str]:
+def fautes_commande(commande: str, dossier: Path, powershell: bool = False) -> list[str]:
     """Ce qu'une commande demande au matériel, elle-même ou par un script qu'elle nomme."""
     sorties = fautes(commande) + [nom for nom, motif in REGLES_COMMANDE if motif.search(commande)]
-    if _pythonpath_perdu(commande):
-        sorties.append(f'garde de Python écartée (écrire PYTHONPATH="<dossier>{os.pathsep}$PYTHONPATH")')
+    if _pythonpath_perdu(commande, powershell):
+        sorties.append(f'garde de Python écartée (sous Bash seulement : PYTHONPATH="<dossier>{os.pathsep}$PYTHONPATH")')
     dossiers = _dossiers(commande, dossier)
     for mot in dict.fromkeys(re.split(r"[\s\"'`;|&<>()=]+", commande)):
         if not mot.lower().endswith(SCRIPTS):
@@ -243,7 +241,7 @@ def fautes_appel(appel: dict) -> list[str]:
     """Ce qu'un appel d'outil de Claude Code demande au matériel."""
     outil, entree = appel.get("tool_name"), appel.get("tool_input") or {}
     if outil in ("Bash", "PowerShell", "Monitor"):
-        return fautes_commande(str(entree.get("command") or ""), Path(appel.get("cwd") or "."))
+        return fautes_commande(str(entree.get("command") or ""), Path(appel.get("cwd") or "."), outil == "PowerShell")
     fichier = str(entree.get("file_path") or entree.get("notebook_path") or "")
     if fichier.lower().endswith(DOCUMENTS):
         return []

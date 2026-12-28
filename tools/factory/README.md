@@ -243,7 +243,8 @@ Ce qui tient la règle sans compter sur sa lecture :
 python tools/factory/materiel.py verifier origin/factory/<nom>      # ce que la branche ajoute ; code 1 si refusée
 ```
 
-Un refus peut être faux : le contrôle lit du texte, commentaires compris (sauf les `.md`). Reformuler la ligne ; ne pas l'affaiblir.
+Un refus peut être faux : le contrôle lit du texte, commentaires compris (sauf les `.md`), et seulement les lignes ajoutées (un appel
+`chromium.launch` modifié sans sa ligne `args` est refusé : récrire l'appel entier). Reformuler la ligne ; ne pas l'affaiblir.
 
 **Ce qui n'est pas couvert** : une demande cachée (texte assemblé, téléchargé, dans un binaire ou une dépendance) hors de
 `cv2.VideoCapture` ; `python -I`, `-S` ou un `PYTHONPATH` vidé dans le code d'une expérience ; `cv2.VideoWriter`, PyAV et ffmpeg lancés par un script

@@ -314,13 +314,13 @@ def surveiller_accords(config: dict, maintenant: datetime, memoire: dict | None 
     return True
 
 
-def refusee(commit: str, si_inconnu: bool) -> bool:
-    """La branche demande le décodage matériel (#81) : la factory ne la prendra jamais. `si_inconnu` : la réponse quand git ne permet pas
-    de le dire ; une seule branche illisible n'arrête ni la passe ni son compte rendu."""
+def refusee(commit: str) -> bool:
+    """La branche demande le décodage matériel (#81) : la factory ne la prendra jamais. Quand git ne permet pas de le dire, elle garde
+    sa place dans les comptes (une panne ne fait pas croire la file vide) ; la factory, elle, ne la lancera pas sans contrôle."""
     try:
         return materiel.refus_commit(commit) is not None
     except RuntimeError:
-        return si_inconnu
+        return False
 
 
 def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
@@ -335,7 +335,7 @@ def nouvelles(config: dict, avant: set[int], issues: list[dict]) -> list[int]:
         except ValueError:
             continue
         commit = factory.branche_existe(config["depot"], spec["branche"]) if spec else None
-        if commit and not refusee(commit, si_inconnu=False):  # une branche refusée (#81) n'est pas une expérience prête
+        if commit and not refusee(commit):  # une branche refusée (#81) n'est pas une expérience prête
             sorties.append(issue["number"])
     return sorties
 
@@ -368,7 +368,7 @@ def proposition_refusee(config: dict, issue: dict) -> bool:
     except ValueError:
         return False
     commit = factory.branche_existe(config["depot"], spec["branche"]) if spec else None
-    return bool(commit) and refusee(commit, si_inconnu=False)
+    return bool(commit) and refusee(commit)
 
 
 def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
@@ -385,7 +385,7 @@ def experiences(config: dict) -> tuple[list[dict], set[int], list[int]]:
         commit = factory.branche_existe(config["depot"], exp["branche"])
         if not commit:
             continue  # branche pas encore poussée : ni prête ni à relire
-        if refusee(commit, si_inconnu=True):
+        if refusee(commit):
             continue  # elle demande le décodage matériel (#81) : la file la refuse, elle ne la remplit pas
         if factory.refus_relecture(config, par_numero[exp["issue"]], commit, lus):
             relire.append(exp["issue"])  # pas d'accord du relecteur pour ce commit : la factory ne la prendra pas
