@@ -145,7 +145,7 @@ planche: ## Contact sheets of the jumper chosen by the reference, per video of a
 reference-test: ## Unit tests of the reference analysis (needs numpy)
 	$(PYTHON) -m unittest discover -s tools/reference
 
-factory-test: ## Unit tests of the nightly experiment factory (tools/factory, stdlib only)
+factory-test: ## Unit tests of the nightly experiment factory (tools/factory, stdlib only; one more test when OpenCV is there)
 	$(PYTHON) -m unittest discover -s tools/factory
 
 amont-test: ## Unit tests of the daily upstream follow-up (tools/amont, stdlib only)

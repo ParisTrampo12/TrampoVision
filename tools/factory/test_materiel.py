@@ -1,6 +1,8 @@
-"""Tests du décodage logiciel imposé (#81). Rien ici ne décode de vidéo : ni ffmpeg, ni navigateur, ni le vrai OpenCV ne sont
-lancés ; les demandes interdites sont du texte à lire, et cv2 est un faux module."""
+"""Tests du décodage logiciel imposé (#81). Ni ffmpeg ni navigateur ne sont lancés ; les demandes interdites sont du texte à lire, et
+cv2 est un faux module. Seule exception, `VraiOpenCV` (#86) : le vrai OpenCV relit, par le processeur, une petite vidéo que le test
+fabrique."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -242,6 +244,16 @@ class VideoCapture:
         return True
     def set(self, cle, valeur):
         return (cle, valeur)
+    def read(self):
+        return "lu"
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.recu = "fermé"
+    @staticmethod
+    def waitAny(streams, timeoutNs=0):
+        return [type(s).__module__ for s in streams], timeoutNs
+VideoCapture_waitAny = VideoCapture.waitAny
 """
 
 
@@ -286,6 +298,21 @@ class GardePython(unittest.TestCase):
         """)
         self.assertEqual(sortie.split(), ["refusé"] * 4)
 
+    def test_le_lecteur_est_enveloppe_pas_herite(self):
+        sortie = self.lancer("""
+            import cv2
+            print([c.__module__ for c in cv2.VideoCapture.__mro__])
+            c = cv2.VideoCapture("a")
+            print(c.read(), cv2.VideoCapture.read(c), c.recu, hasattr(c, "absent"), hasattr(cv2.VideoCapture.__new__(cv2.VideoCapture), "recu"))
+            with c as d:
+                print(d is c)
+            print(c.recu, cv2.VideoCapture.waitAny([c], 5), cv2.VideoCapture_waitAny([c]))
+        """)
+        self.assertEqual(
+            sortie.splitlines(),
+            ["['sitecustomize', 'builtins']", "lu lu ('a', 0, [50, 0]) False False", "True", "fermé (['cv2'], 5) (['cv2'], 0)"],
+        )
+
     def test_environnement(self):
         env = materiel.env_logiciel(materiel.env_logiciel({"PYTHONPATH": "x", "OPENCV_VIDEOIO_PRIORITY_MSMF": "9"}))
         self.assertEqual(env["PYTHONPATH"], os.pathsep.join([str(materiel.GARDE_PYTHON), "x"]))
@@ -294,6 +321,43 @@ class GardePython(unittest.TestCase):
     def test_preuve(self):
         self.assertIsNone(materiel.manque_python([sys.executable, "-X", "utf8"]))
         self.assertIn("absente", materiel.manque_python([sys.executable, "-I"]))
+
+
+@unittest.skipUnless(importlib.util.find_spec("cv2") or os.environ.get("CI"), "OpenCV absent de ce python")
+class VraiOpenCV(unittest.TestCase):
+    """La garde avec le vrai OpenCV, dans un processus à part (#86). Décodage par le processeur seulement."""
+
+    CODE = """
+        import gc, sys
+        import cv2, numpy as np
+        f = sys.argv[1]
+        assert cv2.VideoCapture.decodage_logiciel
+        w = cv2.VideoWriter(f, cv2.CAP_OPENCV_MJPEG, cv2.VideoWriter_fourcc(*"MJPG"), 25, (320, 240))
+        assert w.isOpened()
+        for i in range(20):
+            w.write(np.full((240, 320, 3), 10 * i, np.uint8))
+        w.release()
+        for tour in range(40):
+            c = cv2.VideoCapture(f, cv2.CAP_FFMPEG)
+            assert c.isOpened() and c.get(cv2.CAP_PROP_FRAME_COUNT) == 20
+            assert c.get(cv2.CAP_PROP_HW_ACCELERATION) == cv2.VIDEO_ACCELERATION_NONE
+            images = 0
+            while c.read()[0]:
+                images += 1
+            assert images == 20, images
+            if tour % 2:
+                c.release()
+            del c
+            gc.collect()
+        print("propre")
+    """
+
+    def test_ouvrir_et_detruire_des_lecteurs(self):
+        with tempfile.TemporaryDirectory() as d:
+            commande = [sys.executable, "-X", "utf8", "-X", "faulthandler", "-c", textwrap.dedent(self.CODE), str(Path(d) / "essai.avi")]
+            env = materiel.env_logiciel(dict(os.environ))
+            r = subprocess.run(commande, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "propre"), r.stderr)
 
 
 if __name__ == "__main__":
