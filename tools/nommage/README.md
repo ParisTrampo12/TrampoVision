@@ -65,6 +65,9 @@ figure part de la position (debout, assis, dos, ventre) où la précédente est 
 disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
 enchaînement impossible coûte sans être interdit.
 
+Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,
+avec son signe, dit s'il est de face ou de dos, le nez dit de quel côté. Le salto n'y change rien : tout est mesuré en travers du tronc.
+
 ## `amont.py` : l'étage « amont » seulement
 
 ```

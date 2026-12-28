@@ -4,6 +4,7 @@ import unittest
 
 import classifieur as c
 import nommer
+import numpy as np
 import serie
 
 TENDU = {"quarts": 0, "sens": None, "demi": 0, "position": "straight", "simple": None}
@@ -93,16 +94,28 @@ class TestClassifieur(unittest.TestCase):
     def test_figure_des_regles_hors_catalogue_reste_possible(self):
         demande, mesures = situation()
         double = {"somersaults": 2, "direction": "back", "halfTwists": 0, "position": "pike"}
-        x, figures = [[0.0]] * 4, [TENDU, TENDU, ARRIERE, ARRIERE]
-        self.assertIn((8, "back", 0, "pike"), c.Classifieur(x, figures).valeurs([0.0], [double]))
+        x, figures = [[0.0] * (c.VRILLE + 1)] * 4, [TENDU, TENDU, ARRIERE, ARRIERE]
+        self.assertIn((8, "back", 0, "pike"), c.Classifieur(x, figures).valeurs(x[0], [double]))
 
     def test_l_enchainement_tranche_ce_que_les_traits_ne_voient_pas(self):
         vrille = {**TENDU, "demi": 2}
         figures = [TENDU] * 6 + [vrille] * 6
-        vols = [vol()] * 6 + [vol(demi=2)] * 6
-        modele = c.Classifieur([[0.0]] * 12, figures, vols)
-        meilleure = lambda v: max(modele.valeurs([0.0], [], v).values(), key=lambda fv: fv[1])[0]  # noqa: E731
+        vols, x = [vol()] * 6 + [vol(demi=2)] * 6, [0.0] * (c.VRILLE + 1)
+        modele = c.Classifieur([x] * 12, figures, vols)
+        meilleure = lambda v: max(modele.valeurs(x, [], v).values(), key=lambda fv: fv[1])[0]  # noqa: E731
         self.assertEqual([meilleure(vol(demi=2)), meilleure(vol())], [vrille, TENDU])
+
+    def test_la_vrille_se_lit_sur_le_tour_du_corps(self):
+        # Rien d'autre ne change d'un saut à l'autre, et seules les demi-vrilles lisent ces mesures.
+        lu = lambda tours: c.traits({**saut(1), "vrille": [tours] * c.VRILLE}, None, None)  # noqa: E731
+        vrille = {**TENDU, "demi": 1}
+        modele = c.Classifieur([lu(0.0)] * 8 + [lu(1.0)] * 8, [TENDU] * 8 + [vrille] * 8)
+        meilleure = lambda x: max(modele.valeurs(x, []).values(), key=lambda fv: fv[1])[0]  # noqa: E731
+        self.assertEqual([meilleure(lu(0.0)), meilleure(lu(1.0))], [TENDU, vrille])
+        x = np.array([lu(1.0)])
+        self.assertEqual([c.lus_pour(q, x).shape[1] - x.shape[1] for q in ("demi", "sens", "nature")], [0, -c.VRILLE, -c.VRILLE])
+        # Des poses mesurées sans elles restent lisibles.
+        self.assertEqual(len(c.traits(saut(1), None, None)), x.shape[1])
 
     def test_un_avis_souvent_faux_ne_pese_pas(self):
         vrille = {**TENDU, "demi": 2}

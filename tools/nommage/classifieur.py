@@ -45,6 +45,7 @@ SUITE = {  # colonne de la suite normalisée : diviseur
     "knee_torso": 0.3,
 }
 INSTANTS = (1, 6, 11, 16, 21, 26, 30)  # des 32 du vol
+VRILLE = 66  # mesures du tour du corps autour de sa longueur (src/eval/bodyTurn.ts), lues pour les demi-vrilles seulement
 COTES = ("orient_turns", "orient_sin")  # changent de signe selon le côté où l'athlète regarde
 
 
@@ -92,7 +93,8 @@ def traits(saut: dict, avant: dict | None, apres: dict | None) -> list[float]:
         signe = s if c in COTES and s else 1.0
         j = suite["columns"].index(c) if suite else 0
         x += [signe * nombre(suite["data"][i][j]) / div if suite else 0.0 for i in INSTANTS]
-    return x + regles_en_traits(saut["regles"])
+    vrille = [nombre(v) for v in saut.get("vrille") or [0.0] * VRILLE]
+    return x + regles_en_traits(saut["regles"]) + vrille
 
 
 def traits_video(sauts: list[dict]) -> list[list[float]]:
@@ -177,6 +179,11 @@ def softmax(s: np.ndarray) -> np.ndarray:
     return p / p.sum(axis=1, keepdims=True)
 
 
+def lus_pour(facteur: str, x: np.ndarray) -> np.ndarray:
+    """Les traits que lit cette question : le tour du corps autour de sa longueur n'apprend rien aux autres."""
+    return x if facteur == "demi" else x[..., :-VRILLE]
+
+
 def avec_constante(x: np.ndarray) -> np.ndarray:
     return np.c_[x, np.ones(len(x))]
 
@@ -209,13 +216,13 @@ class Classifieur:
             classes = sorted(set(reponses), key=str)
             if len(classes) > 1:
                 y = np.array([classes.index(r) for r in reponses])
-                self.modeles[nom] = (classes, regresser(x[lignes], y, len(classes)))
+                self.modeles[nom] = (classes, regresser(lus_pour(nom, x[lignes]), y, len(classes)))
 
     def valeurs(self, x: list[float], dites: list[dict], vol: dict | None = None) -> dict[tuple, tuple[dict, float]]:
         """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles et
         de l'enchaînement."""
-        ligne = avec_constante(np.array([x]))
-        chances = {nom: dict(zip(classes, softmax(ligne @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
+        lu = lambda nom: avec_constante(lus_pour(nom, np.array([x])))  # noqa: E731
+        chances = {nom: dict(zip(classes, softmax(lu(nom) @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)

@@ -51,13 +51,16 @@ const jointsOf = (points: readonly Keypoint[] | null): Joints | null =>
 const mean = (values: readonly number[]) => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0);
 
 /** The length of the trunk seen from the side it is longest, over the clip: what the lengths are measured in. */
-function trunkOf(joints: readonly (Joints | null)[]): number {
+function longestTrunk(joints: readonly (Joints | null)[]): number {
   const lengths = joints.flatMap((j) =>
     j?.shoulders && j.hips ? [Math.hypot(j.shoulders.x - j.hips.x, j.shoulders.y - j.hips.y)] : [],
   );
   lengths.sort((a, b) => a - b);
   return lengths[Math.floor(0.8 * (lengths.length - 1))] || 1;
 }
+
+/** The same from the poses. */
+export const trunkOf = (frames: readonly (readonly Keypoint[] | null)[]) => longestTrunk(frames.map(jointsOf));
 
 const SEGMENTS = [
   ['hips', 'shoulders'],
@@ -91,7 +94,7 @@ export function bedPostures(
   jumps: readonly { takeoffS: number | null; landingS: number | null }[],
 ): { takeoff: Posture[] | null; landing: Posture[] | null }[] {
   const joints = frames.map(jointsOf);
-  const trunk = trunkOf(joints);
+  const trunk = longestTrunk(joints);
   const around = (t: number | null, windows: readonly [number, number][]) =>
     t === null
       ? null
