@@ -12,7 +12,7 @@ _Mis à jour le 2026-12-28_
   - Ancien banc (#10) clos (65,6, #42). Amont (#28, workflow « Amont ») : fusion quotidienne, sinon issue « amont : conflit » ; mode ultra (#58) éteint, son modèle n'est pas hébergé par le club.
 - **Prochaine étape** : aucun désaccord à trancher (website#243), nouvel import, nouveau départ ; relire les essais ; chaîne native (#54, E1, E2, E5). Effacement des 98 anciens fichiers privés à décider (#77).
 - **Pièges et contraintes** :
-  - **Serveur : décodage logiciel seulement**, jamais d'essai matériel (deux gels le 27/12, cause probable non prouvée : #71). Tenu par `tools/factory/materiel.py` (#81) ; passes suspendues (fichier `arret` de la recherche) jusqu'à relecture du pilote.
+  - **Serveur : décodage logiciel seulement**, jamais d'essai matériel (deux gels le 27/12, cause probable non prouvée : #71). Tenu par `tools/factory/materiel.py` (#81, plantage de la garde corrigé : #86) ; passes suspendues (fichier `arret` de la recherche) jusqu'à relecture du pilote.
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés et résultats hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
   - Export complet des notes = test scellé inclus : jamais dans les données de la factory, lu par le pilote seul. Une compétition porte plus de la moitié des sauts : entraînement seulement.
   - La factory ne fusionne rien ; le pilote fusionne si les seuils sont tenus et si le test scellé ne recule pas.

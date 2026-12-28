@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install numpy==2.5.5 && make reference-test
-      - run: make factory-test
+      - run: pip install opencv-python-headless==5.1.0.95 && make factory-test
       - run: make nommage-test
       - run: make amont-test
       - run: make build

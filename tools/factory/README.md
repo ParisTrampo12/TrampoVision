@@ -229,6 +229,9 @@ graphique. La règle vaut pour les passes, les expériences et les sessions lanc
 défaut, mais si FFmpeg n'ouvre pas le fichier, OpenCV passe sous Windows au lecteur MSMF, qui prend le matériel par défaut (lu dans la
 source d'OpenCV 5.1.0). Écrire `[cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE]`, comme `tools/reference/reference.py`.
 
+La garde **enveloppe** le lecteur d'OpenCV, elle n'en hérite pas : détruire une instance d'une sous-classe de `cv2.VideoCapture` fait planter
+Python au hasard (accès mémoire invalide, #86). `VraiOpenCV` dans `test_materiel.py` ouvre et détruit 40 lecteurs pour le vérifier.
+
 Ce qui tient la règle sans compter sur sa lecture :
 
 | quand                                  | quoi                                                                                                                                                                                                                                                                        |
