@@ -123,8 +123,8 @@ export function decodeRoutine(raw: Reading[][], track: AthleteTrack, fps: number
   };
   const flights = spans.map((_, k) => flightOf(k, twists[k].halves));
   unlike(flights, flightOf);
-  // Never read in the air: nothing to say of it (somebody walking off, the end of a stream).
-  const known = flights.filter((f) => Number.isFinite(f.hip));
+  // Never read in the air: nothing to say of it (somebody walking off, the end of a stream), unless the flight was found by somebody else.
+  const known = track.spans ? flights : flights.filter((f) => Number.isFinite(f.hip));
   return {
     flights: known,
     trunk,

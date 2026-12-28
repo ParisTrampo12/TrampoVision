@@ -58,7 +58,17 @@ La réponse donne **tous** les sauts que la chaîne voit, avec trois proposition
 - Le script ne lit que ce que la demande lui donne : aucune autre note du poste. Même demande, même réponse (graines fixées).
 - Un code de sortie non nul, ou plus de 30 min pour un appel, est un échec.
 
-Sur `main` : les règles actuelles de l'appli (`scripts/nommage-regles.ts`), le point de départ E0. Elles n'apprennent rien.
+Sur `main` depuis la fusion de #85 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
+l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra. L'appli en ligne, elle, garde ses règles : rien de
+ce dossier n'y est appelé.
+
+Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
+figure part de la position (debout, assis, dos, ventre) où la précédente est arrivée. Cette position s'apprend des notes elles-mêmes, qui la
+disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
+enchaînement impossible coûte sans être interdit.
+
+Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,
+avec son signe, dit s'il est de face ou de dos, le nez dit de quel côté. Le salto n'y change rien : tout est mesuré en travers du tronc.
 
 ## `amont.py` : l'étage « amont » seulement
 
@@ -70,4 +80,22 @@ Analyse une vidéo en natif, sans navigateur, et écrit `<dossier>/<id>.pose.jso
 (`trampovision.pose-series`, avec `source.videoId` égal à `<id>`), que `nommer.py` et l'ancien banc savent lire. Le juge
 chronomètre l'appel entier. `--max` : seulement les premières secondes (garde-fou du club).
 
-`main` n'en a pas encore : la chaîne native est la piste E5. Une expérience « amont » sans ce fichier échoue en le disant.
+La chaîne native (piste E5) lit deux images par passage du détecteur, dans le couloir où ça bouge : une image sur deux d'abord,
+puis celles qu'elle a sautées là où le sauteur est perdu. Elle choisit le sauteur sur
+les boîtes (`src/analysis/nativeChain.ts`, `jumperChain.ts`) et ne lit la pose que pour lui. Un seul athlète par vidéo, pas de
+synchronisé. Une expérience « amont » sans ce fichier échoue en le disant.
+
+Le détecteur perd souvent le sauteur en plein salto, la tête en bas et le corps fermé, là où le modèle de pose le lit encore bien si on lui
+dit où regarder. Entre deux vues du sauteur séparées de 1,8 s au plus, la pose le suit donc d'une image à la suivante, depuis les deux bords.
+Le trou n'est comblé que si les deux suivis se rejoignent sur le même corps, ou si celui qui vient d'avant retrouve plus loin le sauteur vu
+par le détecteur ; sinon rien n'est ajouté.
+
+Une vidéo n'est décodée qu'une fois : sur un film de téléphone, c'est le décodage qui coûte le plus. Les images utiles (celles du détecteur, dix
+par seconde) sont gardées en JPEG, en mémoire puis dans un dossier temporaire ; le détecteur, le suivi dans les trous et la pose les y
+reprennent. La pose est lue à la même cadence, et ses points avancent en ligne droite entre deux images. Une piste ne passe jamais à quelqu'un
+trois fois plus petit ou plus grand : un passant au fond, au pied de la toile. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que
+`nommer.py` lit de chaque saut, avec l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues
+d'ailleurs ou d'un autre code.
+
+Les scripts Node des deux programmes sont assemblés une fois par `paquet.py` (sous `node_modules/.cache`, au nom de l'empreinte des
+sources) : ils démarrent en 0,2 s au lieu de 2 à 3.

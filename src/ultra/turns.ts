@@ -215,11 +215,11 @@ export function followTrunk(
   const { angle } = followTurn(cost, { bins: BINS, fastest: (4.2 * 2 * Math.PI) / fps, change: 0.25, move: 0.02 });
   const best = readings.map((l) => l.reduce<Reading | null>((a, b) => (!a || b.score > a.score ? b.r : a), null));
   const ready = readiness(best, track);
-  const lows = contacts(track, fps);
+  const lows = track.spans ? [] : contacts(track, fps);
+  const spans = track.spans ?? lows.slice(1).map((to, k) => ({ from: lows[k], to }));
   const flights: FlightTurn[] = [];
   const trunk = angle.slice();
-  for (let k = 1; k < lows.length; k++) {
-    const [from, to] = [lows[k - 1], lows[k]];
+  for (const { from, to } of spans) {
     if ((to - from) / fps > 3.2) continue;
     const both = ([1, -1] as const).map((way) => profile(cost, ready, from, to, way, fps));
     const found = both.flatMap((p, w) =>

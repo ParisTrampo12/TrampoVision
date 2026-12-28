@@ -1,12 +1,15 @@
 /**
- * The current rules of the app as the factory's starting point (issue #53, tools/nommage/README.md): reads the pose series of
- * the asked videos again with the current code and writes every jump found with its proposed skill. Called by
- * tools/nommage/nommer.py, not by hand:
+ * The jumps of the asked videos for the factory (issue #53, tools/nommage/README.md): the current rules of the app on the pose
+ * series, and the routine decoder of the ultra mode on the same poses, which reads all the flights together (issue #54, src/eval/routineNames.ts).
+ * Called by tools/nommage/nommer.py, not by hand:
  *   npx vite-node scripts/nommage-regles.ts --demande demande.json --sortie predictions.json
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { seriesRecords } from '../src/dataset/seriesRecords';
 import { hasPiste, propositionOf } from '../src/eval/notationPistes';
+import { namedByBoth } from '../src/eval/routineNames';
+import { flightAt } from '../src/ultra/classifier';
+import { routineOfTrack } from '../src/ultra/fromTrack';
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -24,11 +27,13 @@ const { videos } = JSON.parse(readFileSync(demande, 'utf8')) as { videos: { vide
 const out: Record<string, { sauts: { apexS: number; propositions: object[] }[] }> = {};
 for (const { videoId, poses } of videos) {
   try {
-    const { records } = seriesRecords(readFileSync(poses, 'utf8'), videoId);
+    const { records, track, result } = seriesRecords(readFileSync(poses, 'utf8'), videoId);
+    const routine = routineOfTrack(track, result);
     out[videoId] = {
       sauts: records.map((r) => {
-        const { elementId: _, ...fields } = propositionOf(r.prediction);
-        return { apexS: r.timestamps.apexS, propositions: hasPiste(fields) ? [fields] : [] };
+        const { elementId: _, ...rules } = propositionOf(r.prediction);
+        const { apexS } = r.timestamps;
+        return { apexS, propositions: hasPiste(rules) ? namedByBoth(rules, routine && flightAt(routine, apexS)) : [] };
       }),
     };
   } catch (e) {

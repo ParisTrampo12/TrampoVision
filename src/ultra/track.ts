@@ -21,6 +21,8 @@ export interface AthleteTrack {
   cuts: number[];
   /** In each frame, the people who stay where they are: judges, coaches, photographers. */
   others: Place[][];
+  /** The flights, when somebody else found them: frames of the contacts before and after. Without, they are read from the boxes. */
+  spans?: { from: number; to: number }[];
 }
 
 /** A box, by its middle, in pixels of the frame. */

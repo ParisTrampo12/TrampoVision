@@ -126,8 +126,8 @@ compte rendu et dans `jeux.py etat`.
 
 ## La mesure de départ (E0)
 
-Sur un jeu neuf, seule passe d'abord une issue `factory` avec `branche: main` et `etage: nommage` : les règles actuelles de l'appli
-(`tools/nommage/nommer.py`), jugées par la nouvelle mesure. Elle devient le dernier retenu, contre lequel tout le reste est jugé ; elle est refusée si moins de 80 % des vidéos ont été analysées.
+Sur un jeu neuf, seule passe d'abord une issue `factory` avec `branche: main` et `etage: nommage` : le nommage de `main`
+(`tools/nommage/nommer.py`), jugé par la nouvelle mesure. Elle devient le dernier retenu, contre lequel tout le reste est jugé ; elle est refusée si moins de 80 % des vidéos ont été analysées.
 Les autres expériences attendent. Le dernier retenu d'un jeu précédent, s'il n'est pas fusionné, peut aussi servir de départ.
 
 ## La règle de retenue (`figures.decider`)

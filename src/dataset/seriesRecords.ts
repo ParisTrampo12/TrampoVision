@@ -3,14 +3,18 @@ import { parsePoseSeries } from '../analysis/timeSeries';
 import { analyzeTwist } from '../pose3d/twist';
 import { analyzeSkills } from '../skills/analyzeSkills';
 import { buildJumpRecord } from './record';
+import type { AnalysisResult, PoseTrack } from '../analysis/types';
 import type { JumpRecord } from './types';
 
 /**
  * The jumps of a pose series (`Save analysis`, or what `make base-eval` files), analyzed again with the current code (its
  * first athlete), as the app would save them, with the length of the series in seconds. `fallbackId` names the video when
- * the series carries no video id.
+ * the series carries no video id. `track` and `result` are what the records were made from.
  */
-export function seriesRecords(text: string, fallbackId: string): { records: JumpRecord[]; durationS: number } {
+export function seriesRecords(
+  text: string,
+  fallbackId: string,
+): { records: JumpRecord[]; durationS: number; track: PoseTrack; result: AnalysisResult } {
   const { track, calibration, settings, source } = parsePoseSeries(text);
   const result = computeAnalysis(track, {
     athleteHeightM: settings.athleteHeightM,
@@ -35,5 +39,7 @@ export function seriesRecords(text: string, fallbackId: string): { records: Jump
   return {
     records: skills.jumps.map((_, k) => buildJumpRecord(ctx, k, k + 1)),
     durationS: track.times.length ? track.times[track.times.length - 1] : 0,
+    track,
+    result,
   };
 }
