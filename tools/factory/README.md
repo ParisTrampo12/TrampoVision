@@ -218,6 +218,38 @@ tue la passe en cours (0x41306) peu après la fin de la répétition du vendredi
 11. Publie le suivi (après chaque expérience, à chaque bilan du matin et à la fin du créneau, voir plus bas) : une entrée
     `run: nuit` du journal par période, depuis le bilan précédent.
 
+## Décodage logiciel seulement (`materiel.py`, #81)
+
+Le 27/12, le serveur s'est figé deux fois, quelques secondes après un essai de décodage vidéo matériel par une passe de recherche. La
+cause est probable, pas prouvée, et l'essai n'est pas à refaire. **Sur ce poste, la vidéo se décode par le processeur. Aucun essai
+d'accélération matérielle ou graphique, même pour mesurer** : OpenCV, ffmpeg, PyAV, navigateur, DirectML, CUDA, OpenVINO sur carte
+graphique. La règle vaut pour les passes, les expériences et les sessions lancées à la main.
+
+**Le piège d'OpenCV** : sans rien demander, `cv2.VideoCapture(fichier)` peut décoder par le matériel. Son lecteur FFmpeg est logiciel par
+défaut, mais si FFmpeg n'ouvre pas le fichier, OpenCV passe sous Windows au lecteur MSMF, qui prend le matériel par défaut (lu dans la
+source d'OpenCV 5.1.0). Écrire `[cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_NONE]`, comme `tools/reference/reference.py`.
+
+Ce qui tient la règle sans compter sur sa lecture :
+
+| quand                                  | quoi                                                                                                                                                                                                                                                                        |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| juge et passes                         | environnement (`env_logiciel`) : lecteurs de secours d'OpenCV (MSMF, GStreamer, Intel MFX) retirés, OpenCL et CUDA éteints, et `logiciel/sitecustomize.py`, chargé par tout python : `cv2.VideoCapture` demande toujours le logiciel, une demande contraire lève une erreur |
+| `factory.py accorder`                  | refus si ce que la branche ajoute à `main` demande le matériel                                                                                                                                                                                                              |
+| `factory.py file`, puis `juge.py`      | même refus avant de lancer, puis sur l'arbre de travail avant tout calcul ; si le contrôle ne peut pas se faire, rien n'est lancé                                                                                                                                           |
+| pendant une passe                      | un crochet Claude Code (`--settings`) bloque les commandes, les scripts qu'elles nomment et les fichiers écrits qui le demandent ; prouvé avant chaque passe, qui ne part pas sans lui                                                                                      |
+| `base-eval`, `pose-eval`, `pose-bench` | Chrome lancé avec `--disable-accelerated-video-decode`                                                                                                                                                                                                                      |
+
+```powershell
+python tools/factory/materiel.py verifier origin/factory/<nom>      # ce que la branche ajoute ; code 1 si refusée
+```
+
+Un refus peut être faux : le contrôle lit du texte, commentaires compris (sauf les `.md`). Reformuler la ligne ; ne pas l'affaiblir.
+
+**Ce qui n'est pas couvert** : une demande cachée (texte assemblé, téléchargé, dans un binaire ou une dépendance) hors de
+`cv2.VideoCapture` ; `python -I`, `-S` ou un `PYTHONPATH` vidé dans le code d'une expérience ; `cv2.VideoWriter`, PyAV et ffmpeg lancés par un script
+que la commande ne nomme pas ; un navigateur ouvert autrement que par `chromium.launch` ou par le code d'une vieille branche ; le rendu graphique de Chrome hors vidéo ; les
+sessions et commandes lancées à la main, qui n'ont ni l'environnement ni le crochet. La relecture du diff par le pilote reste nécessaire.
+
 ## Le suivi (`factory.py publier`, #20)
 
 Le suivi de la factory est publié au format de photo-factory, pour la page Factory du tableau de bord, dans un dépôt **privé**

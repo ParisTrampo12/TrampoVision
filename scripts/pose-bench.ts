@@ -119,7 +119,11 @@ async function captureInBrowser(): Promise<BenchCapture> {
     executablePath: chromePath,
     headless: true,
     // Headless Chrome keeps WebGPU off unless asked.
-    args: preferGpu ? ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] : [],
+    // The video is always decoded in software: hardware decoding is not allowed on the club's server (#81).
+    args: [
+      '--disable-accelerated-video-decode',
+      ...(preferGpu ? ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] : []),
+    ],
   });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
