@@ -1,6 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import amont
 import numpy as np
@@ -27,6 +29,27 @@ class TestAmont(unittest.TestCase):
             suivante = p.stop
             prises.append(list(p))
         self.assertEqual(prises, [[0], [1], [], [2, 3, 4]])
+
+    def test_image_illisible_remplacee_par_la_precedente(self):
+        class Lecteur:
+            n = -1
+
+            def grab(self):
+                self.n += 1
+                return self.n < 6
+
+            def get(self, _):
+                return self.n * 100.0
+
+            def retrieve(self):
+                return (False, None) if self.n == 2 else (True, self.n)
+
+            def release(self):
+                pass
+
+        with mock.patch.dict("sys.modules", cv2=SimpleNamespace(CAP_PROP_POS_MSEC=0)), mock.patch.object(amont, "ouvrir", lambda _: Lecteur()):
+            rendues = list(amont.images(Path("film"), 10, lambda k: k % 2 == 0, None))
+        self.assertEqual(rendues, [(0, 0), (2, 0), (4, 4), (6, None)])
 
     def test_deux_images_par_passage(self):
         echelle, coins = amont.rangement(1920, 1080)

@@ -80,11 +80,12 @@ def ouvrir(chemin: Path):
 
 
 def images(chemin: Path, fps: float, voulues, max_s: float | None):
-    """(place, image) pour chaque place voulue (`voulues(k)`), dans l'ordre, puis (nombre de places, None)."""
+    """(place, image) pour chaque place voulue (`voulues(k)`), dans l'ordre, puis (nombre de places, None). Une image que le décodage ne rend pas est
+    remplacée par la précédente : une place sautée décalerait toutes les suivantes."""
     import cv2
 
     lecteur = ouvrir(chemin)
-    suivante, debut, n = 0, None, 0
+    suivante, debut, n, derniere = 0, None, 0, None
     while lecteur.grab():
         ms = lecteur.get(cv2.CAP_PROP_POS_MSEC)
         t = ms / 1000 if ms > 0 or n == 0 else n / fps
@@ -97,8 +98,9 @@ def images(chemin: Path, fps: float, voulues, max_s: float | None):
         gardees = [k for k in prises if voulues(k)]
         if gardees:
             ok, image = lecteur.retrieve()
-            if ok:
-                yield from ((k, image) for k in gardees)
+            derniere = image if ok else derniere
+            if derniere is not None:
+                yield from ((k, derniere) for k in gardees)
     lecteur.release()
     yield suivante, None
 
