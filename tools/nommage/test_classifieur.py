@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 import unittest
 
 import classifieur as c
@@ -116,6 +117,23 @@ class TestClassifieur(unittest.TestCase):
         self.assertEqual([c.lus_pour(q, x).shape[1] - x.shape[1] for q in ("demi", "sens", "nature")], [0, -c.VRILLE, -c.VRILLE])
         # Des poses mesurées sans elles restent lisibles.
         self.assertEqual(len(c.traits(saut(1), None, None)), x.shape[1])
+
+    def test_deux_groupes_de_sauts_qu_une_droite_ne_separe_pas(self):
+        # Un « ou exclusif » : aucun trait seul, ni leur somme, ne dit la figure ; les sauts notés les plus proches la disent.
+        point = lambda a, b: [a, b] + [0.0] * (c.VRILLE + 1)  # noqa: E731
+        coins = [(1.0, 1.0, TENDU), (-1.0, -1.0, TENDU), (1.0, -1.0, ARRIERE), (-1.0, 1.0, ARRIERE)]
+        modele = c.Classifieur([point(a, b) for a, b, _ in coins] * 6, [f for *_, f in coins] * 6)
+        for a, b, f in coins:
+            v = {k: valeur for k, (_, valeur) in modele.valeurs(point(0.8 * a, 0.9 * b), []).items()}
+            autre = ARRIERE if f is TENDU else TENDU
+            self.assertGreater(v[c.cle(f)] - v[c.cle(autre)], 1)
+
+    def test_les_chances_des_figures_du_catalogue_font_un(self):
+        _, mesures = situation()
+        x = [t for i in range(10) for t in c.traits_video(mesures[f"v{i}"])]
+        modele = c.Classifieur(x, [TENDU, ARRIERE, ASSIS] * 10)
+        sans_frequence = [math.exp(v - c.FREQUENCE * math.log(10.5)) for _, v in modele.valeurs(x[1], []).values()]
+        self.assertAlmostEqual(sum(sans_frequence), 1, places=5)
 
     def test_un_avis_souvent_faux_ne_pese_pas(self):
         vrille = {**TENDU, "demi": 2}

@@ -1,8 +1,10 @@
 """Le classifieur par facteurs (E2, #53) : apprend des notes des coachs à nommer un saut, à partir de ce que l'appli en mesure.
 
-Une régression logistique par question (figure simple ou non, quarts de salto, sens, demi-vrilles, position), sur les mêmes traits,
-la réponse des règles comprise. Une figure vaut la somme des log-probabilités de ses facteurs, plus un peu de sa fréquence. Les figures
-possibles sont celles du catalogue appris, celle que disent les règles et celle qu'elles donnent avec l'enchaînement entier.
+Un seul modèle note la figure entière : la somme de ce que valent ses facteurs (figure simple ou non, quarts de salto, sens, demi-vrilles,
+position, et quarts avec demi-vrilles ensemble). Il apprend à mettre la bonne figure devant les autres figures du catalogue, pas à répondre à
+chaque question séparément. Chaque question lit les traits, réponse des règles comprise, et la ressemblance du saut à chacun des sauts notés.
+S'y ajoute un peu de la fréquence de la figure. Les figures possibles sont celles du catalogue appris, celle que disent les règles et celle
+qu'elles donnent avec l'enchaînement entier.
 
 L'enchaînement entier (décodage du mode ultra, src/ultra/fromTrack.ts) donne un second avis sur le sens et les demi-vrilles. Il ne remplace
 pas la réponse : il pèse autant que les notes d'apprentissage le montrent fiable. Calcul exact et sans hasard : même demande, même réponse.
@@ -20,9 +22,11 @@ MINIMUM = 20  # figures notées sous lesquelles on n'apprend rien : les règles 
 RIDGE = 10.0
 FREQUENCE = 0.15  # poids de la fréquence des figures dans les notes
 TOURS = 300
+TOURS_FIGURES = 400
 LISSAGE = 3.0  # notes fictives, réparties comme les réponses, ajoutées à chaque lecture de l'enchaînement
 SUR = 0.5  # confiance de l'enchaînement dans ses vrilles, comme dans src/eval/routineNames.ts
-PLANCHER = 1e-4  # une réponse jamais vue reste possible (la figure des règles)
+PLANCHER = 1e-7  # une figure jamais notée reste possible (celle des règles)
+RESSEMBLANCE = 20.0  # poids de la ressemblance aux sauts notés, à côté des traits
 
 STATS = {  # mesure de la forme : (diviseur, statistiques lues)
     "hipAngle": (60, ("atPeak", "min", "mean")),
@@ -128,7 +132,9 @@ FACTEURS = {
     "sens": lambda f: f["sens"],
     "demi": lambda f: f["demi"],
     "position": lambda f: f["position"],
+    "couple": lambda f: (f["quarts"], f["demi"]),
 }
+LISENT_VRILLE = ("demi", "couple")
 
 
 def concerne(facteur: str, f: dict) -> bool:
@@ -181,7 +187,7 @@ def softmax(s: np.ndarray) -> np.ndarray:
 
 def lus_pour(facteur: str, x: np.ndarray) -> np.ndarray:
     """Les traits que lit cette question : le tour du corps autour de sa longueur n'apprend rien aux autres."""
-    return x if facteur == "demi" else x[..., :-VRILLE]
+    return x if facteur in LISENT_VRILLE else x[..., :-VRILLE]
 
 
 def avec_constante(x: np.ndarray) -> np.ndarray:
@@ -203,35 +209,75 @@ def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE) 
     return poids
 
 
+class Ressemblance:
+    """Les traits d'un saut, suivis de sa ressemblance aux sauts notés (noyau gaussien, à l'échelle de leur écart médian). La pénalité de la
+    régression y vaut celle d'une régression à noyau : ce qu'une droite ne sépare pas se lit sur les exemples proches."""
+
+    def __init__(self, notes: np.ndarray):
+        self.notes = notes
+        ecarts = self.ecarts(notes)
+        self.echelle = float(np.median(ecarts)) or 1.0
+        noyau = np.exp(-ecarts / self.echelle) + 1e-3 * np.eye(len(notes))
+        self.base = np.linalg.inv(np.linalg.cholesky(noyau)).T
+
+    def ecarts(self, x: np.ndarray) -> np.ndarray:
+        a = self.notes
+        return np.maximum((x * x).sum(axis=1)[:, None] + (a * a).sum(axis=1)[None] - 2 * x @ a.T, 0)
+
+    def lire(self, x: np.ndarray) -> np.ndarray:
+        return avec_constante(np.c_[x, RESSEMBLANCE * np.exp(-self.ecarts(x) / self.echelle) @ self.base])
+
+
+def regresser_figures(lus: dict[str, np.ndarray], parts: dict[str, np.ndarray], y: np.ndarray) -> dict[str, np.ndarray]:
+    """Les poids de chaque question, appris ensemble : une figure vaut la somme de ses réponses. `lus` : ce que lit chaque question (sauts,
+    traits) ; `parts` : la réponse de chaque figure du catalogue (réponses, figures) ; `y` : la figure notée de chaque saut."""
+    penalite = {q: np.r_[np.full(z.shape[1] - 1, RIDGE), RIDGE / 100][:, None] for q, z in lus.items()}
+    pas = 1 / (sum(np.linalg.norm(z, 2) ** 2 for z in lus.values()) / 2 + RIDGE)
+    poids = {q: np.zeros((z.shape[1], len(parts[q]))) for q, z in lus.items()}
+    elan, t = dict(poids), 1.0
+    cible = np.eye(next(iter(parts.values())).shape[1])[y]
+    for _ in range(TOURS_FIGURES):
+        ecart = softmax(sum(z @ elan[q] @ parts[q] for q, z in lus.items())) - cible
+        t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
+        for q, z in lus.items():
+            suivant = elan[q] - pas * (z.T @ (ecart @ parts[q].T) + penalite[q] * elan[q])
+            elan[q], poids[q] = suivant + (t - 1) / t2 * (suivant - poids[q]), suivant
+        t = t2
+    return poids
+
+
 class Classifieur:
     def __init__(self, x: list[list[float]], figures: list[dict], vols: list[dict | None] | None = None):
-        x = np.array(x)
+        notes = np.array(x)
         self.avis = Avis(vols or [], figures)
         self.vues = Counter(cle(f) for f in figures)
         self.catalogue = {cle(f): f for f in figures}
-        self.modeles = {}
-        for nom, lire in FACTEURS.items():
-            lignes = [i for i, f in enumerate(figures) if concerne(nom, f)]
-            reponses = [lire(figures[i]) for i in lignes]
-            classes = sorted(set(reponses), key=str)
-            if len(classes) > 1:
-                y = np.array([classes.index(r) for r in reponses])
-                self.modeles[nom] = (classes, regresser(lus_pour(nom, x[lignes]), y, len(classes)))
+        self.cles = sorted(self.catalogue, key=str)
+        self.lecteurs = {vrille: Ressemblance(lus_pour("demi" if vrille else "nature", notes)) for vrille in (True, False)}
+        self.parts = {}
+        for q, lire in FACTEURS.items():
+            reponses = [lire(self.catalogue[k]) if concerne(q, self.catalogue[k]) else None for k in self.cles]
+            classes = sorted({r for k, r in zip(self.cles, reponses) if concerne(q, self.catalogue[k])}, key=str)
+            if classes:
+                self.parts[q] = np.array([[float(r == c and concerne(q, self.catalogue[k])) for k, r in zip(self.cles, reponses)] for c in classes])
+        self.poids = regresser_figures(self.lire(notes), self.parts, np.array([self.cles.index(cle(f)) for f in figures]))
+
+    def lire(self, x: np.ndarray) -> dict[str, np.ndarray]:
+        lus = {vrille: lecteur.lire(lus_pour("demi" if vrille else "nature", x)) for vrille, lecteur in self.lecteurs.items()}
+        return {q: lus[q in LISENT_VRILLE] for q in self.parts}
 
     def valeurs(self, x: list[float], dites: list[dict], vol: dict | None = None) -> dict[tuple, tuple[dict, float]]:
         """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles et
         de l'enchaînement."""
-        lu = lambda nom: avec_constante(lus_pour(nom, np.array([x])))  # noqa: E731
-        chances = {nom: dict(zip(classes, softmax(lu(nom) @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
+        chances = softmax(sum(z @ self.poids[q] @ self.parts[q] for q, z in self.lire(np.array([x])).items()))[0]
+        chance = dict(zip(self.cles, chances))
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)
-
-        def valeur(k: tuple, f: dict) -> float:
-            v = FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f)
-            return v + sum(math.log(max(PLANCHER, c.get(FACTEURS[nom](f), 0.0))) for nom, c in chances.items() if concerne(nom, f))
-
-        return {k: (f, valeur(k, f)) for k, f in possibles.items()}
+        return {
+            k: (f, math.log(max(PLANCHER, chance.get(k, 0.0))) + FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f))
+            for k, f in possibles.items()
+        }
 
 
 # --- la demande ----------------------------------------------------------------------------------------------------------------

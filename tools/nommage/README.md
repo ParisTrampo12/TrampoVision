@@ -62,6 +62,9 @@ Sur `main` depuis la fusion de #85 : le nommage retenu par la factory, décrit c
 l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra. L'appli en ligne, elle, garde ses règles : rien de
 ce dossier n'y est appelé.
 
+Le classifieur note la figure entière, pas chaque question à part : il apprend à mettre la figure notée devant toutes celles du catalogue, à
+partir des mesures du saut et de sa ressemblance à chacun des sauts notés (ce qu'une somme de mesures ne sépare pas).
+
 Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
 figure part de la position (debout, assis, dos, ventre) où la précédente est arrivée. Cette position s'apprend des notes elles-mêmes, qui la
 disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
