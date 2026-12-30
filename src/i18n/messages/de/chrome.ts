@@ -313,6 +313,10 @@ export const chrome: Translation<typeof en> = {
   'app.analysis': 'Analyse',
   'app.analysisOf': 'Analyse von {name}',
   'app.setUp': 'Einrichtung von {name}',
+  'refresh.updating': 'Wird aktualisiert…',
+  'refresh.held.clip': 'Nicht aktualisiert: Ein Video ist geöffnet. Zum Aktualisieren zur Startseite zurückkehren.',
+  'refresh.held.busy': 'Nicht aktualisiert: Bitte zuerst den laufenden Vorgang abschließen.',
+  'refresh.offline': 'Keine Antwort vom Server: Nichts wurde geändert.',
   'app.exporting': 'Annotiertes Video wird exportiert',
   'app.clipDetail': '{jumps}, {seconds} s',
 

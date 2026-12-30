@@ -318,6 +318,10 @@ export const chrome = {
   'app.analysis': 'Analysis',
   'app.analysisOf': 'Analysis of {name}',
   'app.setUp': 'Set up {name}',
+  'refresh.updating': 'Updating…',
+  'refresh.held.clip': 'Not updated: a clip is open. Go back to the first screen to update.',
+  'refresh.held.busy': 'Not updated: finish what is under way first.',
+  'refresh.offline': 'No answer from the server: nothing changed.',
   'app.exporting': 'Exporting the annotated video',
   'app.clipDetail': '{jumps}, {seconds} s',
 

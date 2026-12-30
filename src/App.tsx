@@ -115,6 +115,9 @@ import { Transport } from './ui/stage/Transport';
 import type { Appearance, Audience, CoachTab, StageView, Status } from './ui/types';
 import { useAnnotatedExport } from './ui/useAnnotatedExport';
 import { formatNumber, t, tp, useLocale } from './i18n';
+import { holding } from './refresh/holding';
+import { sessionStore, takeResume } from './refresh/resume';
+import { useRefresh } from './refresh/useRefresh';
 import { fmt } from './ui/format';
 
 const webgpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
@@ -123,6 +126,23 @@ const AUDIENCES = ['athlete', 'coach'] as const;
 const ADVANCED = ['on', 'off'] as const;
 const APPEARANCES = ['system', 'light', 'dark'] as const;
 const MOTION = ['on', 'off'] as const;
+
+/** The settings that only live in memory. They survive the reload that brings a new version (see refresh/). */
+const RESUMED = takeResume(typeof window === 'undefined' ? null : sessionStore(), {
+  model: 'full' as ModelVariant,
+  numPoses: 0,
+  stride: 1,
+  preferGpu: true,
+  height: 1.75,
+  speed: 1,
+  overlay: { skeleton: true, com: true, trail: true, hud: true } as OverlayOptions,
+  bedLong: DEFAULT_BED_M.long as number,
+  bedShort: DEFAULT_BED_M.short as number,
+  firstSide: 'long' as 'long' | 'short',
+  scaleSource: 'auto' as ScaleSource | 'auto',
+  skillConfig: DEFAULT_SKILL_CONFIG,
+});
+const START = RESUMED.settings;
 
 interface SavedCalibration {
   corners: Point[];
@@ -248,19 +268,19 @@ function AppView({ playhead }: { playhead: Playhead }) {
   const [library, setLibrary] = useState<LibraryClip[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [fps, setFps] = useState(30);
-  const [model, setModel] = useState<ModelVariant>('full');
+  const [model, setModel] = useState(START.model);
   // Experimental: another pose model than MediaPipe. Only used with the advanced tools on, which are where it is picked; remembered,
   // like the other settings of the advanced tools (and so that make base-eval ENGINE=… can set it).
   const [engine, setEngine] = useLocalStorage<PoseEngineId>('trampovision.engine', 'mediapipe', POSE_ENGINES);
   // Athletes to follow; 0 = the app decides: everybody who jumps.
-  const [numPoses, setNumPoses] = useState(0);
-  const [stride, setStride] = useState(1);
-  const [preferGpu, setPreferGpu] = useState(true);
-  const [height, setHeight] = useState(1.75);
-  const [speed, setSpeed] = useState(1);
+  const [numPoses, setNumPoses] = useState(START.numPoses);
+  const [stride, setStride] = useState(START.stride);
+  const [preferGpu, setPreferGpu] = useState(START.preferGpu);
+  const [height, setHeight] = useState(START.height);
+  const [speed, setSpeed] = useState(START.speed);
   // Where the routine starts: what the analysis detected (undefined), a jump chosen by hand, or no mark (null: the clip is the routine).
   const [routineMark, setRoutineMark] = useState<RoutineMark>(undefined);
-  const [overlay, setOverlay] = useState<OverlayOptions>({ skeleton: true, com: true, trail: true, hud: true });
+  const [overlay, setOverlay] = useState(START.overlay);
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const [backend, setBackend] = useState('');
   // One track per athlete followed in the clip; everything below (analysis, skills, exports) is about the one chosen.
@@ -278,13 +298,13 @@ function AppView({ playhead }: { playhead: Playhead }) {
   // Trampoline calibration (manual): four corners, bed size, and where meters come from.
   const [corners, setCorners] = useState<Point[]>([]);
   const [editingCal, setEditingCal] = useState(false);
-  const [bedLong, setBedLong] = useState(DEFAULT_BED_M.long);
-  const [bedShort, setBedShort] = useState(DEFAULT_BED_M.short);
-  const [firstSide, setFirstSide] = useState<'long' | 'short'>('long');
-  const [scaleSource, setScaleSource] = useState<ScaleSource | 'auto'>('auto');
+  const [bedLong, setBedLong] = useState(START.bedLong);
+  const [bedShort, setBedShort] = useState(START.bedShort);
+  const [firstSide, setFirstSide] = useState(START.firstSide);
+  const [scaleSource, setScaleSource] = useState(START.scaleSource);
 
   // Skill recognition: thresholds and the jump being inspected.
-  const [skillConfig, setSkillConfig] = useState<SkillConfig>(DEFAULT_SKILL_CONFIG);
+  const [skillConfig, setSkillConfig] = useState<SkillConfig>(START.skillConfig);
   const [selectedJump, setSelectedJump] = useState(0);
 
   // How the interface presents itself. Athlete and coach see the same analysis; only the depth differs.
@@ -492,7 +512,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
   // which the pose model reads in place of the clip.
   useEffect(() => {
     let live = true;
-    receiveHandoff().then(
+    holding(receiveHandoff()).then(
       (video) => {
         if (live && video) void onFile(video.original, undefined, video);
       },
@@ -717,7 +737,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
       if (batching.current) stopBatch();
     }
     pendingLibrary.current = null;
-    const bundle = await readBundle(next);
+    const bundle = await holding(readBundle(next));
     if (seq !== openSeq.current) return;
     const fromLink = next === sharedFile.current;
     if (!fromLink) leaveShare();
@@ -1088,7 +1108,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
   async function openSeries(saved: File) {
     let text: string;
     try {
-      text = await saved.text();
+      text = await holding(saved.text());
     } catch (err) {
       setStatus({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
       return;
@@ -1311,7 +1331,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
 
   /** Reopens a recent set: the same analysis, with no video. Its line in the list is already up to date, so nothing is written. */
   async function openRecent(id: string) {
-    const stored = await history.load(id);
+    const stored = await holding(history.load(id));
     if (!stored) {
       setStatus({ kind: 'error', severity: 'warning', message: t('landing.recentMissing') });
       void history.remove(id);
@@ -1472,7 +1492,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
       e.preventDefault(); // otherwise the browser navigates to the file
       depth = 0;
       setDragging(false);
-      if (!dropRef.current.analyzing) void dropRef.current.onDropped(e.dataTransfer?.files);
+      if (!dropRef.current.analyzing) void holding(dropRef.current.onDropped(e.dataTransfer?.files));
     };
     window.addEventListener('dragenter', enter);
     window.addEventListener('dragover', over);
@@ -1649,6 +1669,41 @@ function AppView({ playhead }: { playhead: Playhead }) {
   }, [result, skills, track, url, base, fileName, videoId, stride, calibration, annotated, locale]); // oxlint-disable-line react-hooks/exhaustive-deps
 
   const hasClip = !!url || !!result;
+
+  // The app on a home screen refreshes without being closed. A list that cannot be read again stays as it was.
+  const onlyInMemory = dataset.kind === 'memory' && dataset.records.length + history.sets.length > 0;
+  const refreshNote = useRefresh({
+    hold: hasClip || batch ? 'clip' : status.kind !== 'idle' || dragging || onlyInMemory ? 'busy' : null,
+    reread: async () => {
+      await Promise.all([
+        loadSamples().then((found) => found.length && setSamples(found)),
+        fetchExamples().then((found) => found.length && setExamples(found)),
+        fetchLibrary(true).then((found) => found.length && setLibrary(found)),
+      ]);
+    },
+    settings: {
+      model,
+      numPoses,
+      stride,
+      preferGpu,
+      height,
+      speed,
+      overlay,
+      bedLong,
+      bedShort,
+      firstSide,
+      scaleSource,
+      // Untouched, the thresholds are the new version's.
+      ...(skillConfig === DEFAULT_SKILL_CONFIG ? {} : { skillConfig }),
+    },
+  });
+  // Back where the person was, once the recent sets give the page its height again.
+  useEffect(() => {
+    if (!history.ready || !RESUMED.scrollY) return;
+    window.scrollTo(0, RESUMED.scrollY);
+    RESUMED.scrollY = 0;
+  }, [history.ready]);
+
   // Both audiences of the advanced tools can pick the view. Without a clip only the 3D skeleton has anything to show. The live view is the video.
   const view: StageView = !advanced ? 'video' : !url && twist ? '3d' : stageView;
   const clipDetail = result
@@ -1880,8 +1935,8 @@ function AppView({ playhead }: { playhead: Playhead }) {
               recent={{
                 sets: history.sets,
                 onOpen: (id) => void openRecent(id),
-                onRemove: (id) => void history.remove(id),
-                onClear: () => void history.clear(),
+                onRemove: (id) => void holding(history.remove(id)),
+                onClear: () => void holding(history.clear()),
               }}
               busy={loading}
               advanced={advanced}
@@ -2112,6 +2167,12 @@ function AppView({ playhead }: { playhead: Playhead }) {
           </>
         )}
       </main>
+
+      {refreshNote && (
+        <p className="refresh-note" role="status">
+          {t(`refresh.${refreshNote}`)}
+        </p>
+      )}
 
       {annotated.exporting && (
         <ActivityToast label={t('app.exporting')} progress={annotated.progress ?? 0} onCancel={annotated.cancel} />
