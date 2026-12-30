@@ -149,6 +149,14 @@ describe('Refresher', () => {
     expect(host.reload).toHaveBeenCalledOnce();
   });
 
+  it('says so when the reload did not bring the new version', async () => {
+    const { refresher, host, notes } = setup({ online: vi.fn(async () => 'b') });
+    await refresher.onReturn();
+    await pull(refresher);
+    expect(host.reload).toHaveBeenCalledOnce();
+    expect(notes).toEqual(['updating', 'stale']);
+  });
+
   it('says why a pull does nothing, then takes the words away', async () => {
     const { refresher, host, state, notes } = setup({ online: vi.fn(async () => 'b') });
     state.hold = 'clip';
@@ -209,16 +217,21 @@ describe('what a reload keeps', () => {
   });
 });
 
-it('work under way is held until it ends, even badly', async () => {
+it('work under way is held until its end is on screen, even a bad one', async () => {
+  vi.useFakeTimers();
   let end = () => {};
   const work = holding(new Promise<void>((resolve) => (end = resolve)));
   const failed = holding(Promise.reject(new Error('no'))).catch(() => 'caught');
   expect(isHeld()).toBe(true);
   await failed;
+  await vi.advanceTimersByTimeAsync(1000);
   expect(isHeld()).toBe(true);
   end();
   await work;
+  expect(isHeld()).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
   expect(isHeld()).toBe(false);
+  vi.useRealTimers();
 });
 
 describe('the events of the page', () => {

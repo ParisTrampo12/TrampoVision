@@ -10,7 +10,7 @@
 export type Hold = 'clip' | 'busy';
 
 /** What the person is told about a refresh they asked for. */
-export type RefreshNote = 'updating' | 'held.clip' | 'held.busy' | 'offline' | null;
+export type RefreshNote = 'updating' | 'held.clip' | 'held.busy' | 'offline' | 'stale' | null;
 
 export interface Host {
   hidden: () => boolean;
@@ -79,6 +79,7 @@ export class Refresher {
       const now = host.hold();
       if (now) after = `held.${now}`;
       else if (this.changeTo(online)) return;
+      else after = 'stale';
     }
     this.say(after);
   }

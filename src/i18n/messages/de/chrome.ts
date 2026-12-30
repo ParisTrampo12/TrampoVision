@@ -316,6 +316,7 @@ export const chrome: Translation<typeof en> = {
   'refresh.updating': 'Wird aktualisiert…',
   'refresh.held.clip': 'Nicht aktualisiert: Ein Video ist geöffnet. Zum Aktualisieren zur Startseite zurückkehren.',
   'refresh.held.busy': 'Nicht aktualisiert: Bitte zuerst den laufenden Vorgang abschließen.',
+  'refresh.stale': 'Die neue Version wurde nicht geladen: Bitte die App schließen und neu öffnen.',
   'refresh.offline': 'Keine Antwort vom Server: Nichts wurde geändert.',
   'app.exporting': 'Annotiertes Video wird exportiert',
   'app.clipDetail': '{jumps}, {seconds} s',
