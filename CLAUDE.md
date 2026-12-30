@@ -16,7 +16,7 @@ _Mis à jour le 2026-12-30_
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés et résultats hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
   - Export complet des notes = test scellé inclus : jamais dans les données de la factory, lu par le pilote seul. Une compétition porte plus de la moitié des sauts : entraînement seulement.
   - La factory ne fusionne rien ; le pilote fusionne si les seuils sont tenus et si le test scellé ne recule pas.
-  - `yolox_s_humanart.onnx` hébergé par le club (`VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai https://paristrampo12.com/trampovision/ (website#192), republiée à la main seulement (`trampovision-appli.yml` du dépôt website) ; liens entre pages relatifs.
+  - `yolox_s_humanart.onnx` hébergé par le club (`VITE_HUMANART_DETECTOR_URL`, #26). Version d'essai https://paristrampo12.com/trampovision/ (website#192), republiée à la main seulement (`trampovision-appli.yml` du dépôt website), depuis la branche `publication-rafraichir` : version du 15/12 plus le rafraîchissement (`src/refresh/`, #93, essai iPhone par Nicolas attendu), sans le mode ultra de `main` ; liens entre pages relatifs.
 
 ## Code style
 
