@@ -3,6 +3,7 @@ import { download } from '../../analysis/export';
 import { toDatasetCsv, toDatasetJson } from '../../dataset/export';
 import type { DatasetApi } from '../../dataset/useDataset';
 import { t, tp, tx } from '../../i18n';
+import { holding } from '../../refresh/holding';
 import { Button, Disclosure, Icon } from '../kit';
 import { datasetMeta, summarizeDataset } from './logic';
 
@@ -86,7 +87,7 @@ export function DatasetBar({ dataset, baseName, onSaveAll, saveCount, canSave }:
                 accept="application/json,.json"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) void onImport(f);
+                  if (f) void holding(onImport(f));
                   e.target.value = '';
                 }}
               />
@@ -98,7 +99,7 @@ export function DatasetBar({ dataset, baseName, onSaveAll, saveCount, canSave }:
               icon="trash"
               disabled={empty}
               onClick={() =>
-                window.confirm(tp('dataset.deleteConfirm', dataset.records.length)) && void dataset.clear()
+                window.confirm(tp('dataset.deleteConfirm', dataset.records.length)) && void holding(dataset.clear())
               }
             >
               {t('dataset.delete')}

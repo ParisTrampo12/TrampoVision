@@ -120,10 +120,10 @@ export async function downloadShare(id: string, onProgress?: (fraction: number) 
 }
 
 /** The clips listed among the examples, newest first. Empty without a sharing service, or when it cannot be reached or read. */
-export async function fetchExamples(): Promise<Example[]> {
+export async function fetchExamples(fresh = false): Promise<Example[]> {
   if (!SHARE_API_URL) return [];
   try {
-    const response = await fetch(`${SHARE_API_URL}/examples`);
+    const response = await fetch(`${SHARE_API_URL}/examples`, fresh ? { cache: 'no-cache' } : undefined);
     if (!response.ok) return [];
     const body: unknown = await response.json();
     const list = body && typeof body === 'object' ? (body as { examples?: unknown }).examples : null;
