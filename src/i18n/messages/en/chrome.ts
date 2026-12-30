@@ -342,6 +342,7 @@ export const chrome = {
   'refresh.updating': 'Updating…',
   'refresh.held.clip': 'Not updated: a clip is open. Go back to the first screen to update.',
   'refresh.held.busy': 'Not updated: finish what is under way first.',
+  'refresh.stale': 'The new version did not load: close the app and open it again.',
   'refresh.offline': 'No answer from the server: nothing changed.',
   'app.exporting': 'Exporting the annotated video',
   'app.clipDetail': '{jumps}, {seconds} s',

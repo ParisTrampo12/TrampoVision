@@ -2,6 +2,7 @@ import { t } from '../i18n/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseDataset } from './export';
 import { mergeRecords, openDatasetStore, type DatasetStore } from './store';
+import { holding } from '../refresh/holding';
 import type { JumpRecord } from './types';
 
 export interface DatasetApi {
@@ -58,7 +59,7 @@ export function useDataset(): DatasetApi {
   const persist = useCallback(async (fn: (s: DatasetStore) => Promise<void>) => {
     try {
       const store = await storeP.current!;
-      await fn(store);
+      await holding(fn(store));
       setError(null);
     } catch (e) {
       setError(t('err.dbWrite', { message: e instanceof Error ? e.message : String(e) }));

@@ -99,7 +99,7 @@ export function DatasetBar({ dataset, baseName, onSaveAll, saveCount, canSave }:
               icon="trash"
               disabled={empty}
               onClick={() =>
-                window.confirm(tp('dataset.deleteConfirm', dataset.records.length)) && void dataset.clear()
+                window.confirm(tp('dataset.deleteConfirm', dataset.records.length)) && void holding(dataset.clear())
               }
             >
               {t('dataset.delete')}

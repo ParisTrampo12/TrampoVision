@@ -330,6 +330,7 @@ export const chrome: Translation<typeof en> = {
   'refresh.updating': '更新中…',
   'refresh.held.clip': '動画を開いているため更新していません。更新するには最初の画面に戻ってください。',
   'refresh.held.busy': '更新していません。先に進行中の操作を終えてください。',
+  'refresh.stale': '新しいバージョンを読み込めませんでした。アプリを閉じて開き直してください。',
   'refresh.offline': 'サーバーから応答がありません。何も変更されていません。',
   'app.exporting': '注釈付き動画をエクスポート中',
   'app.clipDetail': '{jumps}、{seconds}秒',

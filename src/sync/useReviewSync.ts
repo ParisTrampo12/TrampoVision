@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { holding } from '../refresh/holding';
 import { analysisFingerprint } from '../dataset/record';
 import type { JumpRecord } from '../dataset/types';
 import {
@@ -58,7 +59,7 @@ export function useReviewUpload(records: readonly JumpRecord[], enabled: boolean
       setState('sending');
       try {
         for (const batch of chunk(todo, BATCH)) {
-          await postRecords(batch);
+          await holding(postRecords(batch));
           for (const r of batch) sent.current.set(r.id, analysisFingerprint(r));
           if (!cancelled) setPosted((n) => n + batch.length);
         }

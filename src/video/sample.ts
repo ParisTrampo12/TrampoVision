@@ -66,10 +66,10 @@ export function samplesFromFiles(base: string, files: string[], userAgent?: stri
 }
 
 /** The sample clips on the asset host. Empty without an asset host, or when its index is missing or unreadable. */
-export async function loadSamples(): Promise<Sample[]> {
+export async function loadSamples(fresh = false): Promise<Sample[]> {
   if (!assetBase) return [];
   try {
-    const response = await fetch(`${assetBase}samples/index.json`);
+    const response = await fetch(`${assetBase}samples/index.json`, fresh ? { cache: 'no-cache' } : undefined);
     if (!response.ok) return [];
     const index: unknown = await response.json();
     const files = index && typeof index === 'object' ? (index as { files?: unknown }).files : null;

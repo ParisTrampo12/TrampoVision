@@ -1286,7 +1286,7 @@ function AppView({ playhead }: { playhead: Playhead }) {
     pendingLibrary.current = null;
     void (async () => {
       try {
-        const outcome = await sendLibraryAnalysis(id, serializeSeries(fileName, id, calibration));
+        const outcome = await holding(sendLibraryAnalysis(id, serializeSeries(fileName, id, calibration)));
         setNotice((prev) => [prev, libraryNotice(outcome)].filter(Boolean).join(' '));
         void fetchLibrary(true).then((found) => found.length && setLibrary(found));
         settleBatch();
@@ -1729,11 +1729,16 @@ function AppView({ playhead }: { playhead: Playhead }) {
   // The app on a home screen refreshes without being closed. A list that cannot be read again stays as it was.
   const onlyInMemory = dataset.kind === 'memory' && dataset.records.length + history.sets.length > 0;
   const refreshNote = useRefresh({
-    hold: hasClip || batch ? 'clip' : status.kind !== 'idle' || dragging || onlyInMemory ? 'busy' : null,
+    hold:
+      hasClip || batch
+        ? 'clip'
+        : annotated.exporting || loading || analyzing || dragging || onlyInMemory
+          ? 'busy'
+          : null,
     reread: async () => {
       await Promise.all([
-        loadSamples().then((found) => found.length && setSamples(found)),
-        fetchExamples().then((found) => found.length && setExamples(found)),
+        loadSamples(true).then((found) => found.length && setSamples(found)),
+        fetchExamples(true).then((found) => found.length && setExamples(found)),
         fetchLibrary(true).then((found) => found.length && setLibrary(found)),
       ]);
     },
