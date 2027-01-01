@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from itertools import repeat
 
 import numpy as np
 
@@ -167,8 +169,11 @@ class Avis:
                     self.total[question][FACTEURS[question](f)] += 1
 
     def poids(self, vol: dict | None, f: dict) -> float:
+        return self.poids_lus(lecture(vol) if vol else {}, f)
+
+    def poids_lus(self, lus: dict[str, tuple], f: dict) -> float:
         v = 0.0
-        for question, lu in (lecture(vol) if vol else {}).items():
+        for question, lu in lus.items():
             total, vus = self.total[question], self.vus.get((question, lu), Counter())
             if not concerne(question, f):
                 continue
@@ -202,7 +207,7 @@ def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE, 
     compte = np.ones((len(x), 1)) if compte is None else compte[:, None]
     penalite = np.full((x.shape[1], 1), ridge)
     penalite[-1] = ridge / 100
-    pas = 1 / (np.linalg.norm(x * np.sqrt(compte), 2) ** 2 / 2 + ridge)
+    pas = 1 / (norme2(x * np.sqrt(compte)) / 2 + ridge)
     poids = elan = np.zeros((x.shape[1], classes))
     cible, t = np.eye(classes)[y], 1.0
     for _ in range(TOURS):
@@ -210,6 +215,11 @@ def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE, 
         t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
         elan, poids, t = suivant + (t - 1) / t2 * (suivant - poids), suivant, t2
     return poids
+
+
+def norme2(x: np.ndarray) -> float:
+    """Le carré de la plus grande valeur singulière de `x`, qui a bien plus de lignes que de colonnes."""
+    return float(np.linalg.eigvalsh(x.T @ x)[-1])
 
 
 def ecarts(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -274,29 +284,46 @@ class Classifieur:
         return {v: lecteur.lire(self.vus(v, x)) for v, lecteur in self.lecteurs.items()}
 
     def regresser(self, lus: dict[bool, np.ndarray], cible: np.ndarray, poids: np.ndarray) -> None:
-        """Toutes les questions apprises ensemble : une figure vaut la somme de ses réponses (descente accélérée, comme `regresser`)."""
-        pas = 1 / (sum(self.parts[v][0] * np.linalg.norm(z * np.sqrt(poids), 2) ** 2 for v, z in lus.items()) / 2 + RIDGE)
+        """Toutes les questions apprises ensemble : une figure vaut la somme de ses réponses (descente accélérée, comme `regresser`).
+        Les deux moitiés des traits se calculent en même temps, chacune sur son processeur : le même résultat qu'à la suite."""
+        pas = 1 / (sum(self.parts[v][0] * norme2(z * np.sqrt(poids)) for v, z in lus.items()) / 2 + RIDGE)
         penalite = {v: np.r_[np.full(z.shape[1] - 1, RIDGE), RIDGE / 100][:, None] for v, z in lus.items()}
         self.poids = {v: np.zeros((z.shape[1], len(self.parts[v][1]))) for v, z in lus.items()}
         elan, t = dict(self.poids), 1.0
-        for _ in range(TOURS):
-            ecart = poids * (softmax(sum(z @ (elan[v] @ self.parts[v][1]) for v, z in lus.items())) - cible)
-            t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
-            for v, z in lus.items():
-                suivant = elan[v] - pas * (z.T @ (ecart @ self.parts[v][1].T) + penalite[v] * elan[v])
-                elan[v], self.poids[v] = suivant + (t - 1) / t2 * (suivant - self.poids[v]), suivant
-            t = t2
+
+        def vaut(v: bool) -> np.ndarray:
+            # Les réponses d'abord, bien moins nombreuses que les figures : moitié moins de calcul.
+            return (lus[v] @ elan[v]) @ self.parts[v][1]
+
+        def avancer(v: bool, ecart: np.ndarray, inertie: float) -> None:
+            suivant = elan[v] - pas * (lus[v].T @ (ecart @ self.parts[v][1].T) + penalite[v] * elan[v])
+            elan[v], self.poids[v] = suivant + inertie * (suivant - self.poids[v]), suivant
+
+        with ThreadPoolExecutor(len(lus)) as pool:
+            for _ in range(TOURS):
+                ecart = poids * (softmax(sum(pool.map(vaut, lus))) - cible)
+                t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
+                list(pool.map(avancer, lus, repeat(ecart), repeat((t - 1) / t2)))
+                t = t2
 
     def valeurs(self, x: list[float], dites: list[dict], vol: dict | None = None) -> dict[tuple, tuple[dict, float]]:
         """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles et
         de l'enchaînement."""
-        lus = self.lire(np.array([x], float))
-        chance = dict(zip(self.cles, softmax(sum(z @ (self.poids[v] @ self.parts[v][1]) for v, z in lus.items()))[0]))
+        return self.valeurs_de([x], [dites], [vol])[0]
+
+    def valeurs_de(self, x: list[list[float]], dites: list[list[dict]], vols: list[dict | None]) -> list[dict[tuple, tuple[dict, float]]]:
+        """`valeurs` de plusieurs sauts, lus ensemble."""
+        if not x:
+            return []
+        chances = softmax(sum((z @ self.poids[v]) @ self.parts[v][1] for v, z in self.lire(np.array(x, float)).items()))
+        return [self._valeurs(dict(zip(self.cles, c)), d, lecture(v) if v else {}) for c, d, v in zip(chances.tolist(), dites, vols)]
+
+    def _valeurs(self, chance: dict[tuple, float], dites: list[dict], lus: dict[str, tuple]) -> dict[tuple, tuple[dict, float]]:
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)
         return {
-            k: (f, math.log(max(PLANCHER, chance.get(k, 0.0))) + FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f))
+            k: (f, math.log(max(PLANCHER, chance.get(k, 0.0))) + FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids_lus(lus, f))
             for k, f in possibles.items()
         }
 

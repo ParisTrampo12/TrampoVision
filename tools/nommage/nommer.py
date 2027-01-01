@@ -15,9 +15,11 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même calcul à chaque fois, et sans prendre tout le poste
+import livraison  # noqa: E402
 import paquet  # noqa: E402
 import synthese  # noqa: E402
 from classifieur import MINIMUM  # noqa: E402
@@ -41,20 +43,20 @@ def parts(videos: list[dict], n: int) -> list[list[dict]]:
 def deja_lus(poses: Path, marque: str) -> list[dict] | None:
     """Ce que la chaîne native a déjà mesuré des sauts et rangé à la fin de ses poses, si c'est avec le même code ; None sinon."""
     try:
-        texte = poses.read_text(encoding="utf-8")
-        debut = texte.rfind(',"nommage":{"empreinte":')
+        texte = poses.read_bytes()
+        debut = texte.rfind(b',"nommage":{"empreinte":')
         if debut < 0:
             return None
-        lus = json.loads("{" + texte[debut + 1 :])["nommage"]
+        lus = json.loads(b"{" + texte[debut + 1 :])["nommage"]
         return lus["sauts"] if lus["empreinte"] == marque else None
     except (OSError, ValueError, KeyError):
         return None
 
 
-def mesurer(demande: dict) -> dict[str, list[dict]]:
+def mesurer(demande: dict, marque: str | None = None) -> dict[str, list[dict]]:
     """Ce que scripts/nommage-traits.ts rend de chaque vidéo, à nommer ou pour apprendre. Une vidéo ne dépend pas des autres : plusieurs
     processus les lisent en même temps, avec le même résultat."""
-    marque, connus, videos = paquet.empreinte(), {}, []
+    marque, connus, videos = marque or paquet.empreinte(), {}, []
     for v in [*demande["videos"], *(demande.get("apprentissage") or [])]:
         lus = deja_lus(Path(v["poses"]), marque)
         if lus is None:
@@ -110,9 +112,9 @@ def du_cache(nom: str, cles: bytes):
         return None, ranger
 
 
-def sauts_a_l_envers(demande: dict) -> dict[str, list]:
+def sauts_a_l_envers(demande: dict, marque: str | None = None) -> dict[str, list]:
     """Les sauts des vidéos d'apprentissage, lues de la fin au début (`retournes` de serie.py). Gardés d'une demande à l'autre."""
-    marque, connus, a_lire = paquet.empreinte(), {}, {}
+    marque, connus, a_lire = marque or paquet.empreinte(), {}, {}
     lecteurs = code(marque, "serie.py", "classifieur.py")
     for v in demande.get("apprentissage") or []:
         try:
@@ -129,23 +131,32 @@ def sauts_a_l_envers(demande: dict) -> dict[str, list]:
     return connus
 
 
-def sauts_de_synthese() -> list[tuple[list[float], dict]]:
-    """(traits, figure) des sauts de synthese.py. Toujours les mêmes : mesurés une fois par code, puis repris du cache."""
-    marque = paquet.empreinte()
-    sauts, ranger = du_cache("synthese", code(marque, "synthese.py", "serie.py", "classifieur.py"))
+def sauts_de_synthese(marque: str | None = None) -> list[tuple[list[float], dict]]:
+    """(traits, figure) des sauts de synthese.py : ceux livrés avec le code (livraison.py), ou, s'ils viennent d'un autre code, mesurés une
+    fois puis repris du cache."""
+    sauts = livraison.lire()
     if sauts is not None:
         return sauts
+    marque = marque or paquet.empreinte()
+    sauts, ranger = du_cache("synthese", code(marque, "synthese.py", "serie.py", "classifieur.py"))
+    if sauts is None:
+        print("sauts de synthèse livrés périmés (tools/nommage/livraison.py) : mesurés ici", file=sys.stderr)
+        sauts = mesurer_synthese(marque)
+        ranger(sauts)
+    return sauts
+
+
+def mesurer_synthese(marque: str, series: int | None = None) -> list[tuple[list[float], dict]]:
+    """Les sauts de synthese.py, mesurés comme les vrais. `series` : seulement les premières."""
     with tempfile.TemporaryDirectory() as d:
         videos, notes = [], {}
-        for k, (poses, notees) in enumerate(synthese.fabriquer(passages)):
+        for k, (poses, notees) in enumerate(islice(synthese.fabriquer(passages), series)):
             fichier = Path(d) / f"synthese-{k}.pose.json"
             fichier.write_text(json.dumps(poses), encoding="utf-8")
             videos.append({"videoId": str(k), "poses": str(fichier), "sansEnchainement": True})
             notes[str(k)] = notees
         mesures = lire_sauts(videos, marque)
-    sauts = [e for k, n in notes.items() for e in exemples(mesures.get(k) or [], n)]
-    ranger(sauts)
-    return sauts
+    return [e for k, n in notes.items() for e in exemples(mesures.get(k) or [], n)]
 
 
 def main() -> None:
@@ -155,8 +166,9 @@ def main() -> None:
     a = p.parse_args()
     demande = json.loads(a.demande.read_text(encoding="utf-8"))
     notees = sum(n["etat"] == "figure" for v in demande.get("apprentissage") or [] for n in v["sauts"])
-    aides = (sauts_de_synthese(), sauts_a_l_envers(demande)) if notees >= MINIMUM else ()
-    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande), *aides), ensure_ascii=False) + "\n", encoding="utf-8")
+    marque = paquet.empreinte()
+    aides = (sauts_de_synthese(marque), sauts_a_l_envers(demande, marque)) if notees >= MINIMUM else ()
+    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande, marque), *aides), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

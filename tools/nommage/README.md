@@ -69,8 +69,11 @@ enchaînement impossible coûte sans être interdit.
 
 Les notes montrent peu chaque salto. `synthese.py` en fabrique donc : un corps articulé saute, tourne et vrille devant une caméra, et ses points,
 abîmés comme la chaîne les lit, passent par les mêmes mesures que les vrais sauts. Le classifieur les apprend avec moins de poids que les notes
-(`POIDS_SYNTHESE`). Les figures fabriquées sont une liste écrite dans le code, sans lien avec les notes. Le tirage est fixé, et les mesures
-sont gardées dans `node_modules/.cache`, au nom du code qui les a faites : la première demande coûte une minute de plus, pas les suivantes.
+(`POIDS_SYNTHESE`). Les figures fabriquées sont une liste écrite dans le code, sans lien avec les notes. Le tirage est fixé : ces
+sauts sont toujours les mêmes. Ils sont donc mesurés d'avance et livrés dans `synthese.npz` (des nombres calculés, rien d'une vidéo ni d'une
+note), avec l'empreinte du code qui les a produits. Quand ce code change (`synthese.py`, `serie.py`, `classifieur.py`, ou ce que
+`scripts/nommage-traits.ts` importe, textes affichés exceptés), `make nommage-test` échoue : `python tools/nommage/livraison.py` refait le
+fichier, à commiter. Entre-temps, `nommer.py` les mesure lui-même, une fois par code, et le dit.
 
 Chaque saut noté sert aussi une seconde fois, lu de la fin au début (`src/eval/backwards.ts`) : un salto arrière devient un salto avant, une
 arrivée assis devient un départ assis. Une figure que personne n'a notée ne s'apprend pas ainsi. Ces lectures sont gardées elles aussi.

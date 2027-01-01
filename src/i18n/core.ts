@@ -61,15 +61,21 @@ export function tp(key: PluralKey, count: number, params?: Params, locale: Local
 const NEGATIVE_ZERO = /^[-\u2212](?=0(?:[.,]0+)?(?:[^\d.,]|$))/;
 const unsigned = (text: string): string => text.replace(NEGATIVE_ZERO, '');
 
+const percents = new Map<string, Intl.NumberFormat>();
 /** A share between 0 and 1 as the language writes a percentage (50% in English, 50 % in French and German). */
 export function formatPercent(fraction: number, digits = 0, locale: Locale = getLocale()): string {
-  return unsigned(
-    new Intl.NumberFormat(locale, {
-      style: 'percent',
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits,
-    }).format(fraction),
-  );
+  const key = `${locale}:${digits}`;
+  let f = percents.get(key);
+  if (!f)
+    percents.set(
+      key,
+      (f = new Intl.NumberFormat(locale, {
+        style: 'percent',
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      })),
+    );
+  return unsigned(f.format(fraction));
 }
 
 /**

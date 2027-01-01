@@ -209,7 +209,7 @@ def repondre(
         if sauts is None:
             continue
         if modele:
-            valeurs = [modele.valeurs(t, [s["regles"], *s["ensemble"]], s["vol"]) for s, t in zip(sauts, traits_video(sauts))]
+            valeurs = modele.valeurs_de(traits_video(sauts), [[s["regles"], *s["ensemble"]] for s in sauts], [s["vol"] for s in sauts])
             noms = decoder(sauts, valeurs, toile)
         else:
             noms = [s["ensemble"] for s in sauts]

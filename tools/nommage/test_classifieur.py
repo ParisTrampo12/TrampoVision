@@ -105,6 +105,18 @@ class TestClassifieur(unittest.TestCase):
         meilleure = lambda v: max(modele.valeurs(x, [], v).values(), key=lambda fv: fv[1])[0]  # noqa: E731
         self.assertEqual([meilleure(vol(demi=2)), meilleure(vol())], [vrille, TENDU])
 
+    def test_plusieurs_sauts_lus_ensemble_valent_comme_un_par_un(self):
+        r = np.random.default_rng(0)
+        x = r.normal(size=(24, c.VRILLE + 8)).tolist()
+        modele = c.Classifieur(x, [TENDU, ARRIERE, {**TENDU, "demi": 2}] * 8, [vol(), vol(demi=2)] * 12)
+        vols = [vol(), None, vol(demi=2)]
+        ensemble = modele.valeurs_de(x[:3], [[REGLES_TENDU]] * 3, vols)
+        for a, v, b in zip(x, vols, ensemble, strict=False):
+            seul = modele.valeurs(a, [REGLES_TENDU], v)
+            self.assertEqual(list(seul), list(b))
+            np.testing.assert_allclose([n for _, n in seul.values()], [n for _, n in b.values()])
+        self.assertEqual(modele.valeurs_de([], [], []), [])
+
     def test_la_vrille_se_lit_sur_le_tour_du_corps(self):
         # Rien d'autre ne change d'un saut à l'autre, et seules les demi-vrilles lisent ces mesures.
         lu = lambda tours: c.traits({**saut(1), "vrille": [tours] * c.VRILLE}, None, None)  # noqa: E731

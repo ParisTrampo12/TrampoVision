@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import classifieur as c
+import livraison
 import nommer
 import numpy as np
 import paquet
@@ -69,7 +70,7 @@ class TestSeries(unittest.TestCase):
             self.assertTrue(all(a[0][2] == b[0][1] for a, b in zip(vols, vols[1:])))
             self.assertEqual((vols[0][0][1], vols[-1][0][2]), ("debout", "debout"))
         with mock.patch.object(s, "CATALOGUE", s.CATALOGUE[:2]), mock.patch.object(s, "EXEMPLES", 2):
-            self.assertEqual(json.dumps(s.fabriquer(serie.passages)), json.dumps(s.fabriquer(serie.passages)))
+            self.assertEqual(json.dumps([*s.fabriquer(serie.passages)]), json.dumps([*s.fabriquer(serie.passages)]))
 
     def test_une_image_sur_trois_est_lue(self):
         points = np.cumsum(np.ones((31, 33, 2)), axis=0)
@@ -97,7 +98,8 @@ class TestApprendre(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(paquet, "CACHE", Path(d)), mock.patch.object(paquet, "empreinte", lambda: "abc"):
             fabrique = mock.patch.object(s, "fabriquer", return_value=[({"raw": []}, [{"apexS": 1.0, "etat": "figure", "figure": FIGURE}])])
             mesure = mock.patch.object(nommer, "lire_sauts", side_effect=lambda videos, _: {v["videoId"]: [saut(1.1)] for v in videos})
-            with fabrique as f, mesure:
+            # Ceux livrés viennent d'un autre code : ils ne servent pas.
+            with fabrique as f, mesure, mock.patch.object(livraison, "lire", return_value=None):
                 premier, second = nommer.sauts_de_synthese(), nommer.sauts_de_synthese()
             self.assertEqual(f.call_count, 1)
             self.assertEqual(json.dumps(premier), json.dumps(second))

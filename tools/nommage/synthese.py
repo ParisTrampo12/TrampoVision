@@ -12,6 +12,7 @@ Aucune note n'est lue : les figures sont celles du code de pointage, écrites ci
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 
 import numpy as np
 
@@ -239,12 +240,10 @@ def enchainements(passages, rng: np.random.Generator) -> list[list[tuple[Vol, bo
     return series
 
 
-def fabriquer(passages) -> list[tuple[dict, list[dict]]]:
-    """(poses au format de l'appli, notes au format de la demande) de chaque série."""
+def fabriquer(passages) -> Iterator[tuple[dict, list[dict]]]:
+    """(poses au format de l'appli, notes au format de la demande) de chaque série, l'une après l'autre."""
     rng = np.random.default_rng(GRAINE)
-    sortie = []
     for vols in enchainements(passages, rng):
         points, sommets, echelle = serie([v for v, _ in vols], rng)
         notes = [{"apexS": t, "etat": "figure", "figure": v[0]} for t, (v, apprend) in zip(sommets, vols) if apprend]
-        sortie.append((fichier(lire(points, echelle, rng)), notes))
-    return sortie
+        yield fichier(lire(points, echelle, rng)), notes
