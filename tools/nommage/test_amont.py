@@ -1,3 +1,4 @@
+import base64
 import tempfile
 import unittest
 from pathlib import Path
@@ -185,12 +186,45 @@ class TestAmont(unittest.TestCase):
         petite = image.reshape(400, 2, 300, 2, 3).mean((1, 3)).astype(np.uint8)
         for vue, facteur in ((image, 1), (petite, 2)):
             gardees = type("Gardees", (), {"facteur": facteur, "promises": {3: None}, "image": lambda self, k, vue=vue: vue})()
-            (points,) = amont.lire_poses(Modele(), gardees, travaux)
+            lecture = amont.Poses(Modele(), gardees)
+            self.addCleanup(lecture.fermer)
+            (points,) = lecture.lire(travaux)
             self.assertLess(abs(points[0][0] - 300), 6)
             self.assertLess(abs(points[0][1] - 400), 6)
         # Une pose déjà connue n'est pas relue ; une image que le décodage n'a pas rendue n'a pas de pose.
-        self.assertEqual(amont.lire_poses(Modele(), gardees, travaux, {3: [[1, 2, 3]]}), [[[1, 2, 3]]])
-        self.assertEqual(amont.lire_poses(Modele(), gardees, [{**travaux[0], "frame": 6}]), [[[0.0, 0.0, 0.0]] * 26])
+        self.assertEqual(lecture.lire(travaux, {3: [[1, 2, 3]]}), [[[1, 2, 3]]])
+        self.assertEqual(lecture.lire([{**travaux[0], "frame": 6}]), [[[0.0, 0.0, 0.0]] * 26])
+
+    def test_poses_lues_d_avance(self):
+        lues = []
+        boite = {"x1": 0, "y1": 0, "x2": 10, "y2": 20}
+        travaux = [{"frame": k, "box": boite} for k in range(4)]
+        gardees = type("Gardees", (), {"facteur": 1, "promises": dict.fromkeys(range(4)), "image": lambda self, k: k})()
+        lire = lambda modele, image, c, facteur: lues.append((image, c[0])) or [[image, c[0], 1.0]]  # noqa: E731
+        with mock.patch.object(amont, "lire_pose", lire):
+            lecture = amont.Poses(SimpleNamespace(result=lambda: None), gardees)
+            lecture.d_avance(travaux[:3])
+            for promise in lecture.promises.values():
+                promise.result()
+            # La boîte de la place 1 a changé, la 2 a été suivie : seules la 1 et la 3 restent à lire.
+            change = [travaux[0], {"frame": 1, "box": {**boite, "x2": 30}}, *travaux[2:]]
+            rendues = lecture.lire(change, {2: [[9, 9, 9]]})
+            lecture.fermer()
+        self.assertEqual(rendues, [[[0, 5.0, 1.0]], [[1, 15.0, 1.0]], [[9, 9, 9]], [[3, 5.0, 1.0]]])
+        self.assertEqual(sorted(lues[3:]), [(1, 15.0), (3, 5.0)])
+
+    def test_une_image_part_quand_ses_personnes_sont_connues(self):
+        dites = []
+        vues = amont.Vues(SimpleNamespace(dire=lambda q: dites.append(q["seen"])))
+        vues.grises = [np.full((2, 2), k / 255, np.float32) for k in range(5)]
+        vues.source = [0, None, 2, 2, 4]
+        vues.envoyer({})
+        self.assertEqual(dites, [])
+        vues.envoyer({0: [[1, 2, 3, 4]]})
+        self.assertEqual([q["boxes"] for q in dites], [[{"x1": 1, "y1": 2, "x2": 3, "y2": 4}], None])
+        vues.envoyer({0: [[1, 2, 3, 4]], 2: [], 4: []})
+        self.assertEqual([base64.b64decode(q["gray"]) for q in dites], [bytes([k] * 4) for k in range(5)])
+        self.assertEqual([q["boxes"] for q in dites[2:]], [[], [], []])
 
     def test_en_parallele_garde_l_ordre(self):
         self.assertEqual(list(amont.en_parallele(range(20), lambda n: n * n, 3)), [n * n for n in range(20)])

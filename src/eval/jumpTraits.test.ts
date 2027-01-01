@@ -55,7 +55,7 @@ describe('jumpTraits', () => {
 
   it('keeps with the poses what naming reads of them, and the poses as they were', () => {
     const text = series();
-    const sauts = jumpTraits(text, 'v');
+    const sauts = jumpTraits(text, 'v', false);
     expect(sauts.length).toBeGreaterThan(0);
     const both = withTraits(text, 'v', 'mark');
     const { nommage, ...poses } = JSON.parse(both);
@@ -63,6 +63,6 @@ describe('jumpTraits', () => {
     expect(nommage).toEqual({ empreinte: 'mark', sauts: JSON.parse(JSON.stringify(sauts)) });
     expect(parsePoseSeries(both).track).toEqual(parsePoseSeries(text).track);
     // Read again from the written file: the same.
-    expect(jumpTraits(both, 'v')).toEqual(sauts);
+    expect(jumpTraits(both, 'v', false)).toEqual(sauts);
   });
 });

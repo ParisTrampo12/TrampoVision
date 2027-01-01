@@ -40,8 +40,11 @@ export function jumpTraitsBackwards(text: string, videoId: string): object[] {
   return jumpTraits(series, videoId, false).map((jump) => ({ ...jump, endroitS: ends - jump.apexS }));
 }
 
-/** The traits written at the end of the series they were read from: `mark` is the code that read them, so that no other takes them for its own. */
+/**
+ * The traits written at the end of the series they were read from, without the whole routine: `mark` is the code that read them, so that no
+ * other takes them for its own.
+ */
 export function withTraits(series: string, videoId: string, mark: string): string {
   const end = series.lastIndexOf('}');
-  return `${series.slice(0, end)},"nommage":${JSON.stringify({ empreinte: mark, sauts: jumpTraits(series, videoId) })}}`;
+  return `${series.slice(0, end)},"nommage":${JSON.stringify({ empreinte: mark, sauts: jumpTraits(series, videoId, false) })}}`;
 }

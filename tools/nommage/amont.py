@@ -16,12 +16,14 @@ HumanArt, RTMPose-m Halpe26), les règles aussi (scripts/natif.ts, src/analysis/
 - là où le détecteur perd le sauteur entre deux vues (surtout en plein salto, la tête en bas), la pose le suit d'une image à la suivante,
   depuis les deux bords du trou ; le trou n'est comblé que si les deux suivis se rejoignent sur le même corps, ou si celui qui vient
   d'avant retrouve plus loin le sauteur vu par le détecteur ;
-- décodage et modèles travaillent en même temps.
+- décodage et modèles travaillent en même temps. Rien n'attend son tour : le mouvement de la caméra se mesure au fil du détecteur, et la
+  pose du sauteur se lit déjà aux places connues pendant que le détecteur relit et que les trous se comblent.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -226,20 +228,38 @@ def decoder(sx: np.ndarray, sy: np.ndarray, c: tuple[float, float, float, float]
 
 
 class Regles:
-    """scripts/natif.ts, lancé d'avance : il démarre pendant que la vidéo se décode."""
+    """scripts/natif.ts, lancé d'avance : il démarre pendant que la vidéo se décode. Un seul fil lui parle, dans l'ordre : dire n'attend pas."""
 
-    def __init__(self, marque: str):
-        self.p = subprocess.Popen(paquet.script("natif", marque), cwd=RACINE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    def __init__(self):
+        self.fil = ThreadPoolExecutor(1)
+        self.demarrage = self.fil.submit(self._demarrer)
 
-    def demander(self, question: dict) -> dict:
+    def _demarrer(self) -> None:
+        self.marque = paquet.empreinte()
+        commande = paquet.script("natif", self.marque)
+        self.p = subprocess.Popen(commande, cwd=RACINE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+
+    def _ecrire(self, question: dict) -> None:
         self.p.stdin.write(json.dumps(question) + "\n")
         self.p.stdin.flush()
+
+    def _demander(self, question: dict) -> dict:
+        self._ecrire(question)
         ligne = self.p.stdout.readline()
         if not ligne:
             sys.exit("scripts/natif.ts s'est arrêté")
         return json.loads(ligne)
 
+    def dire(self, question: dict) -> None:
+        """Ce qui n'a pas de réponse. Un échec se voit à la prochaine demande."""
+        self.fil.submit(self._ecrire, question)
+
+    def demander(self, question: dict) -> dict:
+        self.demarrage.result()
+        return self.fil.submit(self._demander, question).result()
+
     def finir(self) -> None:
+        self.fil.shutdown()
         self.p.stdin.close()
         self.p.wait(30)
 
@@ -261,6 +281,7 @@ def session(nom: str):
 
 
 def en_gris(image: np.ndarray) -> np.ndarray:
+    """La petite image grise, de 0 à 1."""
     import cv2
 
     haut, large = image.shape[:2]
@@ -295,8 +316,8 @@ class Detecteur:
         vues = trier_boites(dets, self.echelle, self.coins, self.x1 - self.x0, self.hauteur, self.x0)
         return [(k, boites) for (k, _), boites in zip(lot, vues)]
 
-    def lire(self, images) -> dict[int, list[list[float]]]:
-        """Les personnes de chaque image, de (rang, de quoi obtenir l'image)."""
+    def lire(self, images, au_fur=None) -> dict[int, list[list[float]]]:
+        """Les personnes de chaque image, de (rang, de quoi obtenir l'image). `au_fur` est appelé avec ce qui est lu, après chaque passage."""
 
         def lots():
             lot = []
@@ -308,7 +329,12 @@ class Detecteur:
             if lot:
                 yield lot
 
-        return {k: b for passage in en_parallele(lots(), self._lire, ouvriers()) for k, b in passage}
+        lues: dict[int, list[list[float]]] = {}
+        for passage in en_parallele(lots(), self._lire, ouvriers()):
+            lues.update(passage)
+            if au_fur:
+                au_fur(lues)
+        return lues
 
 
 def en_boites(liste: list[list[float]]) -> list[dict]:
@@ -381,20 +407,39 @@ def lire_pose(modele, image: np.ndarray, c: tuple[float, float, float, float], f
     return decoder(sx[0], sy[0], c)
 
 
-def lire_poses(modele, gardees: Gardees, travaux: list[dict], connues: dict[int, list[list[float]]] | None = None) -> list[list[list[float]]]:
-    """La pose du sauteur à chaque travail (place, boîte) du plan, dans l'ordre. `connues` : celles déjà lues."""
-    connues = connues or {}
-    modele = modele.result()
+class Poses:
+    """La pose du sauteur à chaque travail (place, boîte) du plan. Un plan provisoire se lit d'avance, pendant que le détecteur relit : une pose
+    dont la place et la boîte n'ont pas changé dans le plan définitif est celle qu'on aurait lue, les autres sont oubliées."""
 
-    def lire(t: dict) -> list[list[float]]:
+    def __init__(self, modele, gardees: Gardees):
+        self.modele, self.gardees = modele, gardees
+        self.fils = ThreadPoolExecutor(ouvriers())
+        self.promises: dict[tuple, object] = {}
+
+    def _lire(self, t: dict) -> list[list[float]]:
         k = t["frame"]
-        if k in connues:
-            return connues[k]
-        if k not in gardees.promises:  # une image que le décodage n'a pas rendue
+        if k not in self.gardees.promises:  # une image que le décodage n'a pas rendue
             return [[0.0, 0.0, 0.0]] * 26
-        return lire_pose(modele, gardees.image(k), cadre_de(t), gardees.facteur)
+        return lire_pose(self.modele.result(), self.gardees.image(k), cadre_de(t), self.gardees.facteur)
 
-    return list(en_parallele(travaux, lire, ouvriers()))
+    def d_avance(self, travaux: list[dict]) -> None:
+        for t in travaux:
+            cle = (t["frame"], *cadre_de(t))
+            if cle not in self.promises:
+                self.promises[cle] = self.fils.submit(self._lire, t)
+
+    def lire(self, travaux: list[dict], connues: dict[int, list[list[float]]] | None = None) -> list[list[list[float]]]:
+        """Dans l'ordre des travaux. `connues` : les poses déjà lues en suivant le sauteur."""
+        connues = connues or {}
+        voulues = {(t["frame"], *cadre_de(t)) for t in travaux if t["frame"] not in connues}
+        for cle, promise in self.promises.items():
+            if cle not in voulues:
+                promise.cancel()
+        self.d_avance([t for t in travaux if t["frame"] not in connues])
+        return [connues[t["frame"]] if t["frame"] in connues else self.promises[t["frame"], *cadre_de(t)].result() for t in travaux]
+
+    def fermer(self) -> None:
+        self.fils.shutdown()
 
 
 # --- les trous du détecteur ---------------------------------------------------------------------------------------------------
@@ -519,17 +564,29 @@ def suivre_dans_les_trous(modele, gardees: Gardees, places: list[int], trous: li
 
 
 class Vues:
-    """Ce que le premier regard sur la vidéo a donné : les petites images grises, l'ordre de lecture, le nombre de places de la grille."""
+    """Ce que le premier regard sur la vidéo donne : les petites images grises, l'ordre de lecture, le nombre de places de la grille. Chaque
+    image part aux règles dès que ses personnes sont connues."""
 
-    def __init__(self):
+    def __init__(self, regles: Regles):
+        self.regles = regles
         self.grises: list[np.ndarray] = []
         self.source: list[int | None] = []
-        self.nombre = 0
+        self.nombre = self.parties = 0
+
+    def envoyer(self, lues: dict[int, list[list[float]]]) -> None:
+        """Les images, dans l'ordre, jusqu'à la première dont le détecteur n'a pas encore lu les personnes."""
+        while self.parties < len(self.source):
+            source = self.source[self.parties]
+            if source is not None and source not in lues:
+                return
+            octets = (self.grises[self.parties] * 255).round().astype(np.uint8)
+            boites = None if source is None else en_boites(lues[source])
+            self.regles.dire({"seen": {"gray": base64.b64encode(octets.tobytes()).decode("ascii"), "boxes": boites}})
+            self.parties += 1
 
 
-def detecter_en_hauteur(video: Path, fps: float, pas: int, max_s: float | None, modele, gardees: Gardees) -> tuple[Vues, Detecteur, dict]:
+def detecter_en_hauteur(video: Path, fps: float, pas: int, max_s: float | None, modele, gardees: Gardees, vues: Vues) -> Detecteur:
     """Sans couloir à chercher, chaque image va au détecteur dès qu'elle est là."""
-    vues = Vues()
     detecteur = Detecteur(modele, gardees.taille, None)
 
     def arrivees():
@@ -550,12 +607,12 @@ def detecter_en_hauteur(video: Path, fps: float, pas: int, max_s: float | None, 
             if vues.source[k] == k:
                 yield k, lambda image=image: image
 
-    return vues, detecteur, detecteur.lire(a_lire())
+    vues.envoyer(detecteur.lire(a_lire(), vues.envoyer))
+    return detecteur
 
 
-def detecter_en_largeur(video: Path, fps: float, pas: int, max_s: float | None, modele, gardees: Gardees) -> tuple[Vues, Detecteur, dict]:
+def detecter_en_largeur(video: Path, fps: float, pas: int, max_s: float | None, modele, gardees: Gardees, vues: Vues) -> Detecteur:
     """Le couloir se cherche sur toute la vidéo avant que le détecteur commence, sur les images gardées."""
-    vues = Vues()
     for n, image in images(video, fps, lambda n: n % pas == 0, max_s):
         if image is None:
             vues.nombre = n
@@ -565,7 +622,8 @@ def detecter_en_largeur(video: Path, fps: float, pas: int, max_s: float | None, 
     bande = couloir(np.stack(vues.grises)) if vues.grises else None
     vues.source = list(ordre_de_lecture(vues.grises, bande))
     detecteur = Detecteur(modele, gardees.taille, bande)
-    return vues, detecteur, detecteur.lire(des_gardees(gardees, pas, [k for k, source in enumerate(vues.source) if source == k]))
+    vues.envoyer(detecteur.lire(des_gardees(gardees, pas, [k for k, source in enumerate(vues.source) if source == k]), vues.envoyer))
+    return detecteur
 
 
 def des_gardees(gardees: Gardees, pas: int, rangs: list[int]):
@@ -576,36 +634,36 @@ def des_gardees(gardees: Gardees, pas: int, rangs: list[int]):
 def analyser(video: Path, identifiant: str, sortie: Path, max_s: float | None) -> None:
     import cv2
 
-    lecteur = ouvrir(video)
-    ok, premiere = lecteur.read()
-    fps = lecteur.get(cv2.CAP_PROP_FPS) or 30.0
-    lecteur.release()
-    if not ok:
-        sys.exit("vidéo illisible")
-    hauteur, largeur = premiere.shape[:2]
-    pas, taille = pas_detecteur(fps), (largeur, hauteur)
-    with ThreadPoolExecutor(3) as pool, tempfile.TemporaryDirectory() as d:
-        marque = paquet.empreinte()
-        attente, modele_pose = pool.submit(Regles, marque), pool.submit(session, POSE)
-        gardees = Gardees(taille, Path(d))
-        detecter = detecter_en_largeur if largeur_couloir(*en_gris(premiere).shape) else detecter_en_hauteur
-        vues, detecteur, lues = detecter(video, fps, pas, max_s, pool.submit(session, DETECTEUR), gardees)
-        regles = attente.result()
-        fichier = Path(d) / "gris.f32"
+    with ThreadPoolExecutor(2) as pool, tempfile.TemporaryDirectory() as d:
+        # Ce qui ne dépend pas de la vidéo démarre avant qu'elle s'ouvre.
+        regles, modele, modele_pose = Regles(), pool.submit(session, DETECTEUR), pool.submit(session, POSE)
+        lecteur = ouvrir(video)
+        ok, premiere = lecteur.read()
+        fps = lecteur.get(cv2.CAP_PROP_FPS) or 30.0
+        lecteur.release()
+        if not ok:
+            sys.exit("vidéo illisible")
+        hauteur, largeur = premiere.shape[:2]
+        pas = pas_detecteur(fps)
         haut, large = en_gris(premiere).shape
-        fichier.write_bytes(b"".join(g.astype("<f4").tobytes() for g in vues.grises))
-        clip = {"width": largeur, "height": hauteur, "fps": fps, "count": vues.nombre}
-        boites = [None if k is None else en_boites(lues.get(k, [])) for k in vues.source]
-        perdues = regles.demander({"look": {"clip": clip, "boxes": boites, "grays": str(fichier), "gray": {"width": large, "height": haut}}})["look"]
-        relues = detecteur.lire(des_gardees(gardees, pas, perdues))
+        regles.dire({"start": {"width": largeur, "height": hauteur, "gray": {"width": large, "height": haut}}})
+        gardees, vues = Gardees((largeur, hauteur), Path(d)), Vues(regles)
+        detecter = detecter_en_largeur if largeur_couloir(haut, large) else detecter_en_hauteur
+        detecteur = detecter(video, fps, pas, max_s, modele, gardees, vues)
+        suite = regles.demander({"look": {"clip": {"width": largeur, "height": hauteur, "fps": fps, "count": vues.nombre}}})
+        lecture = Poses(modele_pose, gardees)
+        lecture.d_avance(suite["jobs"])
+        relues = detecteur.lire(des_gardees(gardees, pas, suite["look"]))
         trous = regles.demander({"gaps": {"read": [[k, en_boites(b)] for k, b in relues.items()]}})["gaps"]
         suivies = suivre_dans_les_trous(modele_pose, gardees, sorted(gardees.promises), trous)
         portees = [{"frame": k, "box": en_boites([b])[0]} for k, (b, _) in sorted(suivies.items())]
         travaux = regles.demander({"plan": {"carried": portees}})["jobs"]
-        poses = lire_poses(modele_pose, gardees, travaux, {k: p for k, (_, p) in suivies.items()})
+        poses = lecture.lire(travaux, {k: p for k, (_, p) in suivies.items()})
+        lecture.fermer()
         gardees.fermer()
         sortie.mkdir(parents=True, exist_ok=True)
-        regles.demander({"serie": {"id": identifiant, "poses": poses, "sortie": str((sortie / f"{identifiant}.pose.json").resolve()), "empreinte": marque}})
+        fichier = (sortie / f"{identifiant}.pose.json").resolve()
+        regles.demander({"serie": {"id": identifiant, "poses": poses, "sortie": str(fichier), "empreinte": regles.marque}})
         regles.finir()
 
 

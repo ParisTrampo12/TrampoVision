@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { HALPE26 } from '../pose/onnx/keypointMaps';
 import { computeAnalysis } from './computeAnalysis';
 import type { PersonBox } from './jumperTracks';
-import { betweenPictures, cameraPath, gapsOf, planOf, stridesOf, trackOf, type Clip } from './nativeChain';
+import { betweenPictures, cameraFollower, gapsOf, planOf, stridesOf, trackOf, type Clip } from './nativeChain';
 import { standingPose } from './testPose';
 
 const clip: Clip = { width: 1280, height: 720, fps: 25, count: 250 };
@@ -144,10 +144,20 @@ describe('the native chain', () => {
         for (let x = 0; x < gray.width; x++)
           pictures[(i * gray.height + y) * gray.width + x] =
             0.5 + 0.2 * Math.sin((x - 2 * i) / 5) + 0.2 * Math.sin(y / 4 + (x - 2 * i) / 9);
-    const path = cameraPath(pictures, gray, [[], [around(640, 500)], [around(640, 300)]], clip);
+    const followed = (people: (PersonBox[] | null)[]) => {
+      const camera = cameraFollower(gray, clip);
+      const size = gray.width * gray.height;
+      people.forEach((list, i) => camera.see(pictures.subarray(i * size, (i + 1) * size), list));
+      return camera.path();
+    };
+    const path = followed([[], [around(640, 500)], [around(640, 300)]]);
     expect(path[0]).toEqual({ x: 0, y: 0 });
     // Two gray pixels a picture, eight pixels of the clip each.
     expect(Math.abs(path[2].x - 32)).toBeLessThan(4);
     expect(Math.abs(path[2].y)).toBeLessThan(4);
+    // A picture the detector left out hides the people of the one before.
+    expect(followed([[around(640, 500)], null, [around(640, 300)]])).toEqual(
+      followed([[around(640, 500)], [around(640, 500)], [around(640, 300)]]),
+    );
   });
 });
