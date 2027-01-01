@@ -58,15 +58,13 @@ export function cameraFollower(size: { width: number; height: number }, clip: Pi
   const mask = new Float32Array(width * height);
   const at = { x: 0, y: 0 };
   const path: { x: number; y: number }[] = [];
-  /** The people of the last two pictures, null where the detector left one out. */
-  let [earlier, last]: (readonly PersonBox[] | null)[] = [null, null];
+  /** The people of the last picture the detector read: in one it left out, they still hide their place from the measure. */
+  let known: readonly PersonBox[] = [];
   const see = (gray: Float32Array, boxes: readonly PersonBox[] | null) => {
-    // A picture left out hides the people of the one before from the measure of the camera's move.
-    const before = last ?? earlier ?? [];
-    const here = boxes ?? last ?? [];
-    [earlier, last] = [last, boxes];
+    const before = known;
+    known = boxes ?? known;
     mask.fill(0);
-    for (const box of [...before, ...here]) {
+    for (const box of [...before, ...known]) {
       const x1 = Math.max(0, Math.floor(box.x1 / scale) - 1);
       const x2 = Math.min(width - 1, Math.ceil(box.x2 / scale) + 1);
       const y1 = Math.max(0, Math.floor(box.y1 / scale) - 1);
