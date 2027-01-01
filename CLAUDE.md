@@ -2,7 +2,7 @@
 
 ## État courant
 
-_Mis à jour le 2026-12-30_
+_Mis à jour le 2027-01-01_
 
 - **Objectif** : la bonne figure nommée, vite, depuis un téléphone. Mesure : F1 des figures nommées contre les notes des coachs (#53).
 - **En cours** :
@@ -10,7 +10,7 @@ _Mis à jour le 2026-12-30_
   - Researcher (#60) : branches `factory/*` seules (contrôle `pre-push`) ; chaque essai attend `factory.py accorder` du pilote. Garde-fou saltos et vrilles (#73) : refus sous le plus haut d'un retenu du même jeu.
   - Notes : 65 sauts attendus (#79, website#238) tous notés ; le désaccord « Mal découpé » est tranché (website#243, salto retenu) et les notes importées le 28/12. Secondes notes demandées (website#211).
   - Ancien banc (#10) clos (65,6, #42). Amont (#28, workflow « Amont ») : fusion quotidienne, sinon issue « amont : conflit » ; mode ultra (#58) éteint, son modèle n'est pas hébergé par le club.
-- **Prochaine étape** : essais de la recherche jugés le 29/12, #92 (74,6) et #91 (73,5) refusés, #90 non jugé ; la suite vise à mieux nommer saltos et vrilles. Essai privé depuis le téléphone, en ligne, à essayer par Nicolas (website#246) ; chaîne côté serveur (#54). Effacement des 98 anciens fichiers privés à décider (#77).
+- **Prochaine étape** : essais jugés le 01/01 : #97 (76,8) refusé pour son seul temps, confirmé par une nouvelle mesure (1,40 et 1,22, 1 au plus ; témoin #85 1,17 et 1,09, poste lent : #98), #96 (75,3) et #95 (73,7) refusés ; la suite : alléger le nommage de #97. Essai privé depuis le téléphone, en ligne, à essayer par Nicolas (website#246) ; chaîne côté serveur (#54). Effacement des 98 anciens fichiers privés à décider (#77).
 - **Pièges et contraintes** :
   - **Serveur : décodage logiciel seulement**, jamais d'essai matériel (deux gels le 27/12, reproduit à l'essai le 28/12 : claude-ops#87 ; cause profonde inconnue). Tenu par `tools/factory/materiel.py` (#81, plantage de la garde corrigé : #86) ; une commande lancée à la main n'est pas bloquée.
   - Fork **public** : aucune vidéo, nom, chemin local ni lien privé ; jeux figés et résultats hors du dépôt. Ne jamais pousser chez l'auteur d'origine (`upstream`).
