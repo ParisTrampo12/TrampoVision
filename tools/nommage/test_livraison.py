@@ -34,8 +34,11 @@ class TestLivres(unittest.TestCase):
             self.assertEqual(livraison.lire(f), sauts)
             with mock.patch.object(livraison, "empreinte", lambda: "autre"):
                 self.assertIsNone(livraison.lire(f))
-            f.write_bytes(f.read_bytes()[:50])
-            self.assertIsNone(livraison.lire(f))
+            entier = f.read_bytes()
+            milieu = entier.index(b"traits.npy") + 60  # dans les nombres comprimés
+            for abime in (b"", entier[:50], entier[:milieu] + b"\xff" * 20 + entier[milieu + 20 :]):
+                f.write_bytes(abime)
+                self.assertIsNone(livraison.lire(f))
             self.assertIsNone(livraison.lire(Path(d) / "absent.npz"))
 
 

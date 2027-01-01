@@ -56,7 +56,7 @@ jobs:
         name: Fusion d'essai et vérifications de la CI
         run: >-
           python tools/amont/amont.py verifier
-          --verifier "make check && make reference-test && make factory-test && make amont-test && make build"
+          --verifier "make check && make reference-test && make factory-test && make nommage-test && make amont-test && make build"
 
   publier:
     needs: verifier

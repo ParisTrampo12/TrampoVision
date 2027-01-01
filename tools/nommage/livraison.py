@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy, comme nommer.py
@@ -63,7 +64,7 @@ def lire(fichier: Path = FICHIER) -> list[tuple[list[float], dict]] | None:
             if str(z["empreinte"]) != empreinte():
                 return None
             return [(x, synthese.CATALOGUE[k]) for x, k in zip(z["traits"].tolist(), z["figures"].tolist())]
-    except (OSError, ValueError, KeyError, IndexError, zipfile.BadZipFile):
+    except (OSError, EOFError, ValueError, KeyError, IndexError, zipfile.BadZipFile, zlib.error):
         return None
 
 
