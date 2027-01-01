@@ -59,7 +59,7 @@ La réponse donne **tous** les sauts que la chaîne voit, avec trois proposition
 - Un code de sortie non nul, ou plus de 30 min pour un appel, est un échec.
 
 Sur `main` depuis la fusion de #85 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
-l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra. L'appli en ligne, elle, garde ses règles : rien de
+l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra, qui n'est lu que dans ce cas. L'appli en ligne, elle, garde ses règles : rien de
 ce dossier n'y est appelé.
 
 Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
@@ -109,6 +109,9 @@ reprennent. La pose est lue à la même cadence, et ses points avancent en ligne
 trois fois plus petit ou plus grand : un passant au fond, au pied de la toile. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que
 `nommer.py` lit de chaque saut, avec l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues
 d'ailleurs ou d'un autre code.
+
+Rien n'attend son tour : pendant que le détecteur lit encore, la pose lit d'avance, sur la moitié des processeurs, les images déjà sûres ;
+le plan final reprend ces poses et ne lit que le reste. Les poses rendues sont les mêmes que si tout se suivait.
 
 Les scripts Node des deux programmes sont assemblés une fois par `paquet.py` (sous `node_modules/.cache`, au nom de l'empreinte des
 sources) : ils démarrent en 0,2 s au lieu de 2 à 3.

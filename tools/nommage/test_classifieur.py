@@ -1,6 +1,7 @@
 import copy
 import json
 import unittest
+from unittest import mock
 
 import classifieur as c
 import nommer
@@ -13,11 +14,6 @@ ASSIS = {"quarts": None, "sens": None, "demi": None, "position": None, "simple":
 REGLES_TENDU = {"somersaults": 0, "direction": None, "halfTwists": 0, "position": "straight"}
 
 
-def vol(saltos: float = 0, sens: str | None = None, demi: int = 0, sur: float = 0.9) -> dict:
-    """Un vol de l'enchaînement entier (UltraSkill), pour ce qu'en lit le classifieur."""
-    return {"movement": {"somersaults": saltos, "direction": sens, "twists": demi / 2, "position": "straight"}, "parts": {"twists": sur}}
-
-
 def saut(apex: float, tours: float = 0.0, hanche: float = 175.0, reception: float = 0.0, regles: dict | None = None, suite: bool = True) -> dict:
     """Un saut tel que scripts/nommage-traits.ts le rend."""
     stat = lambda v: {"atPeak": v, "min": v, "max": v, "mean": v}
@@ -25,7 +21,6 @@ def saut(apex: float, tours: float = 0.0, hanche: float = 175.0, reception: floa
         "apexS": apex,
         "regles": REGLES_TENDU if regles is None else regles,
         "ensemble": [REGLES_TENDU if regles is None else regles],
-        "vol": None,
         "traits": {
             "complete": True,
             "timing": {"flightTimeS": 1.2},
@@ -97,25 +92,16 @@ class TestClassifieur(unittest.TestCase):
         x, figures = [[0.0] * (c.VRILLE + 1)] * 4, [TENDU, TENDU, ARRIERE, ARRIERE]
         self.assertIn((8, "back", 0, "pike"), c.Classifieur(x, figures).valeurs(x[0], [double]))
 
-    def test_l_enchainement_tranche_ce_que_les_traits_ne_voient_pas(self):
-        vrille = {**TENDU, "demi": 2}
-        figures = [TENDU] * 6 + [vrille] * 6
-        vols, x = [vol()] * 6 + [vol(demi=2)] * 6, [0.0] * (c.VRILLE + 1)
-        modele = c.Classifieur([x] * 12, figures, vols)
-        meilleure = lambda v: max(modele.valeurs(x, [], v).values(), key=lambda fv: fv[1])[0]  # noqa: E731
-        self.assertEqual([meilleure(vol(demi=2)), meilleure(vol())], [vrille, TENDU])
-
     def test_plusieurs_sauts_lus_ensemble_valent_comme_un_par_un(self):
         r = np.random.default_rng(0)
         x = r.normal(size=(24, c.VRILLE + 8)).tolist()
-        modele = c.Classifieur(x, [TENDU, ARRIERE, {**TENDU, "demi": 2}] * 8, [vol(), vol(demi=2)] * 12)
-        vols = [vol(), None, vol(demi=2)]
-        ensemble = modele.valeurs_de(x[:3], [[REGLES_TENDU]] * 3, vols)
-        for a, v, b in zip(x, vols, ensemble, strict=False):
-            seul = modele.valeurs(a, [REGLES_TENDU], v)
+        modele = c.Classifieur(x, [TENDU, ARRIERE, {**TENDU, "demi": 2}] * 8)
+        ensemble = modele.valeurs_de(x[:3], [[REGLES_TENDU]] * 3)
+        for a, b in zip(x, ensemble, strict=False):
+            seul = modele.valeurs(a, [REGLES_TENDU])
             self.assertEqual(list(seul), list(b))
             np.testing.assert_allclose([n for _, n in seul.values()], [n for _, n in b.values()])
-        self.assertEqual(modele.valeurs_de([], [], []), [])
+        self.assertEqual(modele.valeurs_de([], []), [])
 
     def test_la_vrille_se_lit_sur_le_tour_du_corps(self):
         # Rien d'autre ne change d'un saut à l'autre, et seules les demi-vrilles lisent ces mesures.
@@ -129,17 +115,6 @@ class TestClassifieur(unittest.TestCase):
         # Des poses mesurées sans elles restent lisibles.
         self.assertEqual(len(c.traits(saut(1), None, None)), x.shape[1])
 
-    def test_un_avis_souvent_faux_ne_pese_pas(self):
-        vrille = {**TENDU, "demi": 2}
-        avis = c.Avis([vol(demi=2)] * 6 + [vol()] * 6, [TENDU, TENDU, TENDU, vrille, vrille, vrille] * 2)
-        self.assertAlmostEqual(avis.poids(vol(demi=2), vrille), avis.poids(vol(demi=2), TENDU))
-
-    def test_un_avis_jamais_vu_ou_absent_ne_dit_rien(self):
-        avis = c.Avis([vol()] * 4, [TENDU] * 4)
-        self.assertEqual(avis.poids(vol(demi=3), TENDU), 0)
-        self.assertEqual(avis.poids(None, TENDU), 0)
-        self.assertEqual(avis.poids(vol(demi=2), ASSIS), 0)
-
     def test_saut_coupe_sans_suite(self):
         coupe = saut(1, suite=False)
         coupe["traits"]["timing"]["flightTimeS"] = None
@@ -147,6 +122,16 @@ class TestClassifieur(unittest.TestCase):
 
     def test_paires_un_pour_un(self):
         self.assertEqual(sorted(c.paires([1.0, 1.2, 9.0], [1.15, 5.0])), [(1, 0)])
+
+    def test_sans_assez_de_notes_l_enchainement_entier_est_relu(self):
+        # Les mesures rangées par la chaîne native ne l'ont pas : elles ne servent qu'au classifieur.
+        demandees = []
+        with mock.patch.multiple(nommer, deja_lus=lambda *_: [], lire_sauts=lambda videos, _: demandees.extend(videos) or {}):
+            demande = {"videos": [{"videoId": "v", "poses": "x"}]}
+            self.assertEqual(nommer.mesurer(demande, "m"), {"v": []})
+            self.assertEqual(demandees, [])
+            nommer.mesurer(demande, "m", entier=True)
+        self.assertEqual(demandees, [{"videoId": "v", "poses": "x", "sansEnchainement": False}])
 
     def test_chaque_video_dans_une_seule_part(self):
         videos = [{"videoId": f"v{i}", "poses": "absent"} for i in range(7)]

@@ -4,17 +4,14 @@ Un seul modèle note la figure entière : la somme de ce que valent ses facteurs
 position, et quarts avec demi-vrilles ensemble). Il apprend à mettre la bonne figure devant toutes les autres, pas à répondre à chaque
 question séparément. Il lit les traits, réponse des règles comprise, et la ressemblance du saut à chacun des sauts notés. Des sauts de
 synthèse (synthese.py) lui montrent, avec moins de poids, les figures que les notes ont peu ou pas. S'y ajoute un peu de la fréquence de la
-figure dans les notes. Les figures possibles sont celles qu'il a apprises, celle que disent les règles et celle qu'elles donnent avec
-l'enchaînement entier.
-
-L'enchaînement entier (décodage du mode ultra, src/ultra/fromTrack.ts) donne un second avis sur le sens et les demi-vrilles. Il ne remplace
-pas la réponse : il pèse autant que les notes d'apprentissage le montrent fiable. Calcul exact et sans hasard : même demande, même réponse.
+figure dans les notes. Les figures possibles sont celles qu'il a apprises et celle que disent les règles.
+Calcul exact et sans hasard : même demande, même réponse.
 """
 
 from __future__ import annotations
 
 import math
-from collections import Counter, defaultdict
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import repeat
 
@@ -27,8 +24,6 @@ FREQUENCE = 0.15  # poids de la fréquence des figures dans les notes
 TOURS = 300
 RESSEMBLANCE = 20.0  # poids de la ressemblance aux sauts notés, à côté des traits
 NEGLIGE = 0.05  # une direction des traits où les exemples varient moins que cette part de la pénalité n'apprend rien
-LISSAGE = 3.0  # notes fictives, réparties comme les réponses, ajoutées à chaque lecture de l'enchaînement
-SUR = 0.5  # confiance de l'enchaînement dans ses vrilles, comme dans src/eval/routineNames.ts
 PLANCHER = 1e-7  # une figure jamais apprise reste possible (celle des règles)
 
 STATS = {  # mesure de la forme : (diviseur, statistiques lues)
@@ -145,44 +140,6 @@ def concerne(facteur: str, f: dict) -> bool:
     return facteur == "nature" or (not f["simple"] and (facteur != "sens" or bool(f["quarts"])))
 
 
-# --- le second avis : l'enchaînement entier -----------------------------------------------------------------------------------
-
-
-def lecture(vol: dict) -> dict[str, tuple]:
-    """Ce que l'enchaînement dit d'un vol, par question ; ses vrilles ne valent pas pareil avec ou sans salto, sûres ou non."""
-    m = vol["movement"]
-    demi = min(round(2 * m["twists"]), 3)
-    return {"sens": (m["direction"],), "demi": (m["somersaults"] >= 0.75, demi, vol["parts"]["twists"] >= SUR)}
-
-
-class Avis:
-    """Ce que les coachs ont noté en face de chaque lecture de l'enchaînement. `poids` dit de combien une lecture change la
-    chance d'une réponse : positif si elle va avec, nul si la lecture n'a jamais été vue."""
-
-    def __init__(self, vols: list[dict | None], figures: list[dict]):
-        self.vus: dict[tuple, Counter] = defaultdict(Counter)
-        self.total: dict[str, Counter] = defaultdict(Counter)
-        for vol, f in zip(vols, figures):
-            for question, lu in (lecture(vol) if vol else {}).items():
-                if concerne(question, f):
-                    self.vus[question, lu][FACTEURS[question](f)] += 1
-                    self.total[question][FACTEURS[question](f)] += 1
-
-    def poids(self, vol: dict | None, f: dict) -> float:
-        return self.poids_lus(lecture(vol) if vol else {}, f)
-
-    def poids_lus(self, lus: dict[str, tuple], f: dict) -> float:
-        v = 0.0
-        for question, lu in lus.items():
-            total, vus = self.total[question], self.vus.get((question, lu), Counter())
-            if not concerne(question, f):
-                continue
-            reponse = FACTEURS[question](f)
-            attendu = (total[reponse] + 0.5) / (sum(total.values()) + 0.5 * (len(total) + 1))
-            v += math.log((vus[reponse] / attendu + LISSAGE) / (sum(vus.values()) + LISSAGE))
-        return v
-
-
 # --- la régression logistique ------------------------------------------------------------------------------------------------
 
 
@@ -250,14 +207,11 @@ class Lecteur:
 
 
 class Classifieur:
-    """`aides` : des exemples en plus des notes (traits, figure, poids), pour le modèle seul ; ni la fréquence des figures ni l'avis de
-    l'enchaînement ne les comptent."""
+    """`aides` : des exemples en plus des notes (traits, figure, poids), pour le modèle seul ; la fréquence des figures ne
+    les compte pas."""
 
-    def __init__(
-        self, x: list[list[float]], figures: list[dict], vols: list[dict | None] | None = None, aides: list[tuple[list[float], dict, float]] | None = None
-    ):
+    def __init__(self, x: list[list[float]], figures: list[dict], aides: list[tuple[list[float], dict, float]] | None = None):
         aides = aides or []
-        self.avis = Avis(vols or [], figures)
         self.vues = Counter(cle(f) for f in figures)
         toutes = [*figures, *(f for _, f, _ in aides)]
         self.catalogue = {cle(f): f for f in toutes}
@@ -306,24 +260,23 @@ class Classifieur:
                 list(pool.map(avancer, lus, repeat(ecart), repeat((t - 1) / t2)))
                 t = t2
 
-    def valeurs(self, x: list[float], dites: list[dict], vol: dict | None = None) -> dict[tuple, tuple[dict, float]]:
-        """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles et
-        de l'enchaînement."""
-        return self.valeurs_de([x], [dites], [vol])[0]
+    def valeurs(self, x: list[float], dites: list[dict]) -> dict[tuple, tuple[dict, float]]:
+        """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles."""
+        return self.valeurs_de([x], [dites])[0]
 
-    def valeurs_de(self, x: list[list[float]], dites: list[list[dict]], vols: list[dict | None]) -> list[dict[tuple, tuple[dict, float]]]:
+    def valeurs_de(self, x: list[list[float]], dites: list[list[dict]]) -> list[dict[tuple, tuple[dict, float]]]:
         """`valeurs` de plusieurs sauts, lus ensemble."""
         if not x:
             return []
         chances = softmax(sum((z @ self.poids[v]) @ self.parts[v][1] for v, z in self.lire(np.array(x, float)).items()))
-        return [self._valeurs(dict(zip(self.cles, c)), d, lecture(v) if v else {}) for c, d, v in zip(chances.tolist(), dites, vols)]
+        return [self._valeurs(dict(zip(self.cles, c)), d) for c, d in zip(chances.tolist(), dites)]
 
-    def _valeurs(self, chance: dict[tuple, float], dites: list[dict], lus: dict[str, tuple]) -> dict[tuple, tuple[dict, float]]:
+    def _valeurs(self, chance: dict[tuple, float], dites: list[dict]) -> dict[tuple, tuple[dict, float]]:
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)
         return {
-            k: (f, math.log(max(PLANCHER, chance.get(k, 0.0))) + FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids_lus(lus, f))
+            k: (f, math.log(max(PLANCHER, chance.get(k, 0.0))) + FREQUENCE * math.log(self.vues[k] + 0.5))
             for k, f in possibles.items()
         }
 

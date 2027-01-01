@@ -2,9 +2,10 @@
 
     python nommer.py --demande <demande.json> --sortie <predictions.json>
 
-scripts/nommage-traits.ts relance l'appli sur les poses et rend ce qu'elle mesure de chaque saut, avec ce que dit l'enchaînement entier
-du mode ultra (#54) ; classifieur.py apprend des notes de la demande à reconnaître un saut (E2, #53) et serie.py nomme la série entière, d'un
-contact avec la toile au suivant (E3). Des sauts de synthèse (synthese.py) complètent les notes. Sans assez de notes, les règles complétées par l'enchaînement (#63) restent.
+scripts/nommage-traits.ts relance l'appli sur les poses et rend ce qu'elle mesure de chaque saut ; classifieur.py apprend des
+notes de la demande à reconnaître un saut (E2, #53) et serie.py nomme la série entière, d'un contact avec la toile au suivant (E3). Des sauts de
+synthèse (synthese.py) complètent les notes. Sans assez de notes, les règles complétées par l'enchaînement entier du mode ultra (#63) restent :
+lui n'est lu que dans ce cas, c'est la lecture la plus longue.
 """
 
 import argparse
@@ -53,14 +54,14 @@ def deja_lus(poses: Path, marque: str) -> list[dict] | None:
         return None
 
 
-def mesurer(demande: dict, marque: str | None = None) -> dict[str, list[dict]]:
-    """Ce que scripts/nommage-traits.ts rend de chaque vidéo, à nommer ou pour apprendre. Une vidéo ne dépend pas des autres : plusieurs
-    processus les lisent en même temps, avec le même résultat."""
+def mesurer(demande: dict, marque: str | None = None, entier: bool = False) -> dict[str, list[dict]]:
+    """Ce que scripts/nommage-traits.ts rend de chaque vidéo, à nommer ou pour apprendre ; `entier` : avec l'enchaînement entier du
+    mode ultra. Une vidéo ne dépend pas des autres : plusieurs processus les lisent en même temps, avec le même résultat."""
     marque, connus, videos = marque or paquet.empreinte(), {}, []
     for v in [*demande["videos"], *(demande.get("apprentissage") or [])]:
-        lus = deja_lus(Path(v["poses"]), marque)
+        lus = None if entier else deja_lus(Path(v["poses"]), marque)
         if lus is None:
-            videos.append({"videoId": v["videoId"], "poses": v["poses"]})
+            videos.append({"videoId": v["videoId"], "poses": v["poses"], "sansEnchainement": not entier})
         else:
             connus[v["videoId"]] = lus
     return {**connus, **lire_sauts(videos, marque)}
@@ -167,8 +168,9 @@ def main() -> None:
     demande = json.loads(a.demande.read_text(encoding="utf-8"))
     notees = sum(n["etat"] == "figure" for v in demande.get("apprentissage") or [] for n in v["sauts"])
     marque = paquet.empreinte()
-    aides = (sauts_de_synthese(marque), sauts_a_l_envers(demande, marque)) if notees >= MINIMUM else ()
-    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande, marque), *aides), ensure_ascii=False) + "\n", encoding="utf-8")
+    apprend = notees >= MINIMUM
+    aides = (sauts_de_synthese(marque), sauts_a_l_envers(demande, marque)) if apprend else ()
+    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande, marque, not apprend), *aides), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

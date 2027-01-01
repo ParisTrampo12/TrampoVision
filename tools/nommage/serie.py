@@ -176,7 +176,7 @@ def repondre(
 ) -> dict:
     """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo. `synthese` : les exemples des
     séries de synthese.py, pour le classifieur seul. `envers` : par vidéo d'apprentissage, ses sauts lus à l'envers (`retournes`)."""
-    x, figures, vols, postures, positions, lus_a_l_envers = [], [], [], [], [], []
+    x, figures, postures, positions, lus_a_l_envers = [], [], [], [], []
     for v in demande.get("apprentissage") or []:
         sauts = mesures.get(v["videoId"]) or []
         retour = (envers or {}).get(v["videoId"]) or []
@@ -192,7 +192,6 @@ def repondre(
             f = v["sauts"][i]["figure"]
             x.append(lus[j])
             figures.append(f)
-            vols.append(sauts[j]["vol"])
             if len(possibles := passages(f)) == 1:
                 postures += [touches[j][1], touches[j + 1][0]]
                 positions += possibles[0]
@@ -200,7 +199,7 @@ def repondre(
     # Un salto avant à l'envers n'est pas toujours une figure que les athlètes font : seules celles déjà notées s'apprennent ainsi.
     notees = {cle(f) for f in figures}
     aides += [(lu, f, POIDS_ENVERS) for (_, lu, _, _), f in lus_a_l_envers if cle(f) in notees]
-    modele = Classifieur(x, figures, vols, aides) if len(figures) >= MINIMUM else None
+    modele = Classifieur(x, figures, aides) if len(figures) >= MINIMUM else None
     seuls = [(r, possibles[0]) for r, f in lus_a_l_envers if len(possibles := passages(f)) == 1]
     toile = Contacts(postures, positions, [(r[2 + k], bouts[k], POIDS_ENVERS) for r, bouts in seuls for k in (0, 1)])
     videos = {}
@@ -209,7 +208,7 @@ def repondre(
         if sauts is None:
             continue
         if modele:
-            valeurs = modele.valeurs_de(traits_video(sauts), [[s["regles"], *s["ensemble"]] for s in sauts], [s["vol"] for s in sauts])
+            valeurs = modele.valeurs_de(traits_video(sauts), [[s["regles"], *s["ensemble"]] for s in sauts])
             noms = decoder(sauts, valeurs, toile)
         else:
             noms = [s["ensemble"] for s in sauts]

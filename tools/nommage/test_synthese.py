@@ -88,7 +88,7 @@ class TestApprendre(unittest.TestCase):
         figures = [s._f(0, None, 0, "straight"), s._f(4, "back", 0, "tuck"), s._f(4, "front", 0, "tuck")]
         lu = lambda k: [float(k == i) * 2 for i in range(3)] + [0.0] * c.VRILLE  # noqa: E731
         sans = c.Classifieur([lu(0)] * 8 + [lu(1)] * 8, figures[:1] * 8 + figures[1:2] * 8)
-        avec = c.Classifieur([lu(0)] * 8 + [lu(1)] * 8, figures[:1] * 8 + figures[1:2] * 8, None, [(lu(2), figures[2], 0.3)] * 12)
+        avec = c.Classifieur([lu(0)] * 8 + [lu(1)] * 8, figures[:1] * 8 + figures[1:2] * 8, [(lu(2), figures[2], 0.3)] * 12)
         self.assertNotIn(c.cle(figures[2]), sans.valeurs(lu(2), []))
         meilleure = lambda k: max(avec.valeurs(lu(k), []).values(), key=lambda fv: fv[1])[0]  # noqa: E731
         self.assertEqual([meilleure(k) for k in range(3)], figures)
