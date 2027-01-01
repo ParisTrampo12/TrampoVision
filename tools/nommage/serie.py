@@ -141,8 +141,18 @@ def decoder(sauts: list[dict], figures: list[dict[tuple, tuple[dict, float]]], m
     return sortie
 
 
-def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
-    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo."""
+POIDS_SYNTHESE = 0.3  # d'un saut de synthèse, quand un saut noté vaut 1
+
+
+def exemples(sauts: list[dict], notes: list[dict]) -> list[tuple[list[float], dict]]:
+    """(traits, figure) de chaque saut noté d'une série de synthèse."""
+    lus = traits_video(sauts)
+    return [(lus[j], notes[i]["figure"]) for i, j in paires([n["apexS"] for n in notes], [s["apexS"] for s in sauts])]
+
+
+def repondre(demande: dict, mesures: dict[str, list[dict]], synthese: list[tuple[list[float], dict]] | None = None) -> dict:
+    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo. `synthese` : les exemples des
+    séries de synthese.py, pour le classifieur seul."""
     x, figures, vols, postures, positions = [], [], [], [], []
     for v in demande.get("apprentissage") or []:
         sauts = mesures.get(v["videoId"]) or []
@@ -157,7 +167,8 @@ def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
             if len(possibles := passages(f)) == 1:
                 postures += [touches[j][1], touches[j + 1][0]]
                 positions += possibles[0]
-    modele = Classifieur(x, figures, vols) if len(figures) >= MINIMUM else None
+    aides = [(lu, f, POIDS_SYNTHESE) for lu, f in synthese or []]
+    modele = Classifieur(x, figures, vols, aides) if len(figures) >= MINIMUM else None
     toile = Contacts(postures, positions)
     videos = {}
     for v in demande["videos"]:

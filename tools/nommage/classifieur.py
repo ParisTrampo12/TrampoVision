@@ -1,8 +1,11 @@
 """Le classifieur par facteurs (E2, #53) : apprend des notes des coachs à nommer un saut, à partir de ce que l'appli en mesure.
 
-Une régression logistique par question (figure simple ou non, quarts de salto, sens, demi-vrilles, position), sur les mêmes traits,
-la réponse des règles comprise. Une figure vaut la somme des log-probabilités de ses facteurs, plus un peu de sa fréquence. Les figures
-possibles sont celles du catalogue appris, celle que disent les règles et celle qu'elles donnent avec l'enchaînement entier.
+Un seul modèle note la figure entière : la somme de ce que valent ses facteurs (figure simple ou non, quarts de salto, sens, demi-vrilles,
+position, et quarts avec demi-vrilles ensemble). Il apprend à mettre la bonne figure devant toutes les autres, pas à répondre à chaque
+question séparément. Il lit les traits, réponse des règles comprise, et la ressemblance du saut à chacun des sauts notés. Des sauts de
+synthèse (synthese.py) lui montrent, avec moins de poids, les figures que les notes ont peu ou pas. S'y ajoute un peu de la fréquence de la
+figure dans les notes. Les figures possibles sont celles qu'il a apprises, celle que disent les règles et celle qu'elles donnent avec
+l'enchaînement entier.
 
 L'enchaînement entier (décodage du mode ultra, src/ultra/fromTrack.ts) donne un second avis sur le sens et les demi-vrilles. Il ne remplace
 pas la réponse : il pèse autant que les notes d'apprentissage le montrent fiable. Calcul exact et sans hasard : même demande, même réponse.
@@ -20,9 +23,11 @@ MINIMUM = 20  # figures notées sous lesquelles on n'apprend rien : les règles 
 RIDGE = 10.0
 FREQUENCE = 0.15  # poids de la fréquence des figures dans les notes
 TOURS = 300
+RESSEMBLANCE = 20.0  # poids de la ressemblance aux sauts notés, à côté des traits
+NEGLIGE = 0.05  # une direction des traits où les exemples varient moins que cette part de la pénalité n'apprend rien
 LISSAGE = 3.0  # notes fictives, réparties comme les réponses, ajoutées à chaque lecture de l'enchaînement
 SUR = 0.5  # confiance de l'enchaînement dans ses vrilles, comme dans src/eval/routineNames.ts
-PLANCHER = 1e-4  # une réponse jamais vue reste possible (la figure des règles)
+PLANCHER = 1e-7  # une figure jamais apprise reste possible (celle des règles)
 
 STATS = {  # mesure de la forme : (diviseur, statistiques lues)
     "hipAngle": (60, ("atPeak", "min", "mean")),
@@ -128,7 +133,9 @@ FACTEURS = {
     "sens": lambda f: f["sens"],
     "demi": lambda f: f["demi"],
     "position": lambda f: f["position"],
+    "couple": lambda f: (f["quarts"], f["demi"]),
 }
+LISENT_VRILLE = ("demi", "couple")
 
 
 def concerne(facteur: str, f: dict) -> bool:
@@ -181,7 +188,7 @@ def softmax(s: np.ndarray) -> np.ndarray:
 
 def lus_pour(facteur: str, x: np.ndarray) -> np.ndarray:
     """Les traits que lit cette question : le tour du corps autour de sa longueur n'apprend rien aux autres."""
-    return x if facteur == "demi" else x[..., :-VRILLE]
+    return x if facteur in LISENT_VRILLE else x[..., :-VRILLE]
 
 
 def avec_constante(x: np.ndarray) -> np.ndarray:
@@ -203,35 +210,93 @@ def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE) 
     return poids
 
 
+def ecarts(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Le carré de la distance de chaque ligne de `a` à chaque ligne de `b`."""
+    return np.maximum((a * a).sum(axis=1)[:, None] + (b * b).sum(axis=1)[None] - 2 * a @ b.T, 0)
+
+
+class Lecteur:
+    """Les traits d'un saut, suivis de sa ressemblance aux sauts notés (noyau gaussien, à l'échelle de leur écart médian), ramenés aux
+    directions où les exemples varient. La pénalité de la régression y vaut celle d'une régression à noyau : ce qu'une droite ne sépare pas
+    se lit sur les exemples proches."""
+
+    def __init__(self, x: np.ndarray, poids: np.ndarray, notes: int):
+        self.notes = x[:notes]
+        proches = ecarts(self.notes, self.notes)
+        self.echelle = float(np.median(proches)) or 1.0
+        noyau = np.exp(-proches / self.echelle) + 1e-3 * np.eye(notes)
+        self.base = np.linalg.inv(np.linalg.cholesky(noyau)).T
+        tous = self.complets(x) * np.sqrt(poids)[:, None]
+        valeurs, axes = np.linalg.eigh(tous.T @ tous)
+        self.axes = axes[:, valeurs > NEGLIGE * RIDGE]
+
+    def complets(self, x: np.ndarray) -> np.ndarray:
+        return np.c_[x, RESSEMBLANCE * np.exp(-ecarts(x, self.notes) / self.echelle) @ self.base]
+
+    def lire(self, x: np.ndarray) -> np.ndarray:
+        return avec_constante(self.complets(x) @ self.axes)
+
+
 class Classifieur:
-    def __init__(self, x: list[list[float]], figures: list[dict], vols: list[dict | None] | None = None):
-        x = np.array(x)
+    """`aides` : des exemples en plus des notes (traits, figure, poids), pour le modèle seul ; ni la fréquence des figures ni l'avis de
+    l'enchaînement ne les comptent."""
+
+    def __init__(
+        self, x: list[list[float]], figures: list[dict], vols: list[dict | None] | None = None, aides: list[tuple[list[float], dict, float]] | None = None
+    ):
+        aides = aides or []
         self.avis = Avis(vols or [], figures)
         self.vues = Counter(cle(f) for f in figures)
-        self.catalogue = {cle(f): f for f in figures}
-        self.modeles = {}
-        for nom, lire in FACTEURS.items():
-            lignes = [i for i, f in enumerate(figures) if concerne(nom, f)]
-            reponses = [lire(figures[i]) for i in lignes]
-            classes = sorted(set(reponses), key=str)
-            if len(classes) > 1:
-                y = np.array([classes.index(r) for r in reponses])
-                self.modeles[nom] = (classes, regresser(lus_pour(nom, x[lignes]), y, len(classes)))
+        toutes = [*figures, *(f for _, f, _ in aides)]
+        self.catalogue = {cle(f): f for f in toutes}
+        self.cles = sorted(self.catalogue, key=str)
+        self.parts = {vrille: self.reponses([q for q in FACTEURS if (q in LISENT_VRILLE) == vrille]) for vrille in (True, False)}
+        traits_, poids = np.array([*x, *(t for t, _, _ in aides)], float), np.array([1.0] * len(x) + [p for _, _, p in aides])
+        self.lecteurs = {v: Lecteur(self.vus(v, traits_), poids, len(x)) for v in self.parts}
+        rang = {k: i for i, k in enumerate(self.cles)}
+        self.regresser(self.lire(traits_), np.eye(len(self.cles))[[rang[cle(f)] for f in toutes]], poids[:, None])
+
+    def reponses(self, questions: list[str]) -> tuple[int, np.ndarray]:
+        """Le nombre de questions, et ce que chaque figure du catalogue répond à chacune : une ligne par réponse, une colonne par figure."""
+        figures, lignes = [self.catalogue[k] for k in self.cles], []
+        for q in questions:
+            dites = [(FACTEURS[q](f),) if concerne(q, f) else None for f in figures]
+            lignes += [[float(d == r) for d in dites] for r in sorted({d for d in dites if d}, key=str)]
+        return len(questions), np.array(lignes).reshape(len(lignes), len(figures))
+
+    @staticmethod
+    def vus(vrille: bool, x: np.ndarray) -> np.ndarray:
+        return lus_pour("demi" if vrille else "nature", x)
+
+    def lire(self, x: np.ndarray) -> dict[bool, np.ndarray]:
+        return {v: lecteur.lire(self.vus(v, x)) for v, lecteur in self.lecteurs.items()}
+
+    def regresser(self, lus: dict[bool, np.ndarray], cible: np.ndarray, poids: np.ndarray) -> None:
+        """Toutes les questions apprises ensemble : une figure vaut la somme de ses réponses (descente accélérée, comme `regresser`)."""
+        pas = 1 / (sum(self.parts[v][0] * np.linalg.norm(z * np.sqrt(poids), 2) ** 2 for v, z in lus.items()) / 2 + RIDGE)
+        penalite = {v: np.r_[np.full(z.shape[1] - 1, RIDGE), RIDGE / 100][:, None] for v, z in lus.items()}
+        self.poids = {v: np.zeros((z.shape[1], len(self.parts[v][1]))) for v, z in lus.items()}
+        elan, t = dict(self.poids), 1.0
+        for _ in range(TOURS):
+            ecart = poids * (softmax(sum(z @ (elan[v] @ self.parts[v][1]) for v, z in lus.items())) - cible)
+            t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
+            for v, z in lus.items():
+                suivant = elan[v] - pas * (z.T @ (ecart @ self.parts[v][1].T) + penalite[v] * elan[v])
+                elan[v], self.poids[v] = suivant + (t - 1) / t2 * (suivant - self.poids[v]), suivant
+            t = t2
 
     def valeurs(self, x: list[float], dites: list[dict], vol: dict | None = None) -> dict[tuple, tuple[dict, float]]:
         """{clé: (figure, valeur)} de toutes les figures possibles, plus c'est haut plus c'est probable. `dites` : les réponses des règles et
         de l'enchaînement."""
-        lu = lambda nom: avec_constante(lus_pour(nom, np.array([x])))  # noqa: E731
-        chances = {nom: dict(zip(classes, softmax(lu(nom) @ poids)[0])) for nom, (classes, poids) in self.modeles.items()}
+        lus = self.lire(np.array([x], float))
+        chance = dict(zip(self.cles, softmax(sum(z @ (self.poids[v] @ self.parts[v][1]) for v, z in lus.items()))[0]))
         possibles = dict(self.catalogue)
         for f in filter(None, map(figure_des_regles, dites)):
             possibles.setdefault(cle(f), f)
-
-        def valeur(k: tuple, f: dict) -> float:
-            v = FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f)
-            return v + sum(math.log(max(PLANCHER, c.get(FACTEURS[nom](f), 0.0))) for nom, c in chances.items() if concerne(nom, f))
-
-        return {k: (f, valeur(k, f)) for k, f in possibles.items()}
+        return {
+            k: (f, math.log(max(PLANCHER, chance.get(k, 0.0))) + FREQUENCE * math.log(self.vues[k] + 0.5) + self.avis.poids(vol, f))
+            for k, f in possibles.items()
+        }
 
 
 # --- la demande ----------------------------------------------------------------------------------------------------------------

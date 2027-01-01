@@ -6,10 +6,13 @@ import { bodyTurns } from './bodyTurn';
 import { hasPiste, propositionOf } from './notationPistes';
 import { namedByBoth } from './routineNames';
 
-/** What the app measures of every jump of a saved pose series (issue #53, E2), for the classifier of tools/nommage/classifieur.py. */
-export function jumpTraits(series: string, videoId: string): object[] {
+/**
+ * What the app measures of every jump of a saved pose series (issue #53, E2), for the classifier of tools/nommage/classifieur.py. `whole`: with
+ * the whole routine read by the ultra mode, which takes most of the time; without it, `vol` is null.
+ */
+export function jumpTraits(series: string, videoId: string, whole = true): object[] {
   const { records, track, result } = seriesRecords(series, videoId);
-  const routine = routineOfTrack(track, result);
+  const routine = whole ? routineOfTrack(track, result) : null;
   const jumps = records.map((r) => r.timestamps);
   const postures = bedPostures(track.frames, track.fps, jumps);
   const vrilles = bodyTurns(track.frames, track.fps, trunkOf(track.frames), jumps);

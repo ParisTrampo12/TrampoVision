@@ -4,10 +4,11 @@
 
 scripts/nommage-traits.ts relance l'appli sur les poses et rend ce qu'elle mesure de chaque saut, avec ce que dit l'enchaînement entier
 du mode ultra (#54) ; classifieur.py apprend des notes de la demande à reconnaître un saut (E2, #53) et serie.py nomme la série entière, d'un
-contact avec la toile au suivant (E3). Sans assez de notes, les règles complétées par l'enchaînement (#63) restent.
+contact avec la toile au suivant (E3). Des sauts de synthèse (synthese.py) complètent les notes. Sans assez de notes, les règles complétées par l'enchaînement (#63) restent.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -18,7 +19,9 @@ from pathlib import Path
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même calcul à chaque fois, et sans prendre tout le poste
 import paquet  # noqa: E402
-from serie import repondre  # noqa: E402
+import synthese  # noqa: E402
+from classifieur import MINIMUM  # noqa: E402
+from serie import exemples, passages, repondre  # noqa: E402
 
 PROCESSUS = 6  # lectures en même temps, au plus
 
@@ -58,8 +61,13 @@ def mesurer(demande: dict) -> dict[str, list[dict]]:
             videos.append({"videoId": v["videoId"], "poses": v["poses"]})
         else:
             connus[v["videoId"]] = lus
+    return {**connus, **lire_sauts(videos, marque)}
+
+
+def lire_sauts(videos: list[dict], marque: str) -> dict[str, list[dict]]:
+    """Ce que scripts/nommage-traits.ts rend de `videos`."""
     if not videos:
-        return connus
+        return {}
     commande = paquet.script("traits", marque)
     with tempfile.TemporaryDirectory() as d:
 
@@ -75,7 +83,50 @@ def mesurer(demande: dict) -> dict[str, list[dict]]:
         lots = parts(videos, min(PROCESSUS, max(1, (os.cpu_count() or 2) // 2)))
         with ThreadPoolExecutor(len(lots)) as pool:
             lus = [r for part in pool.map(lire, range(len(lots)), lots) for r in part.items()]
-        return {**connus, **dict(lus)}
+        return dict(lus)
+
+
+def code(marque: str, *fichiers: str) -> bytes:
+    """De quoi nommer un résultat gardé : le code qui l'a mesuré (`marque`) et celui qui l'a lu."""
+    return marque.encode() + b"".join((Path(__file__).parent / f).read_bytes() for f in fichiers)
+
+
+def du_cache(nom: str, cles: bytes):
+    """(ce qui y est rangé ou None, comment y ranger). Le nom dit tout ce dont le contenu dépend."""
+    cache = paquet.CACHE / f"{nom}-{hashlib.sha256(cles).hexdigest()[:20]}.json"
+
+    def ranger(valeur) -> None:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        essai = cache.with_suffix(f".{os.getpid()}")
+        essai.write_text(json.dumps(valeur), encoding="utf-8")
+        try:
+            os.replace(essai, cache)
+        except OSError:  # un autre processus le lit ou vient de le poser
+            essai.unlink(missing_ok=True)
+
+    try:
+        return json.loads(cache.read_text(encoding="utf-8")), ranger
+    except (OSError, ValueError):
+        return None, ranger
+
+
+def sauts_de_synthese() -> list[tuple[list[float], dict]]:
+    """(traits, figure) des sauts de synthese.py. Toujours les mêmes : mesurés une fois par code, puis repris du cache."""
+    marque = paquet.empreinte()
+    sauts, ranger = du_cache("synthese", code(marque, "synthese.py", "serie.py", "classifieur.py"))
+    if sauts is not None:
+        return sauts
+    with tempfile.TemporaryDirectory() as d:
+        videos, notes = [], {}
+        for k, (poses, notees) in enumerate(synthese.fabriquer(passages)):
+            fichier = Path(d) / f"synthese-{k}.pose.json"
+            fichier.write_text(json.dumps(poses), encoding="utf-8")
+            videos.append({"videoId": str(k), "poses": str(fichier), "sansEnchainement": True})
+            notes[str(k)] = notees
+        mesures = lire_sauts(videos, marque)
+    sauts = [e for k, n in notes.items() for e in exemples(mesures.get(k) or [], n)]
+    ranger(sauts)
+    return sauts
 
 
 def main() -> None:
@@ -84,7 +135,9 @@ def main() -> None:
     p.add_argument("--sortie", type=Path, required=True)
     a = p.parse_args()
     demande = json.loads(a.demande.read_text(encoding="utf-8"))
-    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande)), ensure_ascii=False) + "\n", encoding="utf-8")
+    notees = sum(n["etat"] == "figure" for v in demande.get("apprentissage") or [] for n in v["sauts"])
+    aides = sauts_de_synthese() if notees >= MINIMUM else []
+    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande), aides), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

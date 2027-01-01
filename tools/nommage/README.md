@@ -67,6 +67,13 @@ figure part de la position (debout, assis, dos, ventre) où la précédente est 
 disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
 enchaînement impossible coûte sans être interdit.
 
+Les notes montrent peu chaque salto. `synthese.py` en fabrique donc : un corps articulé saute, tourne et vrille devant une caméra, et ses points,
+abîmés comme la chaîne les lit, passent par les mêmes mesures que les vrais sauts. Le classifieur les apprend avec moins de poids que les notes
+(`POIDS_SYNTHESE`). Les figures fabriquées sont une liste écrite dans le code, sans lien avec les notes. Le tirage est fixé, et les mesures
+sont gardées dans `node_modules/.cache`, au nom du code qui les a faites : la première demande coûte une minute de plus, pas les suivantes.
+
+Un seul modèle note la figure entière, sur les mesures du saut et sur sa ressemblance à chaque saut noté.
+
 Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,
 avec son signe, dit s'il est de face ou de dos, le nez dit de quel côté. Le salto n'y change rien : tout est mesuré en travers du tronc.
 
