@@ -238,10 +238,13 @@ class Classifieur:
         return {v: lecteur.lire(self.vus(v, x)) for v, lecteur in self.lecteurs.items()}
 
     def regresser(self, lus: dict[bool, np.ndarray], cible: np.ndarray, poids: np.ndarray) -> None:
-        """Toutes les questions apprises ensemble : une figure vaut la somme de ses réponses (descente accélérée, comme `regresser`).
+        """Toutes les questions apprises ensemble : une figure vaut la somme de ses réponses (descente accélérée, comme `regresser`). Chaque
+        direction des traits a son propre pas : avec un seul pas, réglé sur la plus forte, les plus fines n'avaient pas fini d'apprendre.
         Les deux moitiés des traits se calculent en même temps, chacune sur son processeur : le même résultat qu'à la suite."""
-        pas = 1 / (sum(self.parts[v][0] * norme2(z * np.sqrt(poids)) for v, z in lus.items()) / 2 + RIDGE)
+        force = {v: (z * z * poids).sum(axis=0) + 1e-9 for v, z in lus.items()}
+        borne = sum(self.parts[v][0] * norme2(z * np.sqrt(poids) / np.sqrt(force[v])) for v, z in lus.items()) / 2
         penalite = {v: np.r_[np.full(z.shape[1] - 1, RIDGE), RIDGE / 100][:, None] for v, z in lus.items()}
+        pas = {v: 1 / (borne * force[v][:, None] + penalite[v]) for v in lus}
         self.poids = {v: np.zeros((z.shape[1], len(self.parts[v][1]))) for v, z in lus.items()}
         elan, t = dict(self.poids), 1.0
 
@@ -250,7 +253,7 @@ class Classifieur:
             return (lus[v] @ elan[v]) @ self.parts[v][1]
 
         def avancer(v: bool, ecart: np.ndarray, inertie: float) -> None:
-            suivant = elan[v] - pas * (lus[v].T @ (ecart @ self.parts[v][1].T) + penalite[v] * elan[v])
+            suivant = elan[v] - pas[v] * (lus[v].T @ (ecart @ self.parts[v][1].T) + penalite[v] * elan[v])
             elan[v], self.poids[v] = suivant + inertie * (suivant - self.poids[v]), suivant
 
         with ThreadPoolExecutor(len(lus)) as pool:

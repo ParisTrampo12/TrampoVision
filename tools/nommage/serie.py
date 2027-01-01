@@ -162,7 +162,7 @@ def retournes(sauts: list[dict]) -> list[tuple[float, list[float], list[float], 
     return [(s["endroitS"], lu, touches[i][1], touches[i + 1][0]) for i, (s, lu) in enumerate(zip(sauts, traits_video(sauts)))]
 
 
-POIDS_SYNTHESE = 0.3  # d'un saut de synthèse, quand un saut noté vaut 1
+POIDS_SYNTHESE = 0.5  # d'un saut de synthèse, quand un saut noté vaut 1
 
 
 def exemples(sauts: list[dict], notes: list[dict]) -> list[tuple[list[float], dict]]:

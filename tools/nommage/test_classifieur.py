@@ -103,6 +103,20 @@ class TestClassifieur(unittest.TestCase):
             np.testing.assert_allclose([n for _, n in seul.values()], [n for _, n in b.values()])
         self.assertEqual(modele.valeurs_de([], []), [])
 
+    def test_l_apprentissage_va_au_bout(self):
+        # Des traits d'ordres de grandeur très différents : vingt fois plus de tours n'y changent presque plus rien.
+        r = np.random.default_rng(1)
+        x = r.normal(size=(200, c.VRILLE + 60)) * np.geomspace(0.3, 30, c.VRILLE + 60)
+        figures = [(TENDU, ARRIERE, {**TENDU, "demi": 2})[k] for k in r.integers(0, 3, 200)]
+
+        def chances() -> np.ndarray:
+            modele = c.Classifieur(x.tolist(), figures)
+            return c.softmax(sum((z @ modele.poids[v]) @ modele.parts[v][1] for v, z in modele.lire(x).items()))
+
+        court = chances()
+        with mock.patch.object(c, "TOURS", 20 * c.TOURS):
+            self.assertLess(np.abs(chances() - court).max(), 0.005)
+
     def test_la_vrille_se_lit_sur_le_tour_du_corps(self):
         # Rien d'autre ne change d'un saut à l'autre, et seules les demi-vrilles lisent ces mesures.
         lu = lambda tours: c.traits({**saut(1), "vrille": [tours] * c.VRILLE}, None, None)  # noqa: E731
