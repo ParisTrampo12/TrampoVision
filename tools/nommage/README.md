@@ -78,6 +78,9 @@ fichier, à commiter. Entre-temps, `nommer.py` les mesure lui-même, une fois pa
 Chaque saut noté sert aussi une seconde fois, lu de la fin au début (`src/eval/backwards.ts`) : un salto arrière devient un salto avant, une
 arrivée assis devient un départ assis. Une figure que personne n'a notée ne s'apprend pas ainsi. Ces lectures sont gardées elles aussi.
 
+La chaîne voit aussi des rebonds d'élan ou d'arrêt, que les coachs ne notent pas. `rebonds.py` apprend des vidéos notées à les reconnaître, sur
+le vol et la rotation seulement, et `nommer.py` ne les rend pas. Un saut nommé avec un salto ou une vrille est toujours rendu.
+
 Un seul modèle note la figure entière, sur les mesures du saut et sur sa ressemblance à chaque saut noté.
 
 Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,

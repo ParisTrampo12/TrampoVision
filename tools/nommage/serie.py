@@ -12,6 +12,7 @@ import math
 
 import numpy as np
 from classifieur import MINIMUM, Classifieur, avec_constante, cle, cote, nombre, paires, proposition, regresser, softmax, traits_video
+from rebonds import Rebonds
 
 POSITIONS = ("debout", "assis", "dos", "ventre")
 CONTACT_S = 1.0  # contact le plus long entre deux sauts qui se suivent ; au-delà, l'athlète a pu se relever
@@ -177,6 +178,7 @@ def repondre(
     """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo. `synthese` : les exemples des
     séries de synthese.py, pour le classifieur seul. `envers` : par vidéo d'apprentissage, ses sauts lus à l'envers (`retournes`)."""
     x, figures, postures, positions, lus_a_l_envers = [], [], [], [], []
+    rebonds = Rebonds()
     for v in demande.get("apprentissage") or []:
         sauts = mesures.get(v["videoId"]) or []
         retour = (envers or {}).get(v["videoId"]) or []
@@ -186,6 +188,7 @@ def repondre(
             if v["sauts"][i]["etat"] == "figure"
         ]
         lus, touches = traits_video(sauts), contacts(sauts)
+        rebonds.noter(lus, [s["apexS"] for s in sauts], v["sauts"])
         for i, j in paires([n["apexS"] for n in v["sauts"]], [s["apexS"] for s in sauts]):
             if v["sauts"][i]["etat"] != "figure":
                 continue
@@ -202,15 +205,19 @@ def repondre(
     modele = Classifieur(x, figures, aides) if len(figures) >= MINIMUM else None
     seuls = [(r, possibles[0]) for r, f in lus_a_l_envers if len(possibles := passages(f)) == 1]
     toile = Contacts(postures, positions, [(r[2 + k], bouts[k], POIDS_ENVERS) for r, bouts in seuls for k in (0, 1)])
+    if modele:
+        rebonds.apprendre()
     videos = {}
     for v in demande["videos"]:
         sauts = mesures.get(v["videoId"])
         if sauts is None:
             continue
         if modele:
-            valeurs = modele.valeurs_de(traits_video(sauts), [[s["regles"], *s["ensemble"]] for s in sauts])
+            lus = traits_video(sauts)
+            valeurs = modele.valeurs_de(lus, [[s["regles"], *s["ensemble"]] for s in sauts])
             noms = decoder(sauts, valeurs, toile)
+            gardes = rebonds.garder(lus, noms)
         else:
-            noms = [s["ensemble"] for s in sauts]
-        videos[v["videoId"]] = {"sauts": [{"apexS": s["apexS"], "propositions": p} for s, p in zip(sauts, noms)]}
+            noms, gardes = [s["ensemble"] for s in sauts], [True] * len(sauts)
+        videos[v["videoId"]] = {"sauts": [{"apexS": s["apexS"], "propositions": p} for s, p, g in zip(sauts, noms, gardes) if g]}
     return {"videos": videos}
