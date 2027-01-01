@@ -413,8 +413,13 @@ class Poses:
 
     def __init__(self, modele, gardees: Gardees):
         self.modele, self.gardees = modele, gardees
-        self.fils = ThreadPoolExecutor(ouvriers())
+        # D'avance, sur la moitié des processeurs : ce que le détecteur relit et le suivi dans les trous passent d'abord.
+        self.avance, self.fils = ThreadPoolExecutor(max(1, ouvriers() // 2)), ThreadPoolExecutor(ouvriers())
         self.promises: dict[tuple, object] = {}
+
+    @staticmethod
+    def _cle(t: dict) -> tuple:
+        return (t["frame"], *cadre_de(t))
 
     def _lire(self, t: dict) -> list[list[float]]:
         k = t["frame"]
@@ -424,21 +429,18 @@ class Poses:
 
     def d_avance(self, travaux: list[dict]) -> None:
         for t in travaux:
-            cle = (t["frame"], *cadre_de(t))
-            if cle not in self.promises:
-                self.promises[cle] = self.fils.submit(self._lire, t)
+            self.promises[self._cle(t)] = self.avance.submit(self._lire, t)
 
     def lire(self, travaux: list[dict], connues: dict[int, list[list[float]]] | None = None) -> list[list[list[float]]]:
         """Dans l'ordre des travaux. `connues` : les poses déjà lues en suivant le sauteur."""
         connues = connues or {}
-        voulues = {(t["frame"], *cadre_de(t)) for t in travaux if t["frame"] not in connues}
-        for cle, promise in self.promises.items():
-            if cle not in voulues:
-                promise.cancel()
-        self.d_avance([t for t in travaux if t["frame"] not in connues])
-        return [connues[t["frame"]] if t["frame"] in connues else self.promises[t["frame"], *cadre_de(t)].result() for t in travaux]
+        # Ce qui n'a pas commencé change de file, ou s'oublie.
+        lues = {cle: promise for cle, promise in self.promises.items() if not promise.cancel()}
+        self.promises = {self._cle(t): lues.get(self._cle(t)) or self.fils.submit(self._lire, t) for t in travaux if t["frame"] not in connues}
+        return [connues[t["frame"]] if t["frame"] in connues else self.promises[self._cle(t)].result() for t in travaux]
 
     def fermer(self) -> None:
+        self.avance.shutdown()
         self.fils.shutdown()
 
 
@@ -613,12 +615,15 @@ def detecter_en_hauteur(video: Path, fps: float, pas: int, max_s: float | None, 
 
 def detecter_en_largeur(video: Path, fps: float, pas: int, max_s: float | None, modele, gardees: Gardees, vues: Vues) -> Detecteur:
     """Le couloir se cherche sur toute la vidéo avant que le détecteur commence, sur les images gardées."""
+    grises = []
     for n, image in images(video, fps, lambda n: n % pas == 0, max_s):
         if image is None:
             vues.nombre = n
         else:
+            # Hors du fil qui décode : sur un film en 4K, réduire une image prend presque le temps de la décoder.
+            grises.append(gardees.fils.submit(en_gris, image))
             gardees.garder(n, image)
-            vues.grises.append(en_gris(image))
+    vues.grises = [g.result() for g in grises]
     bande = couloir(np.stack(vues.grises)) if vues.grises else None
     vues.source = list(ordre_de_lecture(vues.grises, bande))
     detecteur = Detecteur(modele, gardees.taille, bande)

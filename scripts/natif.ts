@@ -3,7 +3,8 @@
  * to it: one question a line on the standard input, one answer a line on the standard output. Not run by hand.
  *   start: { width, height, gray: { width, height } } → nothing
  *   seen:  { gray: <base64, a byte a pixel>, boxes } → nothing: the pictures in order, as the detector goes; boxes null: it left this one out
- *   look:  { clip } → { look, jobs }: the pictures left out to read after all, and what the pose model will read if they change nothing
+ *   look:  { clip } → { look, jobs }: the pictures left out to read after all, and what the pose model can read at once: the jumper's
+ *          places they will probably not change
  *   gaps:  { read: [picture, boxes][] } → { gaps }: where the detector lost the jumper between two sightings
  *   plan:  { carried: { frame, box }[] } → { jobs, spans }
  *   serie: { id, poses, sortie: <file>, empreinte } → { ok: true }, and the pose series is written, with what naming reads of its jumps
@@ -21,6 +22,7 @@ import {
   type Carried,
   type Clip,
   type Plan,
+  type PoseJob,
 } from '../src/analysis/nativeChain';
 import type { PersonBox } from '../src/analysis/jumperTracks';
 import { buildPoseSeriesSet, toSeriesJson } from '../src/analysis/timeSeries';
@@ -51,9 +53,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (question.look && follower) {
     clip = question.look.clip as Clip;
     camera = follower.path();
-    const between = betweenPictures(clip, seen, camera);
-    people = between.filled;
-    answer({ look: between.look, jobs: planOf(clip, people, camera).jobs });
+    const { look, filled } = betweenPictures(clip, seen, camera);
+    people = filled;
+    const { first } = stridesOf(clip.fps);
+    const known = ({ frame, guessed }: PoseJob) => !guessed && !look.includes(frame / first);
+    answer({ look, jobs: planOf(clip, people, camera).jobs.filter(known) });
   } else if (question.gaps && clip) {
     for (const [i, boxes] of question.gaps.read as [number, PersonBox[]][]) people[i] = boxes;
     answer({ gaps: gapsOf(clip, people, camera) });
