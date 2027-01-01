@@ -32,6 +32,16 @@ describe('estimateCom', () => {
     expect(com.coverage).toBeGreaterThan(0.95);
   });
 
+  it('reads a body seen from the side from the one shoulder and hip in sight', () => {
+    const pts = standingPose(0, 0);
+    const whole = estimateCom(pts)!;
+    // The far side hidden: shoulder, elbow, wrist, hip, knee, ankle, heel, foot.
+    for (const k of [11, 13, 15, 23, 25, 27, 29, 31]) pts[k] = { x: NaN, y: NaN, visibility: 0 };
+    const com = estimateCom(pts)!;
+    expect(com.coverage).toBeGreaterThan(0.6);
+    expect(Math.abs(com.y - whole.y)).toBeLessThan(0.05 * Math.abs(whole.y));
+  });
+
   it('returns null with no data', () => {
     expect(estimateCom(Array.from({ length: LANDMARK_COUNT }, () => ({ x: NaN, y: NaN, visibility: 0 })))).toBeNull();
   });
