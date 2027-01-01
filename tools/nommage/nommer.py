@@ -21,7 +21,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même cal
 import paquet  # noqa: E402
 import synthese  # noqa: E402
 from classifieur import MINIMUM  # noqa: E402
-from serie import exemples, passages, repondre  # noqa: E402
+from serie import exemples, passages, repondre, retournes  # noqa: E402
 
 PROCESSUS = 6  # lectures en même temps, au plus
 
@@ -110,6 +110,25 @@ def du_cache(nom: str, cles: bytes):
         return None, ranger
 
 
+def sauts_a_l_envers(demande: dict) -> dict[str, list]:
+    """Les sauts des vidéos d'apprentissage, lues de la fin au début (`retournes` de serie.py). Gardés d'une demande à l'autre."""
+    marque, connus, a_lire = paquet.empreinte(), {}, {}
+    lecteurs = code(marque, "serie.py", "classifieur.py")
+    for v in demande.get("apprentissage") or []:
+        try:
+            lus, ranger = du_cache("envers", lecteurs + Path(v["poses"]).read_bytes())
+        except OSError:
+            continue
+        if lus is None:
+            a_lire[v["videoId"]] = (v["poses"], ranger)
+        else:
+            connus[v["videoId"]] = lus
+    for v, sauts in lire_sauts([{"videoId": v, "poses": p, "envers": True} for v, (p, _) in a_lire.items()], marque).items():
+        connus[v] = retournes(sauts)
+        a_lire[v][1](connus[v])
+    return connus
+
+
 def sauts_de_synthese() -> list[tuple[list[float], dict]]:
     """(traits, figure) des sauts de synthese.py. Toujours les mêmes : mesurés une fois par code, puis repris du cache."""
     marque = paquet.empreinte()
@@ -136,8 +155,8 @@ def main() -> None:
     a = p.parse_args()
     demande = json.loads(a.demande.read_text(encoding="utf-8"))
     notees = sum(n["etat"] == "figure" for v in demande.get("apprentissage") or [] for n in v["sauts"])
-    aides = sauts_de_synthese() if notees >= MINIMUM else []
-    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande), aides), ensure_ascii=False) + "\n", encoding="utf-8")
+    aides = (sauts_de_synthese(), sauts_a_l_envers(demande)) if notees >= MINIMUM else ()
+    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande), *aides), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

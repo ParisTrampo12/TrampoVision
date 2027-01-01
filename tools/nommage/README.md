@@ -72,6 +72,9 @@ abîmés comme la chaîne les lit, passent par les mêmes mesures que les vrais 
 (`POIDS_SYNTHESE`). Les figures fabriquées sont une liste écrite dans le code, sans lien avec les notes. Le tirage est fixé, et les mesures
 sont gardées dans `node_modules/.cache`, au nom du code qui les a faites : la première demande coûte une minute de plus, pas les suivantes.
 
+Chaque saut noté sert aussi une seconde fois, lu de la fin au début (`src/eval/backwards.ts`) : un salto arrière devient un salto avant, une
+arrivée assis devient un départ assis. Une figure que personne n'a notée ne s'apprend pas ainsi. Ces lectures sont gardées elles aussi.
+
 Un seul modèle note la figure entière, sur les mesures du saut et sur sa ressemblance à chaque saut noté.
 
 Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,

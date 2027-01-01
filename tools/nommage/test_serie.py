@@ -78,6 +78,40 @@ class TestSerie(unittest.TestCase):
         self.assertGreater(v["debout"], v["assis"])
         self.assertLess(v["debout"] - v["assis"], 0.75 * serie.POIDS_CONTACT * math.log(18 / 2))
 
+    def test_a_l_envers_l_autre_sens_et_l_arrivee_devient_le_depart(self):
+        self.assertEqual(serie.a_l_envers(figure(4, "back", 1)), figure(4, "front", 1))
+        self.assertEqual(serie.a_l_envers(TENDU), TENDU)
+        self.assertEqual(serie.a_l_envers(simple("demi-vrille-dos"))["simple"], "dos-demi-vrille-debout")
+        connues = [figure(q, s, d) for q in (3, 4, 5, 8) for s in ("front", "back") for d in (0, 1, 2)] + [simple(n) for n in serie.SIMPLES]
+        for f in connues:
+            self.assertEqual(serie.a_l_envers(serie.a_l_envers(f)), f)
+            self.assertEqual(set(serie.passages(serie.a_l_envers(f))), {(b, a) for a, b in serie.passages(f)})
+
+    def test_un_saut_a_l_envers_apprend_la_figure_inverse(self):
+        # Les notes n'ont que des saltos arrière, et un seul avant : les mêmes sauts lus à l'envers montrent l'avant.
+        arriere, avant = figure(4, "back"), figure(4, "front")
+        tourne = lambda sens: saut(1, sens, 60)  # noqa: E731
+        demande = {"videos": [{"videoId": "v", "poses": "x"}], "apprentissage": []}
+        mesures, envers = {"v": [tourne(1)]}, {}
+        for i in range(20):
+            sens, f = (1, avant) if i == 0 else (-1, arriere)
+            mesures[f"v{i}"] = [tourne(sens)]
+            # Lue à l'envers, la vidéo de 5 s a son saut à 4 s ; `endroitS` dit où il est dans la vidéo.
+            envers[f"v{i}"] = serie.retournes([{**tourne(-sens), "apexS": 4, "endroitS": 1}])
+            demande["apprentissage"].append({"videoId": f"v{i}", "poses": "x", "sauts": [{"apexS": 1, "etat": "figure", "figure": f}]})
+        valeur = lambda e: serie.repondre(demande, mesures, None, e)["videos"]["v"]["sauts"][0]["propositions"][0]["direction"]  # noqa: E731
+        self.assertEqual(valeur(envers), "front")
+        # Une figure que personne n'a notée ne s'apprend pas ainsi.
+        demande["apprentissage"] = demande["apprentissage"][1:] * 2
+        self.assertEqual(valeur(envers), "back")
+
+    def test_des_contacts_en_plus_ne_changent_pas_la_frequence(self):
+        x, y = [[0.0], [1.0]] * 6, ["debout", "assis"] * 6
+        sans, avec = serie.Contacts(x, y), serie.Contacts(x, y, [([2.0], "dos", 0.5)] * 6)
+        self.assertEqual(sans.part, avec.part)
+        v = avec.valeurs([2.0])
+        self.assertEqual(max(v, key=v.get), "dos")
+
     def test_poses_sans_postures_et_serie_vide(self):
         self.assertEqual(serie.posture(saut(1), "landing"), [0.0] * 51)
         self.assertEqual(serie.posture({**saut(1), "postures": {"landing": None, "takeoff": None}}, "landing"), [0.0] * 51)

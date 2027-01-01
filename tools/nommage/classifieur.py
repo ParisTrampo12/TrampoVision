@@ -195,16 +195,18 @@ def avec_constante(x: np.ndarray) -> np.ndarray:
     return np.c_[x, np.ones(len(x))]
 
 
-def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE) -> np.ndarray:
-    """Les poids (traits + constante, classes) : descente accélérée à pas fixe, pénalité quadratique (faible sur la constante)."""
+def regresser(x: np.ndarray, y: np.ndarray, classes: int, ridge: float = RIDGE, compte: np.ndarray | None = None) -> np.ndarray:
+    """Les poids (traits + constante, classes) : descente accélérée à pas fixe, pénalité quadratique (faible sur la constante). `compte` : ce
+    que vaut chaque exemple, 1 par défaut."""
     x = avec_constante(x)
+    compte = np.ones((len(x), 1)) if compte is None else compte[:, None]
     penalite = np.full((x.shape[1], 1), ridge)
     penalite[-1] = ridge / 100
-    pas = 1 / (np.linalg.norm(x, 2) ** 2 / 2 + ridge)
+    pas = 1 / (np.linalg.norm(x * np.sqrt(compte), 2) ** 2 / 2 + ridge)
     poids = elan = np.zeros((x.shape[1], classes))
     cible, t = np.eye(classes)[y], 1.0
     for _ in range(TOURS):
-        suivant = elan - pas * (x.T @ (softmax(x @ elan) - cible) + penalite * elan)
+        suivant = elan - pas * (x.T @ (compte * (softmax(x @ elan) - cible)) + penalite * elan)
         t2 = (1 + math.sqrt(1 + 4 * t * t)) / 2
         elan, poids, t = suivant + (t - 1) / t2 * (suivant - poids), suivant, t2
     return poids

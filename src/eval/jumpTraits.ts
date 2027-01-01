@@ -1,6 +1,7 @@
 import { seriesRecords } from '../dataset/seriesRecords';
 import { flightAt } from '../ultra/classifier';
 import { routineOfTrack } from '../ultra/fromTrack';
+import { backwards } from './backwards';
 import { bedPostures, trunkOf } from './bedPosture';
 import { bodyTurns } from './bodyTurn';
 import { hasPiste, propositionOf } from './notationPistes';
@@ -10,7 +11,7 @@ import { namedByBoth } from './routineNames';
  * What the app measures of every jump of a saved pose series (issue #53, E2), for the classifier of tools/nommage/classifieur.py. `whole`: with
  * the whole routine read by the ultra mode, which takes most of the time; without it, `vol` is null.
  */
-export function jumpTraits(series: string, videoId: string, whole = true): object[] {
+export function jumpTraits(series: string, videoId: string, whole = true): { apexS: number }[] {
   const { records, track, result } = seriesRecords(series, videoId);
   const routine = whole ? routineOfTrack(track, result) : null;
   const jumps = records.map((r) => r.timestamps);
@@ -31,6 +32,12 @@ export function jumpTraits(series: string, videoId: string, whole = true): objec
       vrille: vrilles[i],
     };
   });
+}
+
+/** The same with the series played backwards, without the whole routine, and the apex of each jump in the series as it is (`endroitS`). */
+export function jumpTraitsBackwards(text: string, videoId: string): object[] {
+  const { series, ends } = backwards(text);
+  return jumpTraits(series, videoId, false).map((jump) => ({ ...jump, endroitS: ends - jump.apexS }));
 }
 
 /** The traits written at the end of the series they were read from: `mark` is the code that read them, so that no other takes them for its own. */

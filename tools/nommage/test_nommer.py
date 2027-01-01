@@ -2,9 +2,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import nommer
 import paquet
+from test_classifieur import saut
 
 
 class TestDejaLus(unittest.TestCase):
@@ -26,6 +28,24 @@ class TestDejaLus(unittest.TestCase):
         self.assertIsNone(nommer.deja_lus(self.ecrire('{"schema":"x","frames":[]}'), "abc"))
         self.assertIsNone(nommer.deja_lus(self.ecrire('{"a":1,"nommage":{"empreinte":"abc","sauts":[{"ap'), "abc"))
         self.assertIsNone(nommer.deja_lus(Path("absent.pose.json"), "abc"))
+
+
+class TestAlEnvers(unittest.TestCase):
+    def test_une_video_n_est_lue_qu_une_fois(self):
+        with tempfile.TemporaryDirectory() as d:
+            poses = Path(d) / "v.pose.json"
+            poses.write_text("{}")
+            demande = {"videos": [], "apprentissage": [{"videoId": "v", "poses": str(poses), "sauts": []}, {"videoId": "w", "poses": "absent", "sauts": []}]}
+            lu = {**saut(4), "endroitS": 1.0}
+            lire = mock.patch.object(nommer, "lire_sauts", side_effect=lambda videos, _: {v["videoId"]: [lu] for v in videos})
+            with mock.patch.object(paquet, "CACHE", Path(d) / "cache"), mock.patch.object(paquet, "empreinte", lambda: "abc"), lire as lecture:
+                premier, second = nommer.sauts_a_l_envers(demande), nommer.sauts_a_l_envers(demande)
+                self.assertEqual([a.args[0] for a in lecture.call_args_list], [[{"videoId": "v", "poses": str(poses), "envers": True}], []])
+                poses.write_text("{ }")  # d'autres poses : à relire
+                nommer.sauts_a_l_envers(demande)
+                self.assertEqual(len(lecture.call_args_list[-1].args[0]), 1)
+            self.assertEqual(json.dumps(premier), json.dumps(second))
+            self.assertEqual(second["v"][0][0], 1.0)
 
 
 class TestEmpreinte(unittest.TestCase):
