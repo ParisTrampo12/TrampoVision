@@ -54,6 +54,31 @@ def situation() -> tuple[dict, dict]:
     return demande, mesures
 
 
+def tourne(tronc: tuple | None, regards: tuple = (2, 2)) -> dict:
+    return {**saut(1), "traits": {**saut(1)["traits"], "facing": {"sign": 0}}, "tour": {"regards": list(regards), "tronc": tronc and list(tronc)}}
+
+
+class TestTourDuSaut(unittest.TestCase):
+    def test_le_sens_du_salto_suit_le_regard_au_depart(self):
+        avant = lambda *a: c.rotation(tourne(*a))[1]  # noqa: E731
+        # Le même tour dans l'image : avant pour qui regarde à droite, arrière pour qui regarde à gauche.
+        self.assertGreater(avant((0, 0.9)), 0)
+        self.assertLess(avant((0, 0.9), (-2, -2)), 0)
+        # Un barani : le corps regarde de l'autre côté à l'arrivée, le salto reste avant.
+        self.assertEqual(avant((0, 0.9), (2, -2)), avant((0, 0.9), (2, 2)))
+
+    def test_sans_mesure_rien_et_le_regard_du_saut_entier(self):
+        for s in (saut(1), tourne(None)):
+            self.assertEqual(set(c.rotation(s)), {0.0})
+        self.assertEqual((c.cote(saut(1)), c.cote(tourne(None, (0.1, -1)))), (1, 0))
+        self.assertEqual(c.cote(tourne(None, (0.1, -1)), c.RECEPTION), -1)
+
+    def test_toujours_autant_de_traits(self):
+        self.assertEqual({len(c.traits(s, None, s)) for s in (saut(1), tourne(None), tourne((0, 1)))}, {len(c.traits(saut(1), None, None))})
+        self.assertEqual(len(c.traits(tourne((0, 1), (1, -1)), None, None)[-c.VRILLE :]), c.VRILLE)
+        self.assertEqual(c.traits(tourne((0, 1), (1, -1)), None, None)[-c.VRILLE :][:3], [-1, 1, 0])
+
+
 class TestClassifieur(unittest.TestCase):
     def test_apprend_ce_que_les_regles_manquent(self):
         demande, mesures = situation()
@@ -119,7 +144,7 @@ class TestClassifieur(unittest.TestCase):
 
     def test_la_vrille_se_lit_sur_le_tour_du_corps(self):
         # Rien d'autre ne change d'un saut à l'autre, et seules les demi-vrilles lisent ces mesures.
-        lu = lambda tours: c.traits({**saut(1), "vrille": [tours] * c.VRILLE}, None, None)  # noqa: E731
+        lu = lambda tours: c.traits({**saut(1), "vrille": [tours] * c.TOUR_DU_CORPS}, None, None)  # noqa: E731
         vrille = {**TENDU, "demi": 1}
         modele = c.Classifieur([lu(0.0)] * 8 + [lu(1.0)] * 8, [TENDU] * 8 + [vrille] * 8)
         meilleure = lambda x: max(modele.valeurs(x, []).values(), key=lambda fv: fv[1])[0]  # noqa: E731

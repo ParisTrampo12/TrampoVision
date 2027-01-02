@@ -87,6 +87,11 @@ arrivée assis devient un départ assis. Une figure que personne n'a notée ne s
 
 Un seul modèle note la figure entière, sur les mesures du saut et sur sa ressemblance à chaque saut noté.
 
+Le salto se lit sur le tronc, suivi du départ à la réception (`src/eval/flightTurn.ts`), même quand la figure part du dos ou arrive sur le
+ventre : l'appli, elle, ne donne alors aucun tour. Avant ou arrière, c'est le sens de ce tour et le côté où l'athlète regarde **en partant** :
+avec une demi-vrille, il regarde de l'autre côté à l'arrivée, et son regard sur le saut entier ne dit plus rien. Regard gardé ou changé d'un
+bout à l'autre : un nombre pair ou impair de demi-vrilles.
+
 Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,
 avec son signe, dit s'il est de face ou de dos, le nez dit de quel côté. Le salto n'y change rien : tout est mesuré en travers du tronc.
 

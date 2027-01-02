@@ -47,7 +47,12 @@ SUITE = {  # colonne de la suite normalisée : diviseur
     "knee_torso": 0.3,
 }
 INSTANTS = (1, 6, 11, 16, 21, 26, 30)  # des 32 du vol
-VRILLE = 66  # mesures du tour du corps autour de sa longueur (src/eval/bodyTurn.ts), lues pour les demi-vrilles seulement
+TOUR_DU_CORPS = 66  # mesures du tour du corps autour de sa longueur (src/eval/bodyTurn.ts)
+VRILLE = 3 + TOUR_DU_CORPS  # celles-là et le regard gardé ou changé, lues pour les demi-vrilles seulement
+DEPART, RECEPTION = 0, 1
+CLAIR = 0.15  # regard au départ ou à la réception assez net pour dire de quel côté (src/eval/flightTurn.ts)
+PALIERS = ((0, 0.4), (1, 0.5), (2.5, 0.6), (3.5, 0.4), (4.3, 0.4), (7.3, 0.7), (11, 1.5))  # quarts de tour lus en vol, et à combien près :
+# un peu moins que la figure, le reste se fait sur la toile
 COTES = ("orient_turns", "orient_sin")  # changent de signe selon le côté où l'athlète regarde
 
 
@@ -63,8 +68,15 @@ def regles_en_traits(p: dict) -> list[float]:
     return [2.0 * o for o in oui + [p.get("position") == q for q in ("tuck", "pike", "straight")]]
 
 
-def cote(saut: dict) -> float:
-    return nombre(saut["traits"]["facing"]["sign"])
+def regard(saut: dict, bout: int) -> float:
+    """De quel côté l'athlète regarde au départ ou à la réception, de -1 à 1 ; 0 si rien ne le dit."""
+    return max(-1.0, min(1.0, nombre((saut.get("tour") or {"regards": (0, 0)})["regards"][bout])))
+
+
+def cote(saut: dict, bout: int = DEPART) -> float:
+    """Le côté, 1 ou -1, à ce bout du saut : avec une demi-vrille, il n'est pas le même aux deux. S'il ne se voit pas, celui du saut entier."""
+    r = regard(saut, bout)
+    return math.copysign(1.0, r) if abs(r) > CLAIR else nombre(saut["traits"]["facing"]["sign"])
 
 
 def appuis(saut: dict | None) -> list[float]:
@@ -72,10 +84,22 @@ def appuis(saut: dict | None) -> list[float]:
     if saut is None:
         return [0.0] * 9
     x = []
-    for k in ("takeoffDeg", "apexDeg", "landingDeg"):
+    for k, bout in (("takeoffDeg", DEPART), ("apexDeg", DEPART), ("landingDeg", RECEPTION)):
         a = math.radians(nombre(saut["traits"]["orientation"][k]))
-        x += [math.cos(a), abs(math.sin(a)), cote(saut) * math.sin(a)]
+        x += [math.cos(a), abs(math.sin(a)), cote(saut, bout) * math.sin(a)]
     return x
+
+
+def rotation(saut: dict) -> list[float]:
+    """Le salto lu sur le tronc, du départ à la réception : combien, et vers où l'athlète regardait en partant (un salto avant est positif)."""
+    tronc = (saut.get("tour") or {}).get("tronc")
+    if not tronc:
+        return [0.0] * (8 + len(PALIERS))
+    de, a = (2 * math.pi * v for v in tronc)
+    tours = tronc[1] - tronc[0]
+    avant, quarts = cote(saut) * tours, 4 * abs(tours)
+    x = [1.0, 2 * avant, 2 * abs(tours), cote(saut) * math.sin(de), math.cos(de), cote(saut, RECEPTION) * math.sin(a), math.cos(a)]
+    return [2.0 * v for v in [*x, *(math.exp(-(((quarts - m) / pres) ** 2) / 2) for m, pres in PALIERS), float(avant > 0.3)]]
 
 
 def traits(saut: dict, avant: dict | None, apres: dict | None) -> list[float]:
@@ -95,8 +119,9 @@ def traits(saut: dict, avant: dict | None, apres: dict | None) -> list[float]:
         signe = s if c in COTES and s else 1.0
         j = suite["columns"].index(c) if suite else 0
         x += [signe * nombre(suite["data"][i][j]) / div if suite else 0.0 for i in INSTANTS]
-    vrille = [nombre(v) for v in saut.get("vrille") or [0.0] * VRILLE]
-    return x + regles_en_traits(saut["regles"]) + vrille
+    change = regard(saut, DEPART) * regard(saut, RECEPTION)
+    vrille = [change, float(change < -0.2), float(change > 0.2), *(nombre(v) for v in saut.get("vrille") or [0.0] * TOUR_DU_CORPS)]
+    return x + regles_en_traits(saut["regles"]) + rotation(saut) + vrille
 
 
 def traits_video(sauts: list[dict]) -> list[list[float]]:

@@ -4,6 +4,7 @@ import { routineOfTrack } from '../ultra/fromTrack';
 import { backwards } from './backwards';
 import { bedPostures, trunkOf } from './bedPosture';
 import { bodyTurns } from './bodyTurn';
+import { flightTurns } from './flightTurn';
 import { hasPiste, propositionOf } from './notationPistes';
 import { namedByBoth } from './routineNames';
 
@@ -12,11 +13,13 @@ import { namedByBoth } from './routineNames';
  * the whole routine read by the ultra mode, which takes most of the time; without it, `vol` is null.
  */
 export function jumpTraits(series: string, videoId: string, whole = true): { apexS: number }[] {
-  const { records, track, result } = seriesRecords(series, videoId, true);
+  const { records, track, result, shape } = seriesRecords(series, videoId, true);
   const routine = whole ? routineOfTrack(track, result) : null;
   const jumps = records.map((r) => r.timestamps);
   const postures = bedPostures(track.frames, track.fps, jumps);
-  const vrilles = bodyTurns(track.frames, track.fps, trunkOf(track.frames), jumps);
+  const trunk = trunkOf(track.frames);
+  const vrilles = bodyTurns(track.frames, track.fps, trunk, jumps);
+  const tours = flightTurns(result, shape, track.frames, track.fps, trunk, jumps);
   return records.map((r, i) => {
     const { elementId: _, ...regles } = propositionOf(r.prediction);
     const { apexS } = r.timestamps;
@@ -30,6 +33,7 @@ export function jumpTraits(series: string, videoId: string, whole = true): { ape
       suite: r.sequence,
       postures: postures[i],
       vrille: vrilles[i],
+      tour: tours[i],
     };
   });
 }

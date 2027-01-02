@@ -16,7 +16,7 @@ from collections import Counter
 from itertools import product
 
 import numpy as np
-from classifieur import MINIMUM, Classifieur, avec_constante, cle, cote, nombre, paires, proposition, regresser, softmax, traits_video
+from classifieur import DEPART, MINIMUM, RECEPTION, Classifieur, avec_constante, cle, cote, nombre, paires, proposition, regresser, softmax, traits_video
 
 POSITIONS = ("debout", "assis", "dos", "ventre")
 CONTACT_S = 1.0  # contact le plus long entre deux sauts qui se suivent ; au-delà, l'athlète a pu se relever
@@ -98,11 +98,12 @@ def suites_de_genres(videos: list[dict]) -> dict[tuple[str, str], float]:
 
 
 def posture(saut: dict | None, bout: str) -> list[float]:
-    """Les mesures de `bout` (takeoff ou landing), du côté où l'athlète regarde ; des zéros si elles manquent."""
+    """Les mesures de `bout` (takeoff ou landing), du côté où l'athlète regarde alors ; des zéros si elles manquent."""
     fenetres = (saut.get("postures") or {}).get(bout) if saut else None
     if not fenetres:
         return [0.0] * (FENETRES * MESURES)
-    return [nombre(v) * (cote(saut) if k in COTES else 1.0) for fenetre in fenetres for k, v in enumerate(fenetre)]
+    sens = cote(saut, DEPART if bout == "takeoff" else RECEPTION)
+    return [nombre(v) * (sens if k in COTES else 1.0) for fenetre in fenetres for k, v in enumerate(fenetre)]
 
 
 def contacts(sauts: list[dict]) -> list[tuple[list[float], list[float]]]:
