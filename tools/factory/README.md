@@ -254,6 +254,12 @@ Un refus peut être faux : le contrôle lit du texte, commentaires compris (sauf
 que la commande ne nomme pas ; un navigateur ouvert autrement que par `chromium.launch` ou par le code d'une vieille branche ; le rendu graphique de Chrome hors vidéo ; les
 sessions et commandes lancées à la main, qui n'ont ni l'environnement ni le crochet. La relecture du diff par le pilote reste nécessaire.
 
+## Comparer la lecture des vols de l'appli (`vols.py`, #108)
+
+`python tools/factory/vols.py --config <config.json>` relit les mêmes poses du navigateur avec l'option `nativeFlights` éteinte puis allumée
+(et chacun de ses morceaux), et juge les sauts avec `figures.py` : entraînement et réglage seulement, totaux seulement. Il compare aussi ce que
+donneraient les outils de notation (extraits découpés, pistes). À lancer hors d'un banc ; il ne change rien à l'appli. Il lui faut `npm ci`.
+
 ## Le suivi (`factory.py publier`, #20)
 
 Le suivi de la factory est publié au format de photo-factory, pour la page Factory du tableau de bord, dans un dépôt **privé**
