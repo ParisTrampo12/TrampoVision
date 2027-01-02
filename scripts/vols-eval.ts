@@ -56,7 +56,14 @@ const appli: Record<string, object> = {};
 const notation: Record<string, object> = {};
 const analyzed = new Map<string, AnalyzedVideo>();
 for (const { videoId, poses } of videos) {
-  const read = seriesRecords(readFileSync(poses, 'utf8'), videoId, variant.native);
+  let read: ReturnType<typeof seriesRecords>;
+  try {
+    read = seriesRecords(readFileSync(poses, 'utf8'), videoId, variant.native);
+  } catch (e) {
+    // Left out: vols.py counts the video as not read, without any jump.
+    console.error(`${videoId}: not read (${e instanceof Error ? e.message : String(e)})`);
+    continue;
+  }
   analyzed.set(videoId, read);
   const { track, result, records } = read;
   const clock = { time: result.time, fps: result.meta.fps, cycles: result.jumps.cycles };

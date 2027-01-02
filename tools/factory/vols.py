@@ -51,7 +51,7 @@ def main() -> None:
 
     etats = {(v, s["apexS"]): s["etat"] for v, sauts in notes.items() for s in sauts}
     for nom, videos in (("réglage", jeu["reglage"]), ("entraînement", jeu["entrainement"]), ("les deux", notes)):
-        print(f"\n{nom} : {len(videos)} vidéos, {sum(v in index for v in videos)} avec poses")
+        print(f"\n{nom} : {len(videos)} vidéos, {sum(v in lus['eteinte']['appli'] for v in videos)} avec poses lisibles")
         for usage in ("appli", "notation"):
             comptes = {x: {v: figures.compter(videos[v], lus[x][usage].get(v, {"sauts": []})["sauts"]) for v in videos} for x in VARIANTES}
             for x, c in comptes.items():
