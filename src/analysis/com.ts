@@ -89,10 +89,11 @@ function seenFromTheSide(pts: Point[]): Point[] | null {
 
 /**
  * Weighted average of the segment centers. Segments with missing landmarks are dropped and the
- * remaining weights renormalized; `coverage` tells how much mass was actually used.
+ * remaining weights renormalized; `coverage` tells how much mass was actually used. `sideView`: a body seen from the side keeps its trunk
+ * (`seenFromTheSide`), for the native chain only (`AnalysisOptions.nativeFlights`).
  */
-export function estimateCom(points: Point[]): ComEstimate | null {
-  const pts = seenFromTheSide(points) ?? points;
+export function estimateCom(points: Point[], sideView = false): ComEstimate | null {
+  const pts = (sideView ? seenFromTheSide(points) : null) ?? points;
   let sx = 0;
   let sy = 0;
   let mass = 0;

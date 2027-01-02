@@ -37,8 +37,10 @@ describe('estimateCom', () => {
     const whole = estimateCom(pts)!;
     // The far side hidden: shoulder, elbow, wrist, hip, knee, ankle, heel, foot.
     for (const k of [11, 13, 15, 23, 25, 27, 29, 31]) pts[k] = { x: NaN, y: NaN, visibility: 0 };
-    const com = estimateCom(pts)!;
+    const com = estimateCom(pts, true)!;
     expect(com.coverage).toBeGreaterThan(0.6);
+    // Only when asked: the app keeps dropping the trunk.
+    expect(estimateCom(pts)!.coverage).toBeLessThan(0.6);
     expect(Math.abs(com.y - whole.y)).toBeLessThan(0.05 * Math.abs(whole.y));
   });
 

@@ -12,7 +12,7 @@ import { namedByBoth } from './routineNames';
  * the whole routine read by the ultra mode, which takes most of the time; without it, `vol` is null.
  */
 export function jumpTraits(series: string, videoId: string, whole = true): { apexS: number }[] {
-  const { records, track, result } = seriesRecords(series, videoId);
+  const { records, track, result } = seriesRecords(series, videoId, true);
   const routine = whole ? routineOfTrack(track, result) : null;
   const jumps = records.map((r) => r.timestamps);
   const postures = bedPostures(track.frames, track.fps, jumps);

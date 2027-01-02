@@ -9,11 +9,13 @@ import type { JumpRecord } from './types';
 /**
  * The jumps of a pose series (`Save analysis`, or what `make base-eval` files), analyzed again with the current code (its
  * first athlete), as the app would save them, with the length of the series in seconds. `fallbackId` names the video when
- * the series carries no video id. `track` and `result` are what the records were made from.
+ * the series carries no video id. `track` and `result` are what the records were made from. `nativeFlights`: the flights as the native
+ * chain reads them (`AnalysisOptions.nativeFlights`), for the naming of tools/nommage.
  */
 export function seriesRecords(
   text: string,
   fallbackId: string,
+  nativeFlights = false,
 ): { records: JumpRecord[]; durationS: number; track: PoseTrack; result: AnalysisResult } {
   const { track, calibration, settings, source } = parsePoseSeries(text);
   const result = computeAnalysis(track, {
@@ -21,6 +23,7 @@ export function seriesRecords(
     scaleSource: settings.scaleSource,
     minVisibility: settings.minVisibility,
     calibration: calibration ?? undefined,
+    nativeFlights,
   });
   const twist = analyzeTwist({
     world: track.world,

@@ -67,7 +67,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (question.serie && clip && plan) {
     const { id, poses, sortie, empreinte } = question.serie;
     const track = trackOf(clip, plan, poses, BACKEND);
-    const result = computeAnalysis(track, { athleteHeightM: 1.75, calibration: null, scaleSource: 'athlete' });
+    const result = computeAnalysis(track, {
+      athleteHeightM: 1.75,
+      calibration: null,
+      scaleSource: 'athlete',
+      nativeFlights: true,
+    });
     const info = { fileName: '', stride: stridesOf(clip.fps).fine, minVisibility: 0.4, calibration: null };
     const series = toSeriesJson(buildPoseSeriesSet([{ result, track, videoId: id }], info));
     let written = series;

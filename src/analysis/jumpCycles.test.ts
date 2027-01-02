@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_JUMP_OPTIONS,
+  NATIVE_JUMP_OPTIONS,
   completeHalfFlights,
   detectJumps,
   GRAVITY,
@@ -159,7 +160,7 @@ describe('detectJumps', () => {
 
     it('keeps the flight whose landing is lost with the whole contact, and does not lend it the next one', () => {
       const { input } = lostBetween(truth.apex[1] + 0.3, truth.takeoff[2] + 0.2);
-      const { cycles } = detectJumps(input);
+      const { cycles } = detectJumps(input, NATIVE_JUMP_OPTIONS);
       expect(cycles).toHaveLength(3);
       near(cycles[1].takeoffTimeS, truth.takeoff[1], 0.05);
       near(cycles[1].landingTimeS, truth.landing[1], 0.07);
@@ -168,10 +169,8 @@ describe('detectJumps', () => {
 
     it('finds a top read only just past its highest point, and gives the flight its landing', () => {
       const { input } = lostBetween(truth.apex[1] + 0.12, truth.landing[1] + 0.05);
-      expect(
-        detectJumps(input, { flightsIntoHoles: false }).cycles.some((c) => Math.abs(c.apexTimeS - truth.apex[1]) < 0.1),
-      ).toBe(false);
-      const { cycles } = detectJumps(input);
+      expect(detectJumps(input).cycles.some((c) => Math.abs(c.apexTimeS - truth.apex[1]) < 0.1)).toBe(false);
+      const { cycles } = detectJumps(input, NATIVE_JUMP_OPTIONS);
       expect(cycles).toHaveLength(3);
       near(cycles[1].apexTimeS, truth.apex[1], 0.05);
       near(cycles[1].landingTimeS, truth.landing[1], 0.07);
@@ -179,7 +178,7 @@ describe('detectJumps', () => {
 
     it('finds the same on the way up', () => {
       const { input } = lostBetween(truth.takeoff[1] - 0.05, truth.apex[1] - 0.12);
-      const { cycles } = detectJumps(input);
+      const { cycles } = detectJumps(input, NATIVE_JUMP_OPTIONS);
       expect(cycles).toHaveLength(3);
       near(cycles[1].takeoffTimeS, truth.takeoff[1], 0.07);
     });
@@ -190,7 +189,9 @@ describe('detectJumps', () => {
         i > 40 && i < 60 ? NaN : i < 5 ? 0.4 : 0.01 * Math.sin(i),
       );
       const vy = localPolyFit(height, oddWindow(0.2, input.fps)).slope.map((s) => s * input.fps);
-      expect(detectJumps({ ...input, height, vy }).cycles.filter((c) => c.complete)).toHaveLength(0);
+      expect(detectJumps({ ...input, height, vy }, NATIVE_JUMP_OPTIONS).cycles.filter((c) => c.complete)).toHaveLength(
+        0,
+      );
     });
   });
 
@@ -427,8 +428,8 @@ describe('flights that free fall does not explain (vols-physiques)', () => {
 
   it('drops someone who straightens up slowly, and keeps the jumps', () => {
     const { input, truth } = withBump(1.8, 0.45);
-    expect(detectJumps(input, { minFreeFallShare: 0 }).cycles).toHaveLength(3);
-    const { cycles } = detectJumps(input);
+    expect(detectJumps(input).cycles).toHaveLength(3);
+    const { cycles } = detectJumps(input, NATIVE_JUMP_OPTIONS);
     expect(cycles).toHaveLength(2);
     expect(cycles.map((c) => c.index)).toEqual([0, 1]);
     near(cycles[0].apexTimeS, truth.apex[0], 0.05);
@@ -436,14 +437,14 @@ describe('flights that free fall does not explain (vols-physiques)', () => {
 
   it('drops a bounce on the spot, too short to be a jump', () => {
     const { input } = inputFrom({ jumps: [{ v0: 2.2 }, { v0: 5 }] });
-    expect(detectJumps(input, { minFreeFallShare: 0 }).cycles).toHaveLength(2);
-    expect(detectJumps(input).cycles).toHaveLength(1);
+    expect(detectJumps(input).cycles).toHaveLength(2);
+    expect(detectJumps(input, NATIVE_JUMP_OPTIONS).cycles).toHaveLength(1);
   });
 
   it('keeps a true jump whose scale is wrong by half', () => {
     const { input } = inputFrom({ jumps: [{ v0: 5 }, { v0: 5 }] });
     const small = { ...input, height: input.height.map((h) => h / 2), vy: input.vy.map((v) => v / 2) };
-    expect(detectJumps(small).cycles).toHaveLength(2);
+    expect(detectJumps(small, NATIVE_JUMP_OPTIONS).cycles).toHaveLength(2);
   });
 });
 

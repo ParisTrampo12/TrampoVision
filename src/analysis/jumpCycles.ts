@@ -98,9 +98,12 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
   maxFlightS: 2.5,
   completeHalfFlights: true,
   endOrientationReachS: 0.3,
-  flightsIntoHoles: true,
-  minFreeFallShare: 1 / 3,
+  flightsIntoHoles: false,
+  minFreeFallShare: 0,
 };
+
+/** What `AnalysisOptions.nativeFlights` turns on: the native chain and the naming of its jumps read the flights this way, not the app. */
+export const NATIVE_JUMP_OPTIONS: Partial<JumpOptions> = { flightsIntoHoles: true, minFreeFallShare: 1 / 3 };
 
 /** A flight goes up as long as it comes down: with a hole on its way, a side this many times longer than the other ran into the next jump. */
 const LOPSIDED = 1.5;

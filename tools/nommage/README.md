@@ -58,9 +58,13 @@ La réponse donne **tous** les sauts que la chaîne voit, avec trois proposition
 - Le script ne lit que ce que la demande lui donne : aucune autre note du poste. Même demande, même réponse (graines fixées).
 - Un code de sortie non nul, ou plus de 30 min pour un appel, est un échec.
 
-Sur `main` depuis la fusion de #85 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
+Sur `main` depuis la fusion de #103 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
 l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra, qui n'est lu que dans ce cas. L'appli en ligne, elle, garde ses règles : rien de
 ce dossier n'y est appelé.
+
+Les deux étages lisent les vols autrement que l'appli (`nativeFlights` de `src/analysis/types.ts`, allumé par `scripts/natif.ts`,
+`nommage-traits.ts` et `nommage-regles.ts`) : un vol qui passe dans un trou de la pose est gardé, un vol que la chute libre n'explique pas ne
+l'est pas, un corps vu de profil garde son centre de masse. L'option est éteinte par défaut : l'appli trouve les mêmes sauts qu'avant (#105).
 
 Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
 figure part de la position (debout, assis, dos, ventre) où la précédente est arrivée. Cette position s'apprend des notes elles-mêmes, qui la
