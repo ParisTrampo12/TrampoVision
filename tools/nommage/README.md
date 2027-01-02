@@ -75,6 +75,9 @@ note), avec l'empreinte du code qui les a produits. Quand ce code change (`synth
 `scripts/nommage-traits.ts` importe, textes affichés exceptés), `make nommage-test` échoue : `python tools/nommage/livraison.py` refait le
 fichier, à commiter. Entre-temps, `nommer.py` les mesure lui-même, une fois par code, et le dit.
 
+Les figures simples (assis, dos, ventre, leurs suites, l'écart) y sont aussi : sans elles, une séance dont aucune note ne montrait d'écart n'en
+voyait jamais un. Elles sont tirées à part, pour que les saltos de synthèse restent les mêmes.
+
 Chaque saut noté sert aussi une seconde fois, lu de la fin au début (`src/eval/backwards.ts`) : un salto arrière devient un salto avant, une
 arrivée assis devient un départ assis. Une figure que personne n'a notée ne s'apprend pas ainsi. Ces lectures sont gardées elles aussi.
 
