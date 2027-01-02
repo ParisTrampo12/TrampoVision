@@ -71,6 +71,9 @@ figure part de la position (debout, assis, dos, ventre) où la précédente est 
 disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
 enchaînement impossible coûte sans être interdit.
 
+L'ordre des genres (saut droit, groupé ou carpé, vrille, figure simple, salto) compte aussi un peu, d'après les suites que montrent les notes
+(`suites_de_genres`) : un saut droit suit souvent un autre saut droit, presque jamais un groupé. Sans notes, aucun effet.
+
 Les notes montrent peu chaque salto. `synthese.py` en fabrique donc : un corps articulé saute, tourne et vrille devant une caméra, et ses points,
 abîmés comme la chaîne les lit, passent par les mêmes mesures que les vrais sauts. Le classifieur les apprend avec moins de poids que les notes
 (`POIDS_SYNTHESE`). Les figures fabriquées sont une liste écrite dans le code, sans lien avec les notes. Le tirage est fixé : ces
