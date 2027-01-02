@@ -152,8 +152,10 @@ POIDS_ENVERS = 0.5  # d'un saut lu à l'envers, quand un saut noté vaut 1
 
 
 def a_l_envers(f: dict) -> dict:
-    """La figure que l'on voit quand la vidéo est lue de la fin au début : l'autre sens, et l'arrivée devient le départ."""
-    return {**f, "sens": AUTRE_SENS[f["sens"]], "simple": RETOURS.get(f["simple"], f["simple"])}
+    """La figure que l'on voit quand la vidéo est lue de la fin au début : l'arrivée devient le départ, et le sens change. Sauf avec un nombre
+    impair de demi-vrilles : le corps regarde de l'autre côté à l'arrivée, et vu de là le salto tourne dans le même sens."""
+    sens = f["sens"] if (f["demi"] or 0) % 2 else AUTRE_SENS[f["sens"]]
+    return {**f, "sens": sens, "simple": RETOURS.get(f["simple"], f["simple"])}
 
 
 def retournes(sauts: list[dict]) -> list[tuple[float, list[float], list[float], list[float]]]:

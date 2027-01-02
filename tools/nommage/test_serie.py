@@ -79,7 +79,9 @@ class TestSerie(unittest.TestCase):
         self.assertLess(v["debout"] - v["assis"], 0.75 * serie.POIDS_CONTACT * math.log(18 / 2))
 
     def test_a_l_envers_l_autre_sens_et_l_arrivee_devient_le_depart(self):
-        self.assertEqual(serie.a_l_envers(figure(4, "back", 1)), figure(4, "front", 1))
+        self.assertEqual(serie.a_l_envers(figure(4, "back", 2)), figure(4, "front", 2))
+        # Une demi-vrille retourne le corps : un barani lu à l'envers est encore un salto avant.
+        self.assertEqual(serie.a_l_envers(figure(4, "front", 1)), figure(4, "front", 1))
         self.assertEqual(serie.a_l_envers(TENDU), TENDU)
         self.assertEqual(serie.a_l_envers(simple("demi-vrille-dos"))["simple"], "dos-demi-vrille-debout")
         connues = [figure(q, s, d) for q in (3, 4, 5, 8) for s in ("front", "back") for d in (0, 1, 2)] + [simple(n) for n in serie.SIMPLES]

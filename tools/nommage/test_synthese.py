@@ -72,6 +72,14 @@ class TestSeries(unittest.TestCase):
         with mock.patch.object(s, "CATALOGUE", s.CATALOGUE[:2]), mock.patch.object(s, "EXEMPLES", 2):
             self.assertEqual(json.dumps([*s.fabriquer(serie.passages)]), json.dumps([*s.fabriquer(serie.passages)]))
 
+    def test_une_figure_arrive_ou_la_rotation_la_mene(self):
+        mene = lambda *f: [p for p in serie.passages(s._f(*f)) if s.arrive(s._f(*f), *p)]  # noqa: E731
+        self.assertEqual(mene(5, "front", 0, "tuck"), [("debout", "ventre"), ("dos", "debout")])
+        self.assertEqual(mene(5, "front", 1, "tuck"), [("debout", "dos"), ("dos", "debout")])
+        self.assertEqual(mene(3, "back", 1, "straight"), [("debout", "dos"), ("dos", "debout")])
+        for f in s.CATALOGUE:
+            self.assertTrue([p for p in serie.passages(f) if s.arrive(f, *p)], f)
+
     def test_une_image_sur_trois_est_lue(self):
         points = np.cumsum(np.ones((31, 33, 2)), axis=0)
         rng = mock.Mock(wraps=np.random.default_rng(0))

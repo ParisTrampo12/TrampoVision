@@ -221,16 +221,24 @@ def fichier(images: list[np.ndarray | None]) -> dict:
     }
 
 
+def arrive(f: dict, depart: str, arrivee: str) -> bool:
+    """Un salto parti de `depart` finit-il sur `arrivee` ? La rotation décide, et une demi-vrille échange le dos et le ventre."""
+    if not f["quarts"]:
+        return True
+    penche = TRONC[depart] + (90 if f["sens"] == "front" else -90) * f["quarts"]
+    return ((-penche if f["demi"] % 2 else penche) - TRONC[arrivee]) % 360 == 0
+
+
 def enchainements(passages, rng: np.random.Generator) -> list[list[tuple[Vol, bool]]]:
     """Toutes les figures, `EXEMPLES` fois chacune, dans le désordre, `PAR_SERIE` par série : (vol, à apprendre). `passages` : les (départ, arrivée)
-    possibles d'une figure (serie.py)."""
+    possibles d'une figure (serie.py) ; seules restent celles où la rotation mène."""
     a_faire = [CATALOGUE[k] for k in rng.permutation(np.repeat(np.arange(len(CATALOGUE)), EXEMPLES))]
     droit = ((DROIT, "debout", "debout"), False)
     series = []
     for i in range(0, len(a_faire), PAR_SERIE):
         vols = [droit]
         for f in a_faire[i : i + PAR_SERIE]:
-            possibles = passages(f)
+            possibles = [p for p in passages(f) if arrive(f, *p)]
             depart, arrivee = possibles[rng.integers(len(possibles))]
             vols += [((AUTRE, "debout", depart), False)] if depart != "debout" else []
             vols.append(((f, depart, arrivee), True))
