@@ -63,13 +63,13 @@ def lire(fichier: Path = FICHIER) -> list[tuple[list[float], dict]] | None:
         with open(fichier, "rb") as f, np.load(f, allow_pickle=False) as z:
             if str(z["empreinte"]) != empreinte():
                 return None
-            return [(x, synthese.CATALOGUE[k]) for x, k in zip(z["traits"].tolist(), z["figures"].tolist())]
+            return [(x, synthese.FIGURES[k]) for x, k in zip(z["traits"].tolist(), z["figures"].tolist())]
     except (OSError, EOFError, ValueError, KeyError, IndexError, zipfile.BadZipFile, zlib.error):
         return None
 
 
 def ecrire(sauts: list[tuple[list[float], dict]], fichier: Path = FICHIER) -> None:
-    figures = np.array([synthese.CATALOGUE.index(f) for _, f in sauts], np.int16)
+    figures = np.array([synthese.FIGURES.index(f) for _, f in sauts], np.int16)
     np.savez_compressed(fichier, empreinte=np.array(empreinte()), traits=np.array([x for x, _ in sauts], float), figures=figures)
 
 

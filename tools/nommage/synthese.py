@@ -6,7 +6,8 @@ corps changent d'une série à l'autre. Les points sont ensuite abîmés comme l
 la gauche prise pour la droite. Ces séries passent par les mêmes mesures que les vraies (scripts/nommage-traits.ts). Les grandeurs (angles,
 instants, tours qui manquent à la réception) sont réglées pour ressembler aux sauts de l'entraînement.
 
-Aucune note n'est lue : les figures sont celles du code de pointage, écrites ci-dessous. Le tirage est fixé : toujours les mêmes séries.
+Aucune note n'est lue : les figures sont celles du code de pointage et les figures simples du site, écrites ci-dessous. Le tirage est fixé :
+toujours les mêmes séries.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ MASSES = {"nez": 0.08, "epaule": 0.17, "hanche": 0.14, "genou": 0.09, "cheville"
 CUISSE = JAMBE = 0.42  # mètres, comme tout ce qui suit
 BRAS, AVANT_BRAS = 0.28, 0.24
 
-FORMES = {"tuck": (108, 112), "pike": (108, 18), "straight": (14, 10), None: (16, 12)}  # hanches et genoux fermés de, degrés
+FORMES = {"tuck": (108, 112), "pike": (108, 18), "straight": (14, 10), None: (16, 12), "ecart": (98, 14)}  # hanches et genoux fermés de, degrés
 TRONC = {"debout": 0.0, "assis": 0.0, "dos": -90.0, "ventre": 90.0}  # incliné vers l'avant de, sur la toile
 CENTRE = {"debout": 1.0, "assis": 0.35, "dos": 0.2, "ventre": 0.15}  # hauteur du centre de masse au contact
 JAMBES = {"debout": (0.5, 0.3), "assis": (1.48, 0.05), "dos": (0.7, 0.3), "ventre": (0.25, 0.2)}  # hanches et genoux au contact, radians
@@ -63,6 +64,16 @@ CATALOGUE = [
     _f(12, "back", 0, "tuck"),
     _f(12, "front", 1, "tuck"),
 ]
+SIMPLES = [  # assis, dos, ventre et leurs suites, écart : quarts, sens et demi-vrilles comme dans les notes
+    {"quarts": quarts, "sens": sens, "demi": demi, "position": None, "simple": nom}
+    for nom, quarts, sens, demi in (
+        ("assis", 0, None, 0), ("assis-debout", 0, None, 0), ("demi-vrille-assis", 0, None, 1), ("assis-demi-vrille-debout", 0, None, 1),
+        ("dos", 1, "back", 0), ("dos-debout", 1, "front", 0), ("demi-vrille-dos", 1, "front", 1), ("dos-demi-vrille-debout", 1, "front", 1),
+        ("ventre", 1, "front", 0), ("ventre-debout", 1, "back", 0), ("demi-vrille-ventre", 1, "back", 1), ("ventre-demi-vrille-debout", 1, "back", 1),
+        ("ecart", 0, None, 0),
+    )
+]  # fmt: skip
+FIGURES = [*CATALOGUE, *SIMPLES]
 DROIT, AUTRE = CATALOGUE[2], _f(0, None, 0, None)  # AUTRE : le saut qui amène à la position de départ, ou en ramène ; il n'apprend rien
 
 Vol = tuple[dict, str, str]  # la figure, d'où elle part, où elle arrive
@@ -80,17 +91,18 @@ def tourner(axe: np.ndarray, angles: np.ndarray) -> np.ndarray:
     return np.eye(3) + np.sin(angles)[:, None, None] * croix + (1 - np.cos(angles))[:, None, None] * croix @ croix
 
 
-def corps(hanches: np.ndarray, genoux: np.ndarray, bras: np.ndarray) -> dict[str, np.ndarray]:
+def corps(hanches: np.ndarray, genoux: np.ndarray, bras: np.ndarray, ecart: np.ndarray) -> dict[str, np.ndarray]:
     """Les points à chaque instant dans le repère du corps (devant, à gauche, vers la tête), depuis le milieu des hanches. `bras` : 0 le long
-    du corps, 1 en l'air, NaN les mains aux jambes."""
+    du corps, 1 en l'air, NaN les mains aux jambes. `ecart` : l'angle de chaque jambe fléchie vers son côté, 0 les jambes serrées."""
     en = lambda devant, gauche, haut: np.stack(np.broadcast_arrays(devant, gauche, haut, hanches)[:3], -1).astype(float)  # noqa: E731
     p = {"nez": en(0.11, 0, 0.72)}
     jambe = hanches - genoux
     bas, devant = en(np.sin(jambe), 0, -np.cos(jambe)), en(np.cos(jambe), 0, np.sin(jambe))
+    vers_cote = lambda angle, s: en(np.sin(angle) * np.cos(ecart), np.abs(np.sin(angle)) * np.sin(ecart) * s, -np.cos(angle))  # noqa: E731
     for c, s in (("_g", 1), ("_d", -1)):
         epaule = en(0, 0.16 * s, 0.5)
-        genou = en(CUISSE * np.sin(hanches), 0.07 * s, -CUISSE * np.cos(hanches))
-        cheville = genou + JAMBE * bas
+        genou = en(0, 0.07 * s, 0) + CUISSE * vers_cote(hanches, s)
+        cheville = genou + JAMBE * vers_cote(jambe, s)
         aux_jambes = (genou + cheville) / 2 - epaule
         aux_jambes *= np.minimum(1, (BRAS + AVANT_BRAS) / np.linalg.norm(aux_jambes, axis=1))[:, None]
         leve = np.pi * np.nan_to_num(bras)
@@ -106,14 +118,14 @@ def corps(hanches: np.ndarray, genoux: np.ndarray, bras: np.ndarray) -> dict[str
 
 def images(regard: np.ndarray, poses: np.ndarray) -> np.ndarray:
     """Les 33 points dans la salle, à chaque instant. `regard` : où le corps regarde, debout. `poses` : par instant, l'inclinaison vers
-    l'avant, la vrille, les flexions des hanches et des genoux, les bras, le centre de masse en x et en hauteur."""
-    incline, vrille, hanches, genoux, bras, x, z = np.array(poses, float).T
+    l'avant, la vrille, les flexions des hanches et des genoux, les bras, l'écart des jambes, le centre de masse en x et en hauteur."""
+    incline, vrille, hanches, genoux, bras, ecart, x, z = np.array(poses, float).T
     haut = np.array([0.0, 0.0, 1.0])
     gauche = np.cross(haut, regard)
     reperes = tourner(gauche, incline) @ np.stack([regard, gauche, haut], 1) @ tourner(haut, vrille)
     points = np.zeros((len(incline), 33, 3))
     centre, masse = np.zeros((len(incline), 3)), 0.0
-    for nom, v in corps(hanches, genoux, bras).items():
+    for nom, v in corps(hanches, genoux, bras, ecart).items():
         points[:, POINTS[nom]] = ici = (reperes @ v[..., None])[..., 0]
         m = MASSES.get(nom.split("_")[0], 0.0)
         centre, masse = centre + m * ici, masse + m
@@ -129,7 +141,9 @@ def serie(vols: list[Vol], rng: np.random.Generator) -> tuple[np.ndarray, list[f
     sommets: list[float] = []
     x, t0, toile = 0.0, 0, None  # `toile` : les poses du dernier contact, où se prend l'élan du vol suivant
     for figure, depart, arrivee in vols:
-        demi, tours = figure["demi"], figure["quarts"] * math.pi / 2
+        # Une figure simple ne fait pas de tour : elle va d'une position sur la toile à l'autre.
+        demi, tours = figure["demi"], 0 if figure["simple"] else figure["quarts"] * math.pi / 2
+        position = "ecart" if figure["simple"] == "ecart" else figure["position"]
         salto, avant = figure["quarts"] > 2, 1 if figure["sens"] == "front" else -1
         duree = rng.uniform(0.95, 1.5) if salto else rng.uniform(0.7, 1.4)
         n = round(duree * FPS)
@@ -144,8 +158,9 @@ def serie(vols: list[Vol], rng: np.random.Generator) -> tuple[np.ndarray, list[f
         if toile is not None:
             toile[:, 0] += [elan * lisse(i / len(toile)) for i in range(len(toile))]
             salle.append(images(regard, toile))
-        fermeture = [math.radians(v + rng.normal(0, 8 if v > 20 else 3)) for v in FORMES[figure["position"]]]
-        ferme = figure["position"] in ("tuck", "pike")
+        fermeture = [math.radians(v + rng.normal(0, 8 if v > 20 else 3)) for v in FORMES[position]]
+        ferme = position in ("tuck", "pike", "ecart")
+        ouverture = rng.uniform(0.6, 1.1) if position == "ecart" else 0.0
         debut, fin = rng.uniform(0.04, 0.18), rng.uniform(0.34, 0.6)
         vrille_de, vrille_a = (rng.uniform(0.3, 0.5), rng.uniform(0.75, 0.95)) if salto and demi == 1 and avant == 1 else (rng.uniform(0.02, 0.2), rng.uniform(0.75, 0.98))
         cote, derive = rng.choice([-1, 1]), rng.normal(0, 0.25)
@@ -165,7 +180,7 @@ def serie(vols: list[Vol], rng: np.random.Generator) -> tuple[np.ndarray, list[f
             bras = math.nan if ferme and s > 0.4 else min(1.0, max(0.0, 1 - 4.75 * u if u < 0.5 else 3 * (u - 0.8)))
             incline = de + elan + (a - manque - de - elan) * fait[i]
             vrille = cote * demi * math.pi * lisse((u - vrille_de) / (vrille_a - vrille_de))
-            vol.append((incline, vrille, *flexions, bras, x + derive * passe, z0 + montee * passe - GRAVITE * passe * passe / 2))
+            vol.append((incline, vrille, *flexions, bras, ouverture * s, x + derive * passe, z0 + montee * passe - GRAVITE * passe * passe / 2))
         salle.append(images(regard, vol))
         sommets.append(t0 / FPS + montee / GRAVITE)
         x += derive * duree
@@ -178,7 +193,7 @@ def serie(vols: list[Vol], rng: np.random.Generator) -> tuple[np.ndarray, list[f
             creux = math.sin(math.pi * i / m)
             flexions = JAMBES[arrivee][0] + 0.25 * creux, JAMBES[arrivee][1] + 0.5 * creux * debout
             z = z1 + (montee - GRAVITE * duree) * contact / math.pi * creux
-            toile.append((a - manque * (1 - lisse(i / m / 0.6)), 0, *flexions, 0.05 + 0.8 * i / m if debout else 0.3, x, z))
+            toile.append((a - manque * (1 - lisse(i / m / 0.6)), 0, *flexions, 0.05 + 0.8 * i / m if debout else 0.3, 0, x, z))
         toile = np.array(toile, float)
     salle = np.concatenate([*salle, images(regard, toile)])
     hauteur = salle[..., 2] * math.cos(plongee) + salle[..., 1] * math.sin(plongee)
@@ -221,10 +236,10 @@ def fichier(images: list[np.ndarray | None]) -> dict:
     }
 
 
-def enchainements(passages, rng: np.random.Generator) -> list[list[tuple[Vol, bool]]]:
-    """Toutes les figures, `EXEMPLES` fois chacune, dans le désordre, `PAR_SERIE` par série : (vol, à apprendre). `passages` : les (départ, arrivée)
+def enchainements(passages, rng: np.random.Generator, figures: list[dict]) -> list[list[tuple[Vol, bool]]]:
+    """Toutes les `figures`, `EXEMPLES` fois chacune, dans le désordre, `PAR_SERIE` par série : (vol, à apprendre). `passages` : les (départ, arrivée)
     possibles d'une figure (serie.py)."""
-    a_faire = [CATALOGUE[k] for k in rng.permutation(np.repeat(np.arange(len(CATALOGUE)), EXEMPLES))]
+    a_faire = [figures[k] for k in rng.permutation(np.repeat(np.arange(len(figures)), EXEMPLES))]
     droit = ((DROIT, "debout", "debout"), False)
     series = []
     for i in range(0, len(a_faire), PAR_SERIE):
@@ -242,8 +257,9 @@ def enchainements(passages, rng: np.random.Generator) -> list[list[tuple[Vol, bo
 
 def fabriquer(passages) -> Iterator[tuple[dict, list[dict]]]:
     """(poses au format de l'appli, notes au format de la demande) de chaque série, l'une après l'autre."""
-    rng = np.random.default_rng(GRAINE)
-    for vols in enchainements(passages, rng):
-        points, sommets, echelle = serie([v for v, _ in vols], rng)
-        notes = [{"apexS": t, "etat": "figure", "figure": v[0]} for t, (v, apprend) in zip(sommets, vols) if apprend]
-        yield fichier(lire(points, echelle, rng)), notes
+    for graine, figures in ((GRAINE, CATALOGUE), (GRAINE + 1, SIMPLES)):
+        rng = np.random.default_rng(graine)
+        for vols in enchainements(passages, rng, figures):
+            points, sommets, echelle = serie([v for v, _ in vols], rng)
+            notes = [{"apexS": t, "etat": "figure", "figure": v[0]} for t, (v, apprend) in zip(sommets, vols) if apprend]
+            yield fichier(lire(points, echelle, rng)), notes

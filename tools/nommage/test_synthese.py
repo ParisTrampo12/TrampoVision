@@ -20,7 +20,7 @@ FIGURE = s.CATALOGUE[0]
 
 
 def corps_droit(incline: float = 0, vrille: float = 0) -> np.ndarray:
-    return s.images(DEVANT, [(incline, vrille, 0, 0, 0, 0, 1)])[0]
+    return s.images(DEVANT, [(incline, vrille, 0, 0, 0, 0, 0, 1)])[0]
 
 
 def point(points: np.ndarray, nom: str) -> np.ndarray:
@@ -46,11 +46,42 @@ class TestCorps(unittest.TestCase):
         np.testing.assert_allclose(point(avant, "epaule_g")[:2], point(apres, "epaule_d")[:2], atol=0.1)
 
     def test_groupe_les_genoux_viennent_vers_les_epaules(self):
-        ecart = lambda f: np.linalg.norm(np.subtract(*(s.corps(*(np.radians([v]) for v in s.FORMES[f]), np.array([np.nan]))[p] for p in ("genou_g", "epaule_g"))))  # noqa: E731
+        ecart = lambda f: np.linalg.norm(np.subtract(*(s.corps(*(np.radians([v]) for v in s.FORMES[f]), np.array([np.nan]), np.zeros(1))[p] for p in ("genou_g", "epaule_g"))))  # noqa: E731
         self.assertLess(ecart("tuck"), 0.7 * ecart("straight"))
+
+    def test_a_l_ecart_les_jambes_s_ouvrent_sans_s_allonger(self):
+        hanches, genoux = (np.radians([v]) for v in s.FORMES["ecart"])
+        serre, ouvert = (s.corps(hanches, genoux, np.array([np.nan]), np.array([e])) for e in (0.0, 0.9))
+        pieds = lambda p: np.linalg.norm(p["cheville_g"] - p["cheville_d"])  # noqa: E731
+        self.assertAlmostEqual(pieds(serre), 0.14, places=6)
+        self.assertGreater(pieds(ouvert), 1.0)
+        for p in (serre, ouvert):
+            self.assertAlmostEqual(np.linalg.norm(p["genou_g"] - p["hanche_g"]), s.CUISSE, places=6)
+            self.assertAlmostEqual(np.linalg.norm(p["cheville_g"] - p["genou_g"]), s.JAMBE, places=6)
 
 
 class TestSeries(unittest.TestCase):
+    def test_la_position_de_chaque_figure_est_prise(self):
+        # Vu de côté, à mi-vol : un salto groupé se ferme, un saut droit reste ouvert, seul l'écart sépare les pieds.
+        def mi_vol(f: dict, depart: str, arrivee: str) -> dict[str, np.ndarray]:
+            vues = []
+            with mock.patch.object(s, "images", side_effect=lambda regard, poses: vues.append(np.array(poses, float)) or np.zeros((len(poses), 33, 3))):
+                s.serie([(f, depart, arrivee)], np.random.default_rng(3))
+            return vues[0][len(vues[0]) * 3 // 10]
+
+        groupe, droit = (mi_vol(f, "debout", "debout") for f in (s._f(4, "back", 0, "tuck"), s.DROIT))
+        ecart = mi_vol(s.SIMPLES[-1], "debout", "debout")
+        self.assertGreater(groupe[2], math.radians(60))
+        self.assertLess(droit[2], math.radians(40))
+        self.assertGreater(ecart[5], 0.3)
+        self.assertEqual((groupe[5], droit[5]), (0, 0))
+
+    def test_une_figure_simple_finit_ou_elle_arrive(self):
+        for f in s.SIMPLES:
+            ((depart, arrivee),) = serie.passages(f)
+            points, _, _ = s.serie([(f, depart, arrivee)], np.random.default_rng(4))
+            self.assertTrue(np.isfinite(points).all(), f["simple"])
+
     def test_le_salto_tourne_dans_son_sens_jusqu_au_contact_suivant(self):
         # Vu de côté (regard et plongée fixés) : un tour, moins l'élan déjà pris quand le premier vol commence.
         for sens, attendu in (("front", 1), ("back", -1)):
@@ -61,15 +92,15 @@ class TestSeries(unittest.TestCase):
             self.assertAlmostEqual(tours(points), attendu, delta=0.1)
 
     def test_toutes_les_figures_et_toujours_les_memes(self):
-        plan = s.enchainements(serie.passages, np.random.default_rng(s.GRAINE))
+        plan = s.enchainements(serie.passages, np.random.default_rng(s.GRAINE), s.FIGURES)
         faites = Counter(c.cle(f) for vols in plan for (f, _, _), apprend in vols if apprend)
-        self.assertEqual(len(faites), len(s.CATALOGUE))
+        self.assertEqual(len(faites), len(s.FIGURES))
         self.assertEqual(set(faites.values()), {s.EXEMPLES})
         # Chacun part d'où le précédent est arrivé, et la série commence et finit debout.
         for vols in plan:
             self.assertTrue(all(a[0][2] == b[0][1] for a, b in zip(vols, vols[1:])))
             self.assertEqual((vols[0][0][1], vols[-1][0][2]), ("debout", "debout"))
-        with mock.patch.object(s, "CATALOGUE", s.CATALOGUE[:2]), mock.patch.object(s, "EXEMPLES", 2):
+        with mock.patch.object(s, "CATALOGUE", s.CATALOGUE[:2]), mock.patch.object(s, "SIMPLES", s.SIMPLES[-1:]), mock.patch.object(s, "EXEMPLES", 2):
             self.assertEqual(json.dumps([*s.fabriquer(serie.passages)]), json.dumps([*s.fabriquer(serie.passages)]))
 
     def test_une_image_sur_trois_est_lue(self):
