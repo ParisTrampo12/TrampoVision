@@ -62,6 +62,12 @@ export interface AnalysisOptions {
    * true; false keeps the landmarks as the pose model gave them (only the orientation is repaired), to see what the second reading is worth.
    */
   repairFrames?: boolean;
+  /**
+   * Read the flights as the factory retained it for the native chain and the naming of its jumps (tools/nommage, #103): a flight that runs
+   * into a hole is kept, one that free fall does not explain is not, and a body seen from the side keeps its center of mass. Default
+   * false: the app finds the same jumps as before.
+   */
+  nativeFlights?: boolean;
 }
 
 export const DEFAULT_ANALYSIS_OPTIONS: AnalysisOptions = {

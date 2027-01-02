@@ -58,14 +58,31 @@ La réponse donne **tous** les sauts que la chaîne voit, avec trois proposition
 - Le script ne lit que ce que la demande lui donne : aucune autre note du poste. Même demande, même réponse (graines fixées).
 - Un code de sortie non nul, ou plus de 30 min pour un appel, est un échec.
 
-Sur `main` depuis la fusion de #85 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
-l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra. L'appli en ligne, elle, garde ses règles : rien de
+Sur `main` depuis la fusion de #103 : le nommage retenu par la factory, décrit ci-dessous. Sans assez de notes dans la demande, les règles de
+l'appli (`scripts/nommage-regles.ts`), complétées par l'enchaînement entier du mode ultra, qui n'est lu que dans ce cas. L'appli en ligne, elle, garde ses règles : rien de
 ce dossier n'y est appelé.
+
+Les deux étages lisent les vols autrement que l'appli (`nativeFlights` de `src/analysis/types.ts`, allumé par `scripts/natif.ts`,
+`nommage-traits.ts` et `nommage-regles.ts`) : un vol qui passe dans un trou de la pose est gardé, un vol que la chute libre n'explique pas ne
+l'est pas, un corps vu de profil garde son centre de masse. L'option est éteinte par défaut : l'appli trouve les mêmes sauts qu'avant (#105).
 
 Avec assez de notes, `classifieur.py` donne à chaque figure possible d'un saut une valeur, et `serie.py` choisit la suite de figures : une
 figure part de la position (debout, assis, dos, ventre) où la précédente est arrivée. Cette position s'apprend des notes elles-mêmes, qui la
 disent, et de la posture du corps autour de chaque contact (`src/eval/bedPosture.ts` : tronc, cuisses, jambes, hauteur des hanches). Un
 enchaînement impossible coûte sans être interdit.
+
+Les notes montrent peu chaque salto. `synthese.py` en fabrique donc : un corps articulé saute, tourne et vrille devant une caméra, et ses points,
+abîmés comme la chaîne les lit, passent par les mêmes mesures que les vrais sauts. Le classifieur les apprend avec moins de poids que les notes
+(`POIDS_SYNTHESE`). Les figures fabriquées sont une liste écrite dans le code, sans lien avec les notes. Le tirage est fixé : ces
+sauts sont toujours les mêmes. Ils sont donc mesurés d'avance et livrés dans `synthese.npz` (des nombres calculés, rien d'une vidéo ni d'une
+note), avec l'empreinte du code qui les a produits. Quand ce code change (`synthese.py`, `serie.py`, `classifieur.py`, ou ce que
+`scripts/nommage-traits.ts` importe, textes affichés exceptés), `make nommage-test` échoue : `python tools/nommage/livraison.py` refait le
+fichier, à commiter. Entre-temps, `nommer.py` les mesure lui-même, une fois par code, et le dit.
+
+Chaque saut noté sert aussi une seconde fois, lu de la fin au début (`src/eval/backwards.ts`) : un salto arrière devient un salto avant, une
+arrivée assis devient un départ assis. Une figure que personne n'a notée ne s'apprend pas ainsi. Ces lectures sont gardées elles aussi.
+
+Un seul modèle note la figure entière, sur les mesures du saut et sur sa ressemblance à chaque saut noté.
 
 Les demi-vrilles se lisent aussi sur le tour du corps autour de sa longueur (`src/eval/bodyTurn.ts`) : la largeur des épaules et des hanches,
 avec son signe, dit s'il est de face ou de dos, le nez dit de quel côté. Le salto n'y change rien : tout est mesuré en travers du tronc.
@@ -96,6 +113,9 @@ reprennent. La pose est lue à la même cadence, et ses points avancent en ligne
 trois fois plus petit ou plus grand : un passant au fond, au pied de la toile. `amont.py` range aussi à la fin de ses poses (`nommage`) ce que
 `nommer.py` lit de chaque saut, avec l'empreinte du code qui l'a mesuré : `nommer.py` ne refait ce calcul que pour des poses venues
 d'ailleurs ou d'un autre code.
+
+Rien n'attend son tour : pendant que le détecteur lit encore, la pose lit d'avance, sur la moitié des processeurs, les images déjà sûres ;
+le plan final reprend ces poses et ne lit que le reste. Les poses rendues sont les mêmes que si tout se suivait.
 
 Les scripts Node des deux programmes sont assemblés une fois par `paquet.py` (sous `node_modules/.cache`, au nom de l'empreinte des
 sources) : ils démarrent en 0,2 s au lieu de 2 à 3.

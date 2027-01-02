@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from classifieur import MINIMUM, Classifieur, avec_constante, cote, nombre, paires, proposition, regresser, softmax, traits_video
+from classifieur import MINIMUM, Classifieur, avec_constante, cle, cote, nombre, paires, proposition, regresser, softmax, traits_video
 
 POSITIONS = ("debout", "assis", "dos", "ventre")
 CONTACT_S = 1.0  # contact le plus long entre deux sauts qui se suivent ; au-delà, l'athlète a pu se relever
@@ -90,12 +90,15 @@ def contacts(sauts: list[dict]) -> list[tuple[list[float], list[float]]]:
 class Contacts:
     """La position sur la toile, apprise de la posture autour du contact."""
 
-    def __init__(self, x: list[list[float]], y: list[str]):
-        self.classes, self.poids = sorted(set(y)), None
+    def __init__(self, x: list[list[float]], y: list[str], aides: list[tuple[list[float], str, float]] | None = None):
+        """`aides` : des contacts en plus (posture, position, poids), sans effet sur la fréquence des positions."""
+        aides = aides or []
+        self.classes, self.poids = sorted({*y, *(p for _, p, _ in aides)}), None
         self.part = {e: (y.count(e) + 0.5) / (len(y) + 2) for e in POSITIONS}
         if len(self.classes) > 1:
-            rangs = np.array([self.classes.index(v) for v in y])
-            self.poids = regresser(np.array(x), rangs, len(self.classes), RIDGE_CONTACT)
+            rangs = np.array([self.classes.index(v) for v in [*y, *(p for _, p, _ in aides)]])
+            compte = np.array([1.0] * len(y) + [c for _, _, c in aides])
+            self.poids = regresser(np.array([*x, *(a for a, _, _ in aides)]), rangs, len(self.classes), RIDGE_CONTACT, compte)
 
     def valeurs(self, x: list[float]) -> dict[str, float]:
         """Ce que vaut chaque position : sa log-probabilité, moins une part de ce que vaut sa fréquence seule."""
@@ -141,11 +144,47 @@ def decoder(sauts: list[dict], figures: list[dict[tuple, tuple[dict, float]]], m
     return sortie
 
 
-def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
-    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo."""
-    x, figures, vols, postures, positions = [], [], [], [], []
+AUTRE_SENS = {"front": "back", "back": "front", None: None}
+RETOURS = {"assis": "assis-debout", "dos": "dos-debout", "ventre": "ventre-debout"}
+RETOURS |= {f"demi-vrille-{a}": f"{a}-demi-vrille-debout" for a in RETOURS}
+RETOURS |= {b: a for a, b in RETOURS.items()}
+POIDS_ENVERS = 0.5  # d'un saut lu à l'envers, quand un saut noté vaut 1
+
+
+def a_l_envers(f: dict) -> dict:
+    """La figure que l'on voit quand la vidéo est lue de la fin au début : l'autre sens, et l'arrivée devient le départ."""
+    return {**f, "sens": AUTRE_SENS[f["sens"]], "simple": RETOURS.get(f["simple"], f["simple"])}
+
+
+def retournes(sauts: list[dict]) -> list[tuple[float, list[float], list[float], list[float]]]:
+    """(sommet dans la vidéo, traits, posture au départ, posture à l'arrivée) de chaque saut d'une série lue à l'envers."""
+    touches = contacts(sauts)
+    return [(s["endroitS"], lu, touches[i][1], touches[i + 1][0]) for i, (s, lu) in enumerate(zip(sauts, traits_video(sauts)))]
+
+
+POIDS_SYNTHESE = 0.5  # d'un saut de synthèse, quand un saut noté vaut 1
+
+
+def exemples(sauts: list[dict], notes: list[dict]) -> list[tuple[list[float], dict]]:
+    """(traits, figure) de chaque saut noté d'une série de synthèse."""
+    lus = traits_video(sauts)
+    return [(lus[j], notes[i]["figure"]) for i, j in paires([n["apexS"] for n in notes], [s["apexS"] for s in sauts])]
+
+
+def repondre(
+    demande: dict, mesures: dict[str, list[dict]], synthese: list[tuple[list[float], dict]] | None = None, envers: dict[str, list] | None = None
+) -> dict:
+    """La réponse du contrat (README.md) : `mesures` est ce que rend scripts/nommage-traits.ts, par vidéo. `synthese` : les exemples des
+    séries de synthese.py, pour le classifieur seul. `envers` : par vidéo d'apprentissage, ses sauts lus à l'envers (`retournes`)."""
+    x, figures, postures, positions, lus_a_l_envers = [], [], [], [], []
     for v in demande.get("apprentissage") or []:
         sauts = mesures.get(v["videoId"]) or []
+        retour = (envers or {}).get(v["videoId"]) or []
+        lus_a_l_envers += [
+            (retour[j], a_l_envers(v["sauts"][i]["figure"]))
+            for i, j in paires([n["apexS"] for n in v["sauts"]], [r[0] for r in retour])
+            if v["sauts"][i]["etat"] == "figure"
+        ]
         lus, touches = traits_video(sauts), contacts(sauts)
         for i, j in paires([n["apexS"] for n in v["sauts"]], [s["apexS"] for s in sauts]):
             if v["sauts"][i]["etat"] != "figure":
@@ -153,19 +192,23 @@ def repondre(demande: dict, mesures: dict[str, list[dict]]) -> dict:
             f = v["sauts"][i]["figure"]
             x.append(lus[j])
             figures.append(f)
-            vols.append(sauts[j]["vol"])
             if len(possibles := passages(f)) == 1:
                 postures += [touches[j][1], touches[j + 1][0]]
                 positions += possibles[0]
-    modele = Classifieur(x, figures, vols) if len(figures) >= MINIMUM else None
-    toile = Contacts(postures, positions)
+    aides = [(lu, f, POIDS_SYNTHESE) for lu, f in synthese or []]
+    # Un salto avant à l'envers n'est pas toujours une figure que les athlètes font : seules celles déjà notées s'apprennent ainsi.
+    notees = {cle(f) for f in figures}
+    aides += [(lu, f, POIDS_ENVERS) for (_, lu, _, _), f in lus_a_l_envers if cle(f) in notees]
+    modele = Classifieur(x, figures, aides) if len(figures) >= MINIMUM else None
+    seuls = [(r, possibles[0]) for r, f in lus_a_l_envers if len(possibles := passages(f)) == 1]
+    toile = Contacts(postures, positions, [(r[2 + k], bouts[k], POIDS_ENVERS) for r, bouts in seuls for k in (0, 1)])
     videos = {}
     for v in demande["videos"]:
         sauts = mesures.get(v["videoId"])
         if sauts is None:
             continue
         if modele:
-            valeurs = [modele.valeurs(t, [s["regles"], *s["ensemble"]], s["vol"]) for s, t in zip(sauts, traits_video(sauts))]
+            valeurs = modele.valeurs_de(traits_video(sauts), [[s["regles"], *s["ensemble"]] for s in sauts])
             noms = decoder(sauts, valeurs, toile)
         else:
             noms = [s["ensemble"] for s in sauts]

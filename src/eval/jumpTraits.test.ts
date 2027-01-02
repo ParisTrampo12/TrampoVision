@@ -3,7 +3,7 @@ import { computeAnalysis } from '../analysis/computeAnalysis';
 import { standingPose } from '../analysis/testPose';
 import { buildPoseSeriesSet, parsePoseSeries, toSeriesJson } from '../analysis/timeSeries';
 import type { PoseTrack } from '../analysis/types';
-import { jumpTraits, withTraits } from './jumpTraits';
+import { jumpTraits, jumpTraitsBackwards, withTraits } from './jumpTraits';
 
 const FPS = 25;
 
@@ -33,10 +33,29 @@ function series(): string {
   return toSeriesJson(buildPoseSeriesSet([{ result, track, videoId: 'v' }], info));
 }
 
+interface Jump {
+  apexS: number;
+  endroitS: number;
+  vol: unknown;
+  postures: { takeoff: number[][]; landing: number[][] };
+}
+
 describe('jumpTraits', () => {
+  it('finds the same jumps backwards, the last one first, a takeoff where there was a landing', () => {
+    const text = series();
+    const there = jumpTraits(text, 'v') as unknown as Jump[];
+    const back = (jumpTraitsBackwards(text, 'v') as unknown as Jump[]).reverse();
+    expect(back).toHaveLength(there.length);
+    back.forEach((jump, i) => {
+      expect(jump.endroitS).toBeCloseTo(there[i].apexS, 1);
+      expect(jump.vol).toBeNull();
+    });
+    expect(back[0].apexS).toBeGreaterThan(back[back.length - 1].apexS);
+  });
+
   it('keeps with the poses what naming reads of them, and the poses as they were', () => {
     const text = series();
-    const sauts = jumpTraits(text, 'v');
+    const sauts = jumpTraits(text, 'v', false);
     expect(sauts.length).toBeGreaterThan(0);
     const both = withTraits(text, 'v', 'mark');
     const { nommage, ...poses } = JSON.parse(both);
@@ -44,6 +63,6 @@ describe('jumpTraits', () => {
     expect(nommage).toEqual({ empreinte: 'mark', sauts: JSON.parse(JSON.stringify(sauts)) });
     expect(parsePoseSeries(both).track).toEqual(parsePoseSeries(text).track);
     // Read again from the written file: the same.
-    expect(jumpTraits(both, 'v')).toEqual(sauts);
+    expect(jumpTraits(both, 'v', false)).toEqual(sauts);
   });
 });

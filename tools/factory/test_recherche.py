@@ -1,6 +1,8 @@
 """Tests du researcher de la factory (#39) : quand une passe part, plafonds, verrou, arrêt après deux passes vides (stdlib seule)."""
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -57,6 +59,38 @@ def setUpModule():
         p = mock.patch.object(recherche.materiel, nom, return_value=None)
         p.start()
         unittest.addModuleCleanup(p.stop)
+
+
+@unittest.skipUnless(os.name == "nt", "tasklist : Windows seulement")
+class Vivant(unittest.TestCase):
+    """Le processus du verrou, lu de tasklist : un octet illisible ne plante pas, et un doute laisse la passe vivante (#105)."""
+
+    def lu(self, **reponse) -> bool:
+        with mock.patch.object(recherche.subprocess, "run", **reponse):
+            return recherche.vivant(4242)
+
+    def rendu(self, sortie: bytes | None, code: int = 0) -> bool:
+        return self.lu(return_value=subprocess.CompletedProcess([], code, sortie, b""))
+
+    def test_octets_illisibles_en_utf8(self):
+        self.assertTrue(self.rendu(b'"python.exe","4242","Console","1","12\xff345 Ko"\r\n'))
+        self.assertFalse(self.rendu("Information\u00a0: aucune tâche en service ne correspond aux critères spécifiés.\r\n".encode("cp850")))
+
+    def test_un_autre_programme_a_repris_le_numero(self):
+        self.assertFalse(self.rendu(b'"notepad.exe","4242","Console","1","12\xff345 Ko"\r\n'))
+
+    def test_un_doute_laisse_la_passe_vivante(self):
+        for sortie, code in ((None, 0), (b"", 0), (b"\r\n", 0), (b"Erreur\r\n", 1)):
+            with self.subTest(sortie=sortie, code=code):
+                self.assertTrue(self.rendu(sortie, code))
+        self.assertTrue(self.lu(side_effect=FileNotFoundError("tasklist")))
+
+    def test_vrai_tasklist_sous_utf8(self):
+        """Comme la commande qui plantait : python -X utf8, sur ce processus puis sur un numéro que personne n'a."""
+        code = "import os, recherche; print(recherche.vivant(os.getpid()), recherche.vivant(999999))"
+        dossier = Path(recherche.__file__).parent
+        sortie = subprocess.run([sys.executable, "-X", "utf8", "-c", code], cwd=dossier, capture_output=True, check=True).stdout
+        self.assertEqual(sortie.split(), [b"True", b"False"])
 
 
 class Decider(unittest.TestCase):

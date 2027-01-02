@@ -223,10 +223,15 @@ def demande(config: dict, r: dict, findings: Path, pretes: list[dict]) -> str:
 
 def vivant(pid: int) -> bool:
     """Le processus existe et c'est un python (un pid est réutilisé après un redémarrage). Jamais os.kill(pid, 0) sous
-    Windows : il y termine le processus."""
+    Windows : il y termine le processus. Une réponse absente ou en erreur laisse un doute : la passe est dite vivante."""
     if os.name == "nt":
-        sortie = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=False).stdout
-        return "python" in sortie.lower()
+        try:
+            # En octets : tasklist écrit dans la page de code du poste, que python -X utf8 ne sait pas lire.
+            lu = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, check=False)
+        except OSError:
+            return True
+        sortie = lu.stdout or b""
+        return lu.returncode != 0 or not sortie.strip() or b"python" in sortie.lower()
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

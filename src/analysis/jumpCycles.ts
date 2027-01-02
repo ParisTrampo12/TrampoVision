@@ -73,6 +73,18 @@ export interface JumpOptions {
    * (tours-extremites): the rotation decides the first skill of a routine and the turns of each flight.
    */
   endOrientationReachS: number;
+  /**
+   * A flight whose top was read but that runs into a hole (the athlete lost near the top, or before the landing) is kept with the end that
+   * was read, and gets the other one by symmetry (see `completeHalfFlights`). False: the peak next to the hole is not one, and the search
+   * for the lost end runs over the hole into the next jump. Factory experiment (vols-entiers).
+   */
+  flightsIntoHoles: boolean;
+  /**
+   * The time in the air and the height gained must go together, as free fall has it (`riseFromFlightTime`): a flight that rises by less
+   * than `minRiseM` when both are asked (their mean), or by less than this share of what its time asks for, is someone standing, walking
+   * or bouncing on the spot. Not applied to a clip in slow motion, whose times are not real ones. 0: nothing is dropped. Factory experiment (vols-physiques).
+   */
+  minFreeFallShare: number;
 }
 
 /**
@@ -86,7 +98,19 @@ export const DEFAULT_JUMP_OPTIONS: JumpOptions = {
   maxFlightS: 2.5,
   completeHalfFlights: true,
   endOrientationReachS: 0.3,
+  flightsIntoHoles: false,
+  minFreeFallShare: 0,
 };
+
+/** What `AnalysisOptions.nativeFlights` turns on: the native chain and the naming of its jumps read the flights this way, not the app. */
+export const NATIVE_JUMP_OPTIONS: Partial<JumpOptions> = { flightsIntoHoles: true, minFreeFallShare: 1 / 3 };
+
+/** A flight goes up as long as it comes down: with a hole on its way, a side this many times longer than the other ran into the next jump. */
+const LOPSIDED = 1.5;
+/** An end this close to a hole is where the reading stops, not where the flight does, seconds. */
+const AT_HOLE_S = 0.12;
+/** Samples read past the top, at least, for a peak next to a hole: the curve did turn down. */
+const PAST_TOP = 2;
 
 /** An end's orientation drawn from inside the flight needs this many samples across this much time; else only a near one is held. */
 const END_FIT_MIN_SAMPLES = 3;
@@ -145,7 +169,7 @@ const MIN_CONTACT_S = 0.1;
  * missing end is as far from the apex as the end that was seen. Only with a fitted apex of plausible gravity (a parabola through the
  * flight: the apex time is then known between frames), a flight no longer than `maxFlightS`, and the new end `MIN_CONTACT_S` at
  * least after the clip's first data or the landing of the jump before (before the clip's last data or the takeoff of the jump
- * after); a jump next to it that lacks that end leaves the flight as it was. The rotation is measured when the orientation is known at the new end. The time on the bed between two
+ * after); a jump next to it that lacks that end leaves the flight as it was, unless `intoHoles` puts that end where symmetry says. The rotation is measured when the orientation is known at the new end. The time on the bed between two
  * flights stays as it was read; only the side that was not seen is drawn by the physics.
  */
 export function completeHalfFlights(
@@ -153,12 +177,18 @@ export function completeHalfFlights(
   input: JumpInput,
   maxFlightS: number,
   endOrientationReachS = 0,
+  intoHoles = false,
 ): void {
   const { time, height, x, orientation } = input;
   const first = time[Math.max(0, height.findIndex(Number.isFinite))];
   let lastIndex = height.length - 1;
   while (lastIndex > 0 && !Number.isFinite(height[lastIndex])) lastIndex--;
   const last = time[lastIndex];
+  // The near end of the jump next to it: as read, else where symmetry would put it (both ends next to the same hole).
+  const mirrored = (c: JumpCycle, near: number | null, far: number | null) =>
+    near ?? (intoHoles && far !== null ? 2 * c.apexTimeS - far : null);
+  const landingOf = (c: JumpCycle) => mirrored(c, c.landingTimeS, c.takeoffTimeS);
+  const takeoffOf = (c: JumpCycle) => mirrored(c, c.takeoffTimeS, c.landingTimeS);
   cycles.forEach((c, k) => {
     if (c.complete || (c.takeoffTimeS === null) === (c.landingTimeS === null)) return;
     // The apex time of a fit whose gravity is not plausible (detectJumps falls back to g then) is not trusted either.
@@ -171,11 +201,11 @@ export function completeHalfFlights(
     let takeoffTimeS = c.takeoffTimeS;
     let landingTimeS = c.landingTimeS;
     if (takeoffTimeS === null) {
-      const prevLanding = k > 0 ? cycles[k - 1].landingTimeS : first;
+      const prevLanding = k > 0 ? landingOf(cycles[k - 1]) : first;
       takeoffTimeS = c.apexTimeS - half;
       if (prevLanding === null || takeoffTimeS < prevLanding + MIN_CONTACT_S) return;
     } else {
-      const nextTakeoff = k < cycles.length - 1 ? cycles[k + 1].takeoffTimeS : last;
+      const nextTakeoff = k < cycles.length - 1 ? takeoffOf(cycles[k + 1]) : last;
       landingTimeS = c.apexTimeS + half;
       if (nextTakeoff === null || landingTimeS > nextTakeoff - MIN_CONTACT_S) return;
     }
@@ -381,6 +411,33 @@ function refineBoundary(
   return best ? { time: best.time, height: best.height, vy: best.vy } : null;
 }
 
+/**
+ * The tops next to a hole: the height falls by `minRise` at least on the side that was read, and only starts to on the other before the
+ * athlete is lost. `side` is where the hole is. `findPeaks` leaves them out: it asks for the whole fall on both sides.
+ */
+function topsByHoles(height: Float64Array, minRise: number): { apex: number; side: 'before' | 'after' }[] {
+  const first = height.findIndex(Number.isFinite);
+  let last = height.length - 1;
+  while (last > 0 && !Number.isFinite(height[last])) last--;
+  /** How far the height falls from `a` going `dir`, how many samples were read on the way, and whether a hole stopped it. */
+  const fall = (a: number, dir: 1 | -1) => {
+    let low = height[a];
+    let i = a + dir;
+    for (; i >= first && i <= last && height[i] <= height[a]; i += dir) low = Math.min(low, height[i]);
+    return { by: height[a] - low, read: Math.abs(i - a) - 1, hole: i > first && i < last && Number.isNaN(height[i]) };
+  };
+  const tops: { apex: number; side: 'before' | 'after' }[] = [];
+  for (let a = Math.max(first, 0); a <= last; a++) {
+    if (!Number.isFinite(height[a]) || height[a - 1] === height[a]) continue;
+    const [before, after] = [fall(a, -1), fall(a, 1)];
+    if (after.hole && after.by < minRise && after.read >= PAST_TOP && before.by >= minRise)
+      tops.push({ apex: a, side: 'after' });
+    if (before.hole && before.by < minRise && before.read >= PAST_TOP && after.by >= minRise)
+      tops.push({ apex: a, side: 'before' });
+  }
+  return tops;
+}
+
 /** Linear interpolation of a series at a fractional time; null if either neighbour is missing. */
 function interpolateAt(time: Float64Array, series: Float64Array, t: number): number | null {
   const n = time.length;
@@ -422,9 +479,14 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
 
   // A peak inside a known flight is that flight; the others (before the first contact, after the last) stay as they are found.
   const knownAt = (t: number) => known.some((f) => t >= f.fromS && t <= f.toS);
-  const apexes = findPeaks(height, o.minRiseM, Math.max(1, Math.round(o.minApexSeparationS * fps))).filter(
-    (a) => !knownAt(time[a]),
+  const apart = Math.max(1, Math.round(o.minApexSeparationS * fps));
+  const peaks = findPeaks(height, o.minRiseM, apart).filter((a) => !knownAt(time[a]));
+  const byHole = new Map(
+    (o.flightsIntoHoles && !known.length ? topsByHoles(height, o.minRiseM) : [])
+      .filter(({ apex }) => peaks.every((a) => Math.abs(a - apex) >= apart))
+      .map(({ apex, side }) => [apex, side]),
   );
+  const apexes = [...peaks, ...byHole.keys()].sort((a, b) => a - b);
   const firstFinite = height.findIndex(Number.isFinite);
   // Half of the longest flight, in samples: a takeoff or a landing is never further than that from the apex.
   const reach = Math.round(0.5 * o.maxFlightS * fps);
@@ -435,6 +497,10 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
     takeoff: number | null;
     landing: number | null;
     known?: KnownFlight;
+    /** One end was lost in a hole: the flight counts only if symmetry gives it back. */
+    half?: boolean;
+    /** The doubtful end as it was read: it stays if symmetry cannot do better. */
+    read?: { takeoff: number; landing: number };
   }
   const between = (a: number, from: number, to: number): Coarse => {
     const valleyBefore = argExtreme(height, from, a, 'min');
@@ -457,10 +523,32 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
     }
     return [from, to];
   };
-  const wide = apexes.map((a, k) => between(a, ...(span(k) as [number, number])));
+  const atHole = Math.round(AT_HOLE_S * fps);
+  const holeIn = (from: number, to: number) => {
+    for (let i = from; i <= to; i++) if (!Number.isFinite(height[i])) return true;
+    return false;
+  };
+  const wide = apexes.map((a, k): Coarse => {
+    const c = between(a, ...(span(k) as [number, number]));
+    const side = byHole.get(a);
+    if (side) return { ...c, [side === 'after' ? 'landing' : 'takeoff']: null, half: true };
+    if (!o.flightsIntoHoles || c.takeoff === null || c.landing === null) return c;
+    const [up, down] = [a - c.takeoff, c.landing - a];
+    const read = { takeoff: c.takeoff, landing: c.landing };
+    // The long side ran over a hole into the next jump, or the short one stops at a hole, before the bed.
+    if (down > LOPSIDED * up) {
+      if (holeIn(a, c.landing)) return { ...c, landing: null, half: true, read };
+      if (holeIn(Math.max(0, c.takeoff - atHole), c.takeoff)) return { ...c, takeoff: null, half: true, read };
+    } else if (up > LOPSIDED * down) {
+      if (holeIn(c.takeoff, a)) return { ...c, takeoff: null, half: true, read };
+      if (holeIn(c.landing, Math.min(n - 1, c.landing + atHole))) return { ...c, landing: null, half: true, read };
+    }
+    return c;
+  });
   const flightOf = (c: Coarse) => (c.takeoff === null || c.landing === null ? null : time[c.landing] - time[c.takeoff]);
   const flights = wide.map(flightOf).filter((f) => f !== null);
   const capped = !flights.length || median(flights) <= o.maxFlightS;
+  const realTime = !flights.length || median(flights) <= DEFAULT_JUMP_OPTIONS.maxFlightS;
   const found: Coarse[] = wide.flatMap((c, k) => {
     const flightS = flightOf(c);
     if (!capped || flightS === null || flightS <= o.maxFlightS) return [c];
@@ -478,7 +566,8 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
       takeoff = near.takeoff;
       landing = near.landing;
     }
-    return takeoff === null || landing === null ? [] : [{ apex: a, takeoff, landing }];
+    if (takeoff !== null && landing !== null) return [{ apex: a, takeoff, landing }];
+    return o.flightsIntoHoles && takeoff !== landing ? [{ apex: a, takeoff, landing, half: true }] : [];
   });
   const given = known.flatMap((f): Coarse[] => {
     const [from, to] = [nearestIndex(time, f.fromS), nearestIndex(time, f.toS)];
@@ -506,7 +595,7 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
   const coarse = [...found, ...given].sort((a, b) => a.apex - b.apex);
 
   // Pass 2: free-fall fit, refined events and metrics.
-  const measured: JumpCycle[] = coarse.map((c, k) => {
+  const measure = (c: Coarse, k: number): JumpCycle => {
     const a = c.apex;
     const tA0 = time[a];
     const toTakeoff = c.takeoff === null ? a * dt : tA0 - time[c.takeoff];
@@ -612,11 +701,24 @@ export function detectJumps(input: JumpInput, options: Partial<JumpOptions> = {}
       impliedGravityMps2: flight ? flight.g : null,
       complete: both,
     };
+  };
+  const measured = coarse.map(measure);
+  if (o.completeHalfFlights)
+    completeHalfFlights(measured, input, o.maxFlightS, o.endOrientationReachS, o.flightsIntoHoles);
+  coarse.forEach((c, k) => {
+    if (c.read && !measured[k].complete) measured[k] = measure({ ...c, ...c.read }, k);
   });
-  if (o.completeHalfFlights) completeHalfFlights(measured, input, o.maxFlightS, o.endOrientationReachS);
+  const fallsFreely = ({ flightTimeS, riseM }: JumpCycle) => {
+    const asked = riseFromFlightTime(flightTimeS);
+    if (!(o.minFreeFallShare > 0) || asked === null) return true;
+    const seen = riseM ?? asked;
+    return (asked + seen) / 2 >= o.minRiseM && seen >= o.minFreeFallShare * asked;
+  };
   // A flight longer than a person can make, even searched near its apex, is not one.
   const cycles = measured
     .filter((c, k) => coarse[k].known || !capped || c.flightTimeS === null || c.flightTimeS <= o.maxFlightS)
+    .filter((c) => c.complete || !coarse[c.index].half)
+    .filter((c) => coarse[c.index].known || !realTime || fallsFreely(c))
     .map((c, index) => ({ ...c, index }));
 
   // Per-sample labels.

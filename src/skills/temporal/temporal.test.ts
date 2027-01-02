@@ -10,7 +10,7 @@ import { mannequinRoutine, type MannequinJump } from '../testMannequin';
 import { temporalClassifier } from './classifier';
 import { dtw } from './dtw';
 import { modelReferences, modelSignature } from './prototypes';
-import { buildSignature } from './signature';
+import { CHANNELS, buildSignature } from './signature';
 
 const cfg = DEFAULT_SKILL_CONFIG;
 const opts = {
@@ -46,6 +46,41 @@ describe('dynamic time warping', () => {
     const double = dtw(a, modelSignature(elementById('back-2s-0t-tuck')!, 32), opts).distance;
     expect(aligned).toBeLessThan(0.7);
     expect(double).toBeGreaterThan(aligned * 3);
+  });
+
+  it('finds the cheapest path of all, gaps in the signatures included', () => {
+    const gaps = modelSignature(elementById('back-1s-1t-straight')!, 16);
+    gaps.channels.hip[5] = gaps.channels.twist[9] = NaN;
+    const other = modelSignature(elementById('front-1s-0t-pike')!, 16);
+    const o = { ...opts, endWeight: 0 };
+    const use = CHANNELS.filter(
+      (c) => gaps.channels[c].some(Number.isFinite) && other.channels[c].some(Number.isFinite),
+    );
+    const wSum = use.reduce((s, c) => s + o.weights[c], 0);
+    const band = Math.max(1, Math.round(o.bandFraction * 16));
+    const pair = (i: number, j: number) =>
+      use.reduce((s, c) => {
+        const d = (gaps.channels[c][i] - other.channels[c][j]) / o.sigma[c];
+        return Number.isFinite(d) ? s + (o.weights[c] * d * d) / wSum : s;
+      }, 0) +
+      (o.warpPenalty * Math.abs(i - j)) / 15;
+    // The definition, written as it reads: the cost of a pair and of the cheapest way to it.
+    const known = new Map<number, number>();
+    const cheapest = (i: number, j: number): number => {
+      if (i < 0 || j < 0 || Math.abs(i - j) > band) return Infinity;
+      const key = i * 16 + j;
+      if (!known.has(key))
+        known.set(
+          key,
+          pair(i, j) + (key ? Math.min(cheapest(i - 1, j), cheapest(i, j - 1), cheapest(i - 1, j - 1)) : 0),
+        );
+      return known.get(key)!;
+    };
+    const { distance, path } = dtw(gaps, other, o);
+    expect(path[0]).toEqual([0, 0]);
+    expect(path.at(-1)).toEqual([15, 15]);
+    expect(distance ** 2 * path.length).toBeCloseTo(cheapest(15, 15), 9);
+    expect(path.reduce((s, [i, j]) => s + pair(i, j), 0)).toBeCloseTo(cheapest(15, 15), 9);
   });
 
   it('tells a full twist from a half twist and from none', () => {

@@ -47,35 +47,38 @@ export function stridesOf(fps: number): { first: number; fine: number } {
 const middle = (b: PersonBox): Keypoint[] =>
   Array.from({ length: LANDMARK_COUNT }, () => ({ x: (b.x1 + b.x2) / 2, y: (b.y1 + b.y2) / 2, visibility: 1 }));
 
-/** The camera's cumulative move at each picture, measured on what is not a person. `grays`: the pictures one after the other, 0 to 1. */
-export function cameraPath(
-  grays: Float32Array,
-  size: { width: number; height: number },
-  boxes: readonly (readonly PersonBox[])[],
-  clip: Clip,
-): { x: number; y: number }[] {
+/**
+ * The camera's cumulative move, measured on what is not a person, one picture after the other: `see` takes a gray picture (0 to 1) and its
+ * people, null where the detector left it out. So it is known as soon as the detector is done with the last one.
+ */
+export function cameraFollower(size: { width: number; height: number }, clip: Pick<Clip, 'width' | 'height'>) {
   const { width, height } = size;
   const scale = clip.width / width;
   const motion = new CameraMotion(width, height, DEFAULT_MOTION_CONFIG);
   const mask = new Float32Array(width * height);
   const at = { x: 0, y: 0 };
-  const path = boxes.map((here, i) => {
+  const path: { x: number; y: number }[] = [];
+  /** The people of the last picture the detector read: in one it left out, they still hide their place from the measure. */
+  let known: readonly PersonBox[] = [];
+  const see = (gray: Float32Array, boxes: readonly PersonBox[] | null) => {
+    const before = known;
+    known = boxes ?? known;
     mask.fill(0);
-    for (const box of [...(boxes[i - 1] ?? []), ...here]) {
+    for (const box of [...before, ...known]) {
       const x1 = Math.max(0, Math.floor(box.x1 / scale) - 1);
       const x2 = Math.min(width - 1, Math.ceil(box.x2 / scale) + 1);
       const y1 = Math.max(0, Math.floor(box.y1 / scale) - 1);
       const y2 = Math.min(height - 1, Math.ceil(box.y2 / scale) + 1);
       for (let y = y1; y <= y2; y++) mask.fill(1, y * width + x1, y * width + x2 + 1);
     }
-    const step = motion.step(grays.subarray(i * width * height, (i + 1) * width * height), mask);
+    const step = motion.step(gray, mask);
     if (step?.ok) {
       at.x += step.dx * scale;
       at.y += step.dy * scale;
     }
-    return { ...at };
-  });
-  return smoothCamera(path, CAMERA_MAX_STEP * clip.height);
+    path.push({ ...at });
+  };
+  return { see, path: () => smoothCamera(path, CAMERA_MAX_STEP * clip.height) };
 }
 
 /** A frame to read (on the clip's grid) and the box the athlete is in; `guessed`: between two sightings, somebody else may be there. */

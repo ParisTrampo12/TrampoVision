@@ -27,7 +27,7 @@ const { videos } = JSON.parse(readFileSync(demande, 'utf8')) as { videos: { vide
 const out: Record<string, { sauts: { apexS: number; propositions: object[] }[] }> = {};
 for (const { videoId, poses } of videos) {
   try {
-    const { records, track, result } = seriesRecords(readFileSync(poses, 'utf8'), videoId);
+    const { records, track, result } = seriesRecords(readFileSync(poses, 'utf8'), videoId, true);
     const routine = routineOfTrack(track, result);
     out[videoId] = {
       sauts: records.map((r) => {

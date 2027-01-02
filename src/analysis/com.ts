@@ -72,11 +72,28 @@ export interface ComEstimate extends Point {
   coverage: number;
 }
 
+const known = (p: Point | undefined) => !!p && Number.isFinite(p.x) && Number.isFinite(p.y);
+/** The same landmark on the other side of the body: MediaPipe numbers them in pairs from the ears down, left first. */
+const twin = (k: number) => (k < LM.L_EAR ? k : k % 2 ? k + 1 : k - 1);
+
+/**
+ * A body seen from the side hides its far shoulder and hip: without them the trunk, almost half of the mass, has no place. When each of the
+ * two pairs has one joint left, every hidden landmark is taken to be where its twin is, which is what the picture shows. Null when the
+ * trunk is whole, or not there at all.
+ */
+function seenFromTheSide(pts: Point[]): Point[] | null {
+  const whole = [...SHOULDERS, ...HIPS].every((k) => known(pts[k]));
+  if (whole || ![SHOULDERS, HIPS].every((pair) => pair.some((k) => known(pts[k])))) return null;
+  return pts.map((p, k) => (known(p) ? p : (pts[twin(k)] ?? p)));
+}
+
 /**
  * Weighted average of the segment centers. Segments with missing landmarks are dropped and the
- * remaining weights renormalized; `coverage` tells how much mass was actually used.
+ * remaining weights renormalized; `coverage` tells how much mass was actually used. `sideView`: a body seen from the side keeps its trunk
+ * (`seenFromTheSide`), for the native chain only (`AnalysisOptions.nativeFlights`).
  */
-export function estimateCom(pts: Point[]): ComEstimate | null {
+export function estimateCom(points: Point[], sideView = false): ComEstimate | null {
+  const pts = (sideView ? seenFromTheSide(points) : null) ?? points;
   let sx = 0;
   let sy = 0;
   let mass = 0;

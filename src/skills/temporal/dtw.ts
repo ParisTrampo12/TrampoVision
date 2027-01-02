@@ -48,44 +48,52 @@ export function dtw(a: MovementSignature, b: MovementSignature, o: DtwOptions): 
   const wSum = use.reduce((s, u) => s + u.w, 0);
   const band = Math.max(1, Math.round(o.bandFraction * Math.max(n, m)));
 
-  const local = (i: number, j: number): number => {
-    let s = 0;
-    for (const { c, w } of use) {
-      const x = a.channels[c][i];
-      const y = b.channels[c][j];
-      if (Number.isFinite(x) && Number.isFinite(y)) s += (w * ((x - y) / o.sigma[c]) ** 2) / wSum;
-    }
-    return s + o.warpPenalty * Math.abs(i / (n - 1) - j / (m - 1));
-  };
-
-  const cost = Array.from({ length: n }, () => new Float64Array(m).fill(Infinity));
-  const len = Array.from({ length: n }, () => new Uint16Array(m));
-  for (let i = 0; i < n; i++) {
-    for (let j = Math.max(0, i - band); j <= Math.min(m - 1, i + band); j++) {
-      const c = local(i, j);
-      if (i === 0 && j === 0) {
-        cost[0][0] = c;
-        len[0][0] = 1;
-        continue;
-      }
-      const options: [number, number][] = [];
-      if (i > 0) options.push([i - 1, j]);
-      if (j > 0) options.push([i, j - 1]);
-      if (i > 0 && j > 0) options.push([i - 1, j - 1]);
-      let best = Infinity;
-      let from: [number, number] = [0, 0];
-      for (const [pi, pj] of options)
-        if (cost[pi][pj] < best) {
-          best = cost[pi][pj];
-          from = [pi, pj];
-        }
-      if (best < Infinity) {
-        cost[i][j] = best + c;
-        len[i][j] = len[from[0]][from[1]] + 1;
+  // Flat arrays, one channel after the other: this runs for every jump against every element of the table. `local` is the cost of each
+  // pair, `cost` and `len` the best path to it, both read at [i * m + j].
+  const local = new Float64Array(n * m);
+  for (const { c, w } of use) {
+    const xs = a.channels[c];
+    const ys = b.channels[c];
+    const sigma = o.sigma[c];
+    for (let i = 0; i < n; i++) {
+      const x = xs[i];
+      if (!Number.isFinite(x)) continue;
+      const last = Math.min(m - 1, i + band);
+      for (let j = Math.max(0, i - band); j <= last; j++) {
+        const y = ys[j];
+        if (!Number.isFinite(y)) continue;
+        const d = (x - y) / sigma;
+        local[i * m + j] += (w * (d * d)) / wSum;
       }
     }
   }
-  if (!Number.isFinite(cost[n - 1][m - 1])) return { distance: Infinity, path: [], perChannel };
+
+  const cost = new Float64Array(n * m).fill(Infinity);
+  const len = new Uint16Array(n * m);
+  for (let i = 0; i < n; i++) {
+    const last = Math.min(m - 1, i + band);
+    for (let j = Math.max(0, i - band); j <= last; j++) {
+      const at = i * m + j;
+      const c = local[at] + o.warpPenalty * Math.abs(i / (n - 1) - j / (m - 1));
+      if (at === 0) {
+        cost[0] = c;
+        len[0] = 1;
+        continue;
+      }
+      // On a tie, the first of these wins: the sample before in a, in b, in both.
+      let best = Infinity;
+      let from = 0;
+      if (i > 0 && cost[at - m] < best) best = cost[(from = at - m)];
+      if (j > 0 && cost[at - 1] < best) best = cost[(from = at - 1)];
+      if (i > 0 && j > 0 && cost[at - m - 1] < best) best = cost[(from = at - m - 1)];
+      if (best < Infinity) {
+        cost[at] = best + c;
+        len[at] = len[from] + 1;
+      }
+    }
+  }
+  const total = cost[n * m - 1];
+  if (!Number.isFinite(total)) return { distance: Infinity, path: [], perChannel };
 
   // Walk back along the cheapest predecessors.
   const path: [number, number][] = [[n - 1, m - 1]];
@@ -95,7 +103,7 @@ export function dtw(a: MovementSignature, b: MovementSignature, o: DtwOptions): 
     if (i > 0 && j > 0) cand.push([i - 1, j - 1]);
     if (i > 0) cand.push([i - 1, j]);
     if (j > 0) cand.push([i, j - 1]);
-    [i, j] = cand.reduce((best, p) => (cost[p[0]][p[1]] < cost[best[0]][best[1]] ? p : best));
+    [i, j] = cand.reduce((best, p) => (cost[p[0] * m + p[1]] < cost[best[0] * m + best[1]] ? p : best));
     path.push([i, j]);
   }
   path.reverse();
@@ -128,7 +136,7 @@ export function dtw(a: MovementSignature, b: MovementSignature, o: DtwOptions): 
         ((x - target) / (c === 'somersault' && x < target ? o.endSigma * (o.endUnderFactor ?? 1) : o.endSigma)) ** 2;
     }
   }
-  return { distance: Math.sqrt(cost[n - 1][m - 1] / len[n - 1][m - 1] + o.endWeight * end), path, perChannel };
+  return { distance: Math.sqrt(total / len[n * m - 1] + o.endWeight * end), path, perChannel };
 }
 
 /** The second signature's channel put on the first one's time axis along a DTW path (the mean of the samples matched to each). */
