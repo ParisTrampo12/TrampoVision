@@ -54,6 +54,25 @@ class TestSerie(unittest.TestCase):
         noms = serie.decoder([touche(1), touche(6)], doutes, SANS_POSTURE)
         self.assertEqual([n[0]["figure_simple"] for n in noms], [None, "assis-debout"])
 
+    def test_le_genre_d_avant_et_celui_d_apres_departagent(self):
+        # Les notes : des sauts droits d'élan, puis des saltos à la suite. Entre deux saltos, un saut qui hésite en est un ; entre deux droits, non.
+        salto = figure(4, "back")
+        notes = [{"apexS": 1.5 * i, "etat": "figure", "figure": f} for i, f in enumerate([TENDU] * 6 + [salto] * 6)]
+        suites = serie.suites_de_genres([{"sauts": notes}] * 4)
+        self.assertGreater(suites["droit", "droit"], 0)
+        self.assertLess(suites["salto", "droit"], 0)
+        doute, sur_droit, sur_salto = valeurs((TENDU, 0.0), (salto, 0.0)), valeurs((TENDU, 0.0)), valeurs((salto, 0.0))
+        sauts = [touche(t) for t in (1, 2.5, 4)]
+        milieu = lambda *autour: serie.decoder(sauts, [autour[0], doute, autour[1]], SANS_POSTURE, suites)[1][0]["somersaults"]  # noqa: E731
+        self.assertEqual((milieu(sur_salto, sur_salto), milieu(sur_droit, sur_droit)), (1, 0))
+
+    def test_sans_notes_l_ordre_des_genres_ne_compte_pas(self):
+        self.assertEqual(set(serie.suites_de_genres([]).values()), {0.0})
+        # Un saut raté entre deux figures, ou un long repos : elles ne se suivent pas.
+        rate, loin = {"apexS": 2, "etat": "rate"}, {"apexS": 9, "etat": "figure", "figure": TENDU}
+        notes = [{"apexS": 1, "etat": "figure", "figure": TENDU}, rate, {"apexS": 3, "etat": "figure", "figure": TENDU}, loin]
+        self.assertEqual(set(serie.suites_de_genres([{"sauts": notes}]).values()), {0.0})
+
     def test_un_enchainement_impossible_reste_possible(self):
         doutes = [valeurs((TENDU, 0.0), (ASSIS, -9.0)), valeurs((DEBOUT, 0.0), (TENDU, -9.0))]
         noms = serie.decoder([touche(1), touche(2.5)], doutes, SANS_POSTURE)
