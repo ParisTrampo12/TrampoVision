@@ -4,11 +4,16 @@ Quatre positions sur la toile : debout, assis, dos, ventre. Les notes d'apprenti
 régression apprend à la reconnaître à la posture du corps juste avant, pendant et juste après le contact (src/eval/bedPosture.ts). La suite
 de figures retenue est celle qui va le mieux à la fois avec chaque saut, avec chaque contact, et d'un saut au suivant (programmation
 dynamique, exacte). Un enchaînement impossible coûte sans être interdit : un saut a pu être manqué ou mal noté.
+
+La suite des genres compte aussi un peu : après un saut droit d'élan vient souvent un autre saut droit, au milieu d'une série presque jamais. Ce
+que les notes d'apprentissage montrent de ces suites s'ajoute à ce que chaque saut dit de lui-même.
 """
 
 from __future__ import annotations
 
 import math
+from collections import Counter
+from itertools import product
 
 import numpy as np
 from classifieur import MINIMUM, Classifieur, avec_constante, cle, cote, nombre, paires, proposition, regresser, softmax, traits_video
@@ -39,6 +44,9 @@ SIMPLES = {  # (départ, arrivée) des figures simples du site
     "ventre-demi-vrille-debout": ("ventre", "debout"),
     "ecart": ("debout", "debout"),
 }
+GENRES = ("droit", "forme", "vrille", "simple", "salto")
+POIDS_GENRES = 0.6  # de ce que vaut un genre après un autre
+LISSAGE = 5.0  # suites ajoutées à celles des notes, comme si l'ordre ne comptait pas : sans notes, aucun effet
 AUTRE_FACE = {"dos": "ventre", "ventre": "dos"}
 
 
@@ -63,6 +71,30 @@ def passages(f: dict) -> list[tuple[str, str]]:
 def se_suivent(a: dict, b: dict) -> bool:
     fin, debut = a["traits"]["timing"].get("landingTimeS"), b["traits"]["timing"].get("takeoffTimeS")
     return debut - fin < CONTACT_S if fin is not None and debut is not None else b["apexS"] - a["apexS"] < ECART_S
+
+
+def genre(f: dict) -> str:
+    if f["simple"]:
+        return "simple"
+    if (f["quarts"] or 0) >= 3:
+        return "salto"
+    if f["demi"]:
+        return "vrille"
+    return "droit" if f["position"] == "straight" else "forme"
+
+
+def suites_de_genres(videos: list[dict]) -> dict[tuple[str, str], float]:
+    """Ce que vaut le genre b juste après le genre a, d'après les notes : le logarithme de sa fréquence après a sur sa fréquence partout. Deux notes
+    séparées par un saut raté ou partagé, ou trop éloignées, ne disent rien."""
+    vues: Counter = Counter()
+    for v in videos:
+        sauts = sorted(v["sauts"], key=lambda n: n["apexS"])
+        for a, b in zip(sauts, sauts[1:]):
+            if a["etat"] == b["etat"] == "figure" and b["apexS"] - a["apexS"] < ECART_S:
+                vues[genre(a["figure"]), genre(b["figure"])] += 1
+    apres = {b: (sum(vues[a, b] for a in GENRES) + 1) / (sum(vues.values()) + len(GENRES)) for b in GENRES}
+    total = {a: sum(vues[a, b] for b in GENRES) for a in GENRES}
+    return {(a, b): POIDS_GENRES * math.log((vues[a, b] / apres[b] + LISSAGE) / (total[a] + LISSAGE)) for a, b in product(GENRES, GENRES)}
 
 
 def posture(saut: dict | None, bout: str) -> list[float]:
@@ -108,33 +140,48 @@ class Contacts:
         return {e: POIDS_CONTACT * (math.log(max(PLANCHER, p.get(e, 0.0))) - RARETE * math.log(self.part[e])) for e in POSITIONS}
 
 
-def relier(m: dict[str, float], suivent: bool) -> dict[str, float]:
-    """Ce que vaut chaque position de l'autre côté d'un contact. Deux sauts qui ne se suivent pas : on ne sait rien de l'un à l'autre."""
-    haut = max(m.values())
-    return {e: max(v, haut - RUPTURE) if suivent else haut for e, v in m.items()}
+Etat = tuple[str, str]  # position sur la toile, genre de la figure d'un côté du contact
+ETATS = tuple(product(POSITIONS, GENRES))
 
 
-def decoder(sauts: list[dict], figures: list[dict[tuple, tuple[dict, float]]], modele: Contacts) -> list[list[dict]]:
+def relier(m: dict[Etat, float], suivent: bool, suites: dict[tuple[str, str], float]) -> dict[Etat, float]:
+    """Ce que vaut chaque état de l'autre côté d'un contact : `suites` donne ce que vaut le genre de ce côté-ci avec celui de l'autre. Deux sauts
+    qui ne se suivent pas : on ne sait rien de l'un à l'autre."""
+    if not suivent:
+        return dict.fromkeys(ETATS, max(m.values()))
+    sortie = {}
+    for g in GENRES:
+        ici = {e: max(m[e, h] + suites[h, g] for h in GENRES) for e in POSITIONS}
+        haut = max(ici.values())
+        sortie |= {(e, g): max(v, haut - RUPTURE) for e, v in ici.items()}
+    return sortie
+
+
+def decoder(
+    sauts: list[dict], figures: list[dict[tuple, tuple[dict, float]]], modele: Contacts, suites: dict[tuple[str, str], float] | None = None
+) -> list[list[dict]]:
     """Les trois meilleures figures de chaque saut, chacune notée par la meilleure série qui la contient. `figures` : par saut,
-    {clé: (figure, valeur)}."""
+    {clé: (figure, valeur)}. `suites` : `suites_de_genres` ; sans elles, l'ordre des genres ne compte pas."""
+    suites = suites or dict.fromkeys(product(GENRES, GENRES), 0.0)
+    a_rebours = {(b, a): v for (a, b), v in suites.items()}
     n, lus = len(sauts), contacts(sauts)
     arcs = []
     for i, possibles in enumerate(figures):
         depart, arrivee = modele.valeurs(lus[i][1]), modele.valeurs(lus[i + 1][0])
-        arcs.append([(k, a, b, v + depart[a] + arrivee[b]) for k, (f, v) in possibles.items() for a, b in passages(f)])
+        arcs.append([(k, (a, g), (b, g), v + depart[a] + arrivee[b]) for k, (f, v) in possibles.items() for g in [genre(f)] for a, b in passages(f)])
     suivent = [se_suivent(a, b) for a, b in zip(sauts, sauts[1:])]
-    zero, rien = dict.fromkeys(POSITIONS, 0.0), dict.fromkeys(POSITIONS, -math.inf)
+    zero, rien = dict.fromkeys(ETATS, 0.0), dict.fromkeys(ETATS, -math.inf)
     avant, apres = [zero], [zero] * (n + 1)
     for i in range(n):
         m = dict(rien)
         for _, a, b, v in arcs[i]:
             m[b] = max(m[b], avant[i][a] + v)
-        avant.append(relier(m, i + 1 < n and suivent[i]))
+        avant.append(relier(m, i + 1 < n and suivent[i], suites))
     for i in range(n - 1, -1, -1):
         m = dict(rien)
         for _, a, b, v in arcs[i]:
             m[a] = max(m[a], apres[i + 1][b] + v)
-        apres[i] = relier(m, i > 0 and suivent[i - 1])
+        apres[i] = relier(m, i > 0 and suivent[i - 1], a_rebours)
     sortie = []
     for i in range(n):
         notes: dict[tuple, float] = {}
@@ -204,6 +251,7 @@ def repondre(
     modele = Classifieur(x, figures, aides) if len(figures) >= MINIMUM else None
     seuls = [(r, possibles[0]) for r, f in lus_a_l_envers if len(possibles := passages(f)) == 1]
     toile = Contacts(postures, positions, [(r[2 + k], bouts[k], POIDS_ENVERS) for r, bouts in seuls for k in (0, 1)])
+    suites = suites_de_genres(demande.get("apprentissage") or [])
     videos = {}
     for v in demande["videos"]:
         sauts = mesures.get(v["videoId"])
@@ -211,7 +259,7 @@ def repondre(
             continue
         if modele:
             valeurs = modele.valeurs_de(traits_video(sauts), [[s["regles"], *s["ensemble"]] for s in sauts])
-            noms = decoder(sauts, valeurs, toile)
+            noms = decoder(sauts, valeurs, toile, suites)
         else:
             noms = [s["ensemble"] for s in sauts]
         videos[v["videoId"]] = {"sauts": [{"apexS": s["apexS"], "propositions": p} for s, p in zip(sauts, noms)]}
