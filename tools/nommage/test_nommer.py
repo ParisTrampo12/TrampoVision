@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +47,32 @@ class TestAlEnvers(unittest.TestCase):
                 self.assertEqual(len(lecture.call_args_list[-1].args[0]), 1)
             self.assertEqual(json.dumps(premier), json.dumps(second))
             self.assertEqual(second["v"][0][0], 1.0)
+
+
+class TestReglesSeules(unittest.TestCase):
+    def entiers(self, retrouvees: int) -> list[bool]:
+        """Les lectures faites (avec l'enchaînement entier ou non) pour 20 figures notées, dont `retrouvees` ont un saut mesuré en face."""
+        figure = {"quarts": 4, "sens": "back", "demi": 0, "position": "tuck", "simple": None}
+        notes = [{"apexS": 2.0 * k, "etat": "figure", "figure": figure} for k in range(20)]
+        demande = {"videos": [{"videoId": "v", "poses": "x"}], "apprentissage": [{"videoId": "w", "poses": "y", "sauts": notes}]}
+        lues = []
+
+        def mesurer(d, _, entier=False):
+            lues.append(entier)
+            return {"v": [], **({"w": [{"apexS": n["apexS"]} for n in notes[:retrouvees]]} if d.get("apprentissage") else {})}
+
+        with tempfile.TemporaryDirectory() as d:
+            entree, sortie = Path(d) / "demande.json", Path(d) / "sortie.json"
+            entree.write_text(json.dumps(demande), encoding="utf-8")
+            faux = {"sauts_de_synthese": lambda _: [], "sauts_a_l_envers": lambda *_: {}, "mesurer": mesurer, "repondre": lambda *_: {"videos": {}}}
+            argv = ["nommer.py", "--demande", str(entree), "--sortie", str(sortie)]
+            with mock.patch.multiple(nommer, **faux), mock.patch.object(sys, "argv", argv), mock.patch.object(paquet, "empreinte", lambda: "abc"):
+                nommer.main()
+        return lues
+
+    def test_trop_peu_de_notes_retrouvees_l_enchainement_entier_est_lu(self):
+        self.assertEqual(self.entiers(20), [False])
+        self.assertEqual(self.entiers(19), [False, True])
 
 
 class TestEmpreinte(unittest.TestCase):

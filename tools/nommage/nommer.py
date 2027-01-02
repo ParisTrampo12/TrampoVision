@@ -23,7 +23,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # avant numpy : le même cal
 import livraison  # noqa: E402
 import paquet  # noqa: E402
 import synthese  # noqa: E402
-from classifieur import MINIMUM  # noqa: E402
+from classifieur import MINIMUM, paires  # noqa: E402
 from serie import exemples, passages, repondre, retournes  # noqa: E402
 
 PROCESSUS = 6  # lectures en même temps, au plus
@@ -160,6 +160,16 @@ def mesurer_synthese(marque: str, series: int | None = None) -> list[tuple[list[
     return [e for k, n in notes.items() for e in exemples(mesures.get(k) or [], n)]
 
 
+def assez_de_figures(demande: dict, mesures: dict[str, list[dict]]) -> bool:
+    """Assez de figures notées retrouvées parmi les sauts mesurés pour que `repondre` (serie.py) apprenne : une note sans saut en face ne
+    compte pas."""
+    n = 0
+    for v in demande.get("apprentissage") or []:
+        apparies = paires([s["apexS"] for s in v["sauts"]], [s["apexS"] for s in mesures.get(v["videoId"]) or []])
+        n += sum(v["sauts"][i]["etat"] == "figure" for i, _ in apparies)
+    return n >= MINIMUM
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--demande", type=Path, required=True)
@@ -170,7 +180,10 @@ def main() -> None:
     marque = paquet.empreinte()
     apprend = notees >= MINIMUM
     aides = (sauts_de_synthese(marque), sauts_a_l_envers(demande, marque)) if apprend else ()
-    a.sortie.write_text(json.dumps(repondre(demande, mesurer(demande, marque, not apprend), *aides), ensure_ascii=False) + "\n", encoding="utf-8")
+    mesures = mesurer(demande, marque, not apprend)
+    if apprend and not assez_de_figures(demande, mesures):  # les règles répondront : elles ont besoin de l'enchaînement entier
+        mesures |= mesurer({"videos": demande["videos"]}, marque, entier=True)
+    a.sortie.write_text(json.dumps(repondre(demande, mesures, *aides), ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
